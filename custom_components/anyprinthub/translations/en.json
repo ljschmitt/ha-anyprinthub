@@ -3,16 +3,62 @@
   "config": {
     "step": {
       "user": {
-        "title": "Observe a printer",
-        "description": "AnyPrintHub reads existing Anycubic Cloud states in Home Assistant. It opens no new printer or cloud connection.",
+        "title": "Sign in to Anycubic",
+        "description": "Use either an access token or, if configured, email and password. HA stores only the cloud session and your selection. Signing in again may affect existing sessions.",
         "data": {
-          "device_id": "Printer"
+          "email": "Email",
+          "password": "Password",
+          "access_token": "Access token"
+        }
+      },
+      "printers": {
+        "title": "Select printers",
+        "data": {
+          "printers": "Printers"
+        }
+      },
+      "mqtt": {
+        "title": "MQTT and certificate",
+        "description": "Optional live data. With permission, HA checks its local cache or retrieves the public CA over two TLS connections to the Anycubic broker. Anycubic sees your public IP address. HA verifies the fingerprint, chain and hostname before saving. Verification sends no account details. HA then signs in to the broker. Without consent only cloud polling runs.",
+        "data": {
+          "consent": "Allow certificate retrieval and enable MQTT"
         }
       }
     },
+    "error": {
+      "ca_failed": "CA verification failed. Try again or continue without MQTT.",
+      "choose_one": "Use one sign-in method.",
+      "invalid_auth": "Sign-in rejected. Check your credentials.",
+      "wrong_account": "Sign in to the original account.",
+      "cannot_connect": "Cloud unreachable or invalid response.",
+      "no_printers": "No printers selected or available.",
+      "rate_limited": "Rate limited. Try again later.",
+      "password_browser_required": "Additional browser verification required. Use the official login.",
+      "password_login_unsupported": "Password sign-in unavailable.",
+      "password_token_incompatible": "Access token does not match the application.",
+      "password_code_rejected": "Authorization code rejected."
+    },
     "abort": {
-      "already_configured": "This printer is already being observed.",
-      "no_printers": "No compatible printers found. This development build requires an existing Anycubic Cloud printer with its online sensor enabled."
+      "already_configured": "Account already configured.",
+      "unique_id_mismatch": "Wrong account.",
+      "reauth_successful": "Signed in again.",
+      "application_missing": "Authorized application credentials missing. Check local application.json as described in the README.",
+      "https_required": "Open Home Assistant over HTTPS.",
+      "no_printers": "No printers available."
+    }
+  },
+  "options": {
+    "step": {
+      "mqtt": {
+        "title": "MQTT and certificate",
+        "description": "Optional live data. With permission, HA checks its local cache or retrieves the public CA over two TLS connections to the Anycubic broker. Anycubic sees your public IP address. HA verifies the fingerprint, chain and hostname before saving. Verification sends no account details. HA then signs in to the broker. Without consent only cloud polling runs.",
+        "data": {
+          "consent": "Allow certificate retrieval and enable MQTT"
+        }
+      }
+    },
+    "error": {
+      "ca_failed": "CA verification failed. Try again or continue without MQTT."
     }
   },
   "entity": {

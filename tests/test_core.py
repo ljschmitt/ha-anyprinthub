@@ -1,8 +1,8 @@
 """Offline contract tests. No HA, broker or account needed."""
 
 import json
-from pathlib import Path
 import unittest
+from pathlib import Path
 
 from custom_components.anyprinthub.connection import MqttSession, Phase
 from custom_components.anyprinthub.snapshot import Reading, project

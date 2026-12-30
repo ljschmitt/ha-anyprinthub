@@ -16,3 +16,4 @@ config/
 .codex-local/
 .vscode/
 .idea/
+application.json

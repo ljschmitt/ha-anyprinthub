@@ -3,16 +3,62 @@
   "config": {
     "step": {
       "user": {
-        "title": "Drucker beobachten",
-        "description": "AnyPrintHub liest vorhandene Zustände aus Anycubic Cloud in Home Assistant. Es wird keine neue Verbindung zum Drucker oder zur Cloud aufgebaut.",
+        "title": "Bei Anycubic anmelden",
+        "description": "Wähle genau einen Weg. Nutze einen gültigen Access-Token oder, wenn eingerichtet, deine E-Mail und dein Passwort. HA speichert nur die Cloud-Sitzung und die Auswahl. Eine erneute Anmeldung kann bestehende Sitzungen beeinflussen.",
         "data": {
-          "device_id": "Drucker"
+          "email": "E-Mail",
+          "password": "Passwort",
+          "access_token": "Access-Token"
+        }
+      },
+      "printers": {
+        "title": "Drucker auswählen",
+        "data": {
+          "printers": "Drucker"
+        }
+      },
+      "mqtt": {
+        "title": "MQTT und Zertifikat",
+        "description": "Optional für Live-Daten. Mit Zustimmung prüft HA den lokalen Cache oder ruft die öffentliche CA über zwei TLS-Verbindungen vom Anycubic-Broker ab. Anycubic sieht deine öffentliche IP-Adresse. HA prüft Fingerabdruck, Zertifikatskette und Hostnamen vor dem Speichern. Die Prüfung sendet keine Kontodaten. Danach meldet sich HA beim Broker an. Ohne Zustimmung bleibt die Cloud-Abfrage aktiv.",
+        "data": {
+          "consent": "Zertifikatsabruf erlauben und MQTT aktivieren"
         }
       }
     },
+    "error": {
+      "ca_failed": "CA-Prüfung fehlgeschlagen. Erneut versuchen oder ohne MQTT fortfahren.",
+      "choose_one": "Nur eine Anmeldemethode verwenden.",
+      "invalid_auth": "Anmeldung abgelehnt. Eingaben prüfen.",
+      "wrong_account": "Bitte melde dich mit dem bisherigen Konto an.",
+      "cannot_connect": "Cloud nicht erreichbar oder Antwort ungültig.",
+      "no_printers": "Keine Drucker ausgewählt oder verfügbar.",
+      "rate_limited": "Bitte später erneut versuchen.",
+      "password_browser_required": "Zusätzliche Browserprüfung nötig. Nutze die offizielle Anmeldung.",
+      "password_login_unsupported": "Passwortanmeldung nicht verfügbar.",
+      "password_token_incompatible": "Der Zugangstoken passt nicht zur Anwendung.",
+      "password_code_rejected": "Anmeldecode abgelehnt."
+    },
     "abort": {
-      "already_configured": "Dieser Drucker wird bereits beobachtet.",
-      "no_printers": "Kein kompatibler Drucker gefunden. Diese Entwicklungsversion benötigt einen vorhandenen Anycubic-Cloud-Drucker mit aktiviertem Online-Sensor."
+      "already_configured": "Konto bereits eingerichtet.",
+      "unique_id_mismatch": "Falsches Konto.",
+      "reauth_successful": "Anmeldung erneuert.",
+      "application_missing": "Freigegebene Anwendungsdaten fehlen. Prüfe die lokale application.json gemäß README.",
+      "https_required": "Öffne Home Assistant über HTTPS.",
+      "no_printers": "Keine Drucker verfügbar."
+    }
+  },
+  "options": {
+    "step": {
+      "mqtt": {
+        "title": "MQTT und Zertifikat",
+        "description": "Optional für Live-Daten. Mit Zustimmung prüft HA den lokalen Cache oder ruft die öffentliche CA über zwei TLS-Verbindungen vom Anycubic-Broker ab. Anycubic sieht deine öffentliche IP-Adresse. HA prüft Fingerabdruck, Zertifikatskette und Hostnamen vor dem Speichern. Die Prüfung sendet keine Kontodaten. Danach meldet sich HA beim Broker an. Ohne Zustimmung bleibt die Cloud-Abfrage aktiv.",
+        "data": {
+          "consent": "Zertifikatsabruf erlauben und MQTT aktivieren"
+        }
+      }
+    },
+    "error": {
+      "ca_failed": "CA-Prüfung fehlgeschlagen. Erneut versuchen oder ohne MQTT fortfahren."
     }
   },
   "entity": {

@@ -1,4 +1,4 @@
-"""Transport-independent lifecycle for one future native MQTT session.
+"""Transport-independent lifecycle for one native MQTT session.
 
 A running worker, successful CONNACK and confirmed subscriptions are distinct.
 Create a new generation for every attempt, including automatic reconnects.

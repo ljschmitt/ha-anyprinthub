@@ -1,0 +1,70 @@
+"""Exercise the shipped frontend in a disposable browser with synthetic states."""
+
+import os
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+
+def main():
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel=os.getenv("BROWSER_CHANNEL"), headless=True)
+        page = browser.new_page(viewport={"width": 320, "height": 660})
+        page.route("**/*", lambda route: route.abort())
+        errors = []
+        page.on("pageerror", lambda e: errors.append(e.name))
+        page.set_content('<style>ha-card {background:white}</style>')
+        script = Path("custom_components/anyprinthub/anyprinthub-card.js").read_text(encoding="utf-8")
+        for _ in range(2):
+            page.add_script_tag(content=script, type="module")
+        page.wait_for_function("() => !!customElements.get('anyprinthub-card')")
+        page.evaluate("""() => {
+          const type = customElements.get("anyprinthub-card");
+          window.card = new type();
+          const entity_id = "sensor.test";
+          window.display = (language, state, extra) => {
+            const attributes = {anyprinthub:true, friendly_name:"AnyPrintHub Test <img>",
+              cloud_status:"connected", mqtt_status:"subscribing", ...extra};
+            card.hass = { language, states: {
+              [entity_id]:{entity_id, state, attributes},
+              "sensor.other":{entity_id:"sensor.other",attributes:{}}
+            }};
+          };
+          document.body.append(card);
+          display("de", "online", {ace_temperature:22,ace_temperature_unit:"°C",
+            ace_humidity:34,ace_humidity_unit:"%",progress:0,total_print_time:5400,
+            total_print_time_unit:"s",job_state:"leveling"});
+          card.setConfig(type.getStubConfig(card.source));
+        }""")
+        card = page.locator("ha-card")
+        content = card.inner_text()
+        assert "34 %" in content and "22 °C" in content and "0 %" in content
+        assert "1,5 h" in content and "Nivellierung" in content
+        assert "MQTT · Warte auf Bestätigung" in content
+        assert page.locator("img").count() == 0
+        assert page.evaluate("document.documentElement.scrollWidth <= 320")
+        page.evaluate('display("en", "online", {mqtt_status:"ready",mqtt_ready:true})')
+        content = card.inner_text()
+        assert "Humidity" not in content and "MQTT · connected" in content
+        page.evaluate('display("de","offline",{progress:95,ace_humidity:31,mqtt_status:"disconnected"})')
+        content = card.inner_text()
+        assert "Offline" in content and "MQTT · getrennt" in content
+        assert all(text not in content for text in ["NaN", "invalid duration", "95", "31"])
+        page.evaluate("""() => {
+          const editor = card.constructor.getConfigElement();
+          document.body.append(editor);
+          editor.hass = card.source;
+          editor.setConfig({});
+          editor.addEventListener("config-changed", event => window.pick = event.detail.config.entity);
+        }""")
+        assert page.locator("select option").count() == 2
+        page.locator("select").select_option("sensor.test")
+        assert page.evaluate("window.pick") == "sensor.test"
+        assert page.evaluate("customCards.length") == 1
+        assert not errors, errors
+        browser.close()
+        print("Card render, updates, offline, editor, duplicate load and narrow viewport passed")
+
+
+if __name__ == "__main__":
+    main()

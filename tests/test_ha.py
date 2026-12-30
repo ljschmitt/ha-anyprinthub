@@ -1,14 +1,16 @@
-"""Exercise the actual HA flow, registry, subscriptions and unload with no hardware."""
+"""Config flow and lifecycle inside isolated HA. Vendor traffic is mocked."""
+
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant import config_entries
-from homeassistant.const import STATE_UNAVAILABLE
+from homeassistant.components import frontend
 from homeassistant.data_entry_flow import FlowResultType
-from homeassistant.helpers import device_registry as dr, entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from homeassistant.helpers import entity_registry as er
 
-from custom_components.anyprinthub import DOMAIN
-from custom_components.anyprinthub.observer import SOURCE
+from custom_components.anyprinthub import DOMAIN, config_flow, runtime
+from custom_components.anyprinthub.ca_store import CONSENT_VERSION
+from custom_components.anyprinthub.cloud import Application, Cloud, CloudError
 
 pytest_plugins = ["pytest_homeassistant_custom_component"]
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
@@ -20,87 +22,213 @@ async def start(hass):
     )
 
 
-async def test_empty_instance(hass):
-    result = await start(hass)
-    assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "no_printers"
+@pytest.fixture
+def app():
+    with patch.object(Application, "load", return_value=Application("fixture", "dummy", "client")), \
+         patch.object(config_flow, "secure_request", return_value=True):
+        yield
 
 
-async def test_read_only_flow(hass):
-    source = MockConfigEntry(domain=SOURCE)
-    source.add_to_hass(hass)
-    registry = er.async_get(hass)
+async def test_https_required(hass):
+    with patch.object(config_flow, "secure_request", return_value=False):
+        result = await start(hass)
+        assert result["reason"] == "https_required"
 
-    def add(device, key, value, domain="sensor"):
-        row = registry.async_get_or_create(
-            domain, SOURCE, f"{device.name}-{key}", device_id=device.id,
-            config_entry=source, translation_key=key,
+
+async def test_failed_then_valid_login_and_cloud_only(hass, app):
+    sample = {"account": "42", "token": "synthetic"}
+    rows = {
+        "1": {"id": 1, "name": "Test X", "machine_type": 20030, "device_status": 1},
+        "2": {"id": 2, "name": "Test 3", "machine_type": 20021, "device_status": 2},
+    }
+    details = {"id": 1, "multi_color_box": [{"temp": 21, "humidity": 34, "model_id": 40002}]}
+    with patch.object(config_flow, "authorize", side_effect=[CloudError("invalid_auth"), (sample, rows)]), \
+         patch.object(Cloud, "identify", new_callable=AsyncMock) as identify, \
+         patch.object(Cloud, "printers", return_value=rows), \
+         patch.object(Cloud, "info", return_value=details), \
+         patch.object(config_flow, "ensure_cache") as download, \
+         patch.object(runtime, "Broker") as broker:
+        form = await start(hass)
+        assert form["step_id"] == "user"
+
+        async def submit(data):
+            return await hass.config_entries.flow.async_configure(form["flow_id"], data)
+
+        failed = await submit({"access_token": "invalid"})
+        assert failed["errors"]["base"] == "invalid_auth"
+        assert (await submit({"access_token": "replacement"}))["step_id"] == "printers"
+        assert (await submit({"printers": ["1", "2"]}))["step_id"] == "mqtt"
+        download.assert_not_called()
+        result = await submit({"consent": False})
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        entry = result["result"]
+        await hass.async_block_till_done()
+        assert entry.state is config_entries.ConfigEntryState.LOADED
+        assert set(entry.data) == {"account", "token", "printers"}
+        assert entry.data["token"] == "synthetic"
+        assert entry.options["mqtt_consent"] == 0
+        registry = er.async_get(hass)
+        sensors = er.async_entries_for_config_entry(registry, entry.entry_id)
+        assert len(sensors) == 2
+        states = {hass.states.get(row.entity_id).state: hass.states.get(row.entity_id) for row in sensors}
+        assert states["online"].attributes["ace_humidity"] == 34
+        assert "ace_humidity" not in states["offline"].attributes
+        assert states["online"].attributes["mqtt_ready"] is False
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert identify.await_count == 2
+        assert hass.data[DOMAIN]["card_registered"]
+        modules = hass.data[frontend.DATA_EXTRA_MODULE_URL]
+        assert list(modules.urls).count("/anyprinthub-static/anyprinthub-card.js") == 1
+        active = entry.runtime_data
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert not active.listeners
+        assert not hasattr(entry, "runtime_data")
+        broker.assert_not_called()
+        download.assert_not_called()
+
+
+async def test_consent_error_and_cached_mqtt(hass, app):
+    rows = {"1": {"id": 1, "name": "Test", "device_status": 2, "machine_type": 20030}}
+    with patch.object(config_flow, "authorize", return_value=({"account": "42", "token": "session"}, rows)), \
+         patch.object(Cloud, "identify", new_callable=AsyncMock), \
+         patch.object(Cloud, "printers", return_value=rows), \
+         patch.object(config_flow, "ensure_cache", side_effect=[ValueError(), {}]) as prepare, \
+         patch.object(runtime, "valid_cache", return_value=b"synthetic"), \
+         patch.object(runtime, "Broker") as broker:
+        form = await start(hass)
+        async def submit(data):
+            return await hass.config_entries.flow.async_configure(form["flow_id"], data)
+
+        await submit({"access_token": "fixture"})
+        await submit({"printers": ["1"]})
+        prepare.assert_not_called()
+        error = await submit({"consent": True})
+        assert error["errors"]["base"] == "ca_failed"
+        result = await submit({"consent": True})
+        entry = result["result"]
+        await hass.async_block_till_done()
+        assert entry.options["mqtt_consent"] == CONSENT_VERSION
+        broker.return_value.start.assert_called_once()
+        active = entry.runtime_data
+        active._mqtt_event("subscribing")
+        active._mqtt_event("ready")
+        active._mqtt_event("disconnected")
+        assert active.mqtt_status == "disconnected"
+        assert active.cloud_status == "connected"
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        broker.return_value.stop.assert_called_once()
+        active._mqtt_event("ready")
+        assert active.mqtt_status == "disconnected"
+        assert prepare.call_count == 2
+
+async def test_auth_retry_without_retaining_password(hass, app):
+    rows = {"8": {"name": "Test"}}
+
+    async def exchange(client, access):
+        if access == "bad":
+            raise CloudError("invalid_auth")
+        client.token = "session"
+
+    async def profile(client, expected=None):
+        client.account = "42"
+
+    with (
+        patch.object(Cloud, "login", exchange),
+        patch.object(Cloud, "identify", profile),
+        patch.object(Cloud, "printers", return_value=rows),
+        patch.object(config_flow, "async_password_login", return_value="replacement") as login,
+    ):
+        result = await start(hass)
+        flow_id = result["flow_id"]
+        failed = await hass.config_entries.flow.async_configure(flow_id, {"access_token": "bad"})
+        assert failed["errors"]["base"] == "invalid_auth"
+        result = await hass.config_entries.flow.async_configure(
+            flow_id, {"email": "test@example.invalid", "password": "transient"}
         )
-        hass.states.async_set(row.entity_id, value, {"private_field": "ignored"})
-        return row.entity_id
+        assert result["step_id"] == "printers"
+        assert login.call_args.args[0].closed
+        await hass.config_entries.flow.async_configure(flow_id, {"printers": ["8"]})
+        result = await hass.config_entries.flow.async_configure(flow_id, {"consent": False})
+        entry = result["result"]
+        await hass.async_block_till_done()
+        assert entry.data == {"account": "42", "token": "session", "printers": ["8"]}
+        assert entry.state is config_entries.ConfigEntryState.LOADED
+        assert await hass.config_entries.async_unload(entry.entry_id)
 
-    devices = [
-        dr.async_get(hass).async_get_or_create(
-            config_entry_id=source.entry_id, identifiers={(SOURCE, name)}, name=name
-        )
-        for name in ("Test X", "Test 3")
-    ]
-    first, second = devices
-    online = add(first, "printer_online", "on", "binary_sensor")
-    add(second, "printer_online", "off", "binary_sensor")
-    add(second, "ace_humidity", "91")
-    add(first, "job_progress", "0")
-    add(first, "job_name", "private")
-    await hass.async_block_till_done()
-    form = await start(hass)
-    assert form["type"] is FlowResultType.FORM
-    result = await hass.config_entries.flow.async_configure(
-        form["flow_id"], {"device_id": first.id}
-    )
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    entry = result["result"]
-    await hass.async_block_till_done()
-    assert entry.state is config_entries.ConfigEntryState.LOADED
-    assert entry.data == {"device_id": first.id}
-    summary, = er.async_entries_for_config_entry(registry, entry.entry_id)
-    status = summary.entity_id
-    assert hass.states.get(status).state == "online"
-    attrs = hass.states.get(status).attributes
-    assert attrs["progress"] == 0
-    assert not {"ace_humidity", "job_name", "private_field"} & attrs.keys()
 
-    another = await start(hass)
-    duplicate = await hass.config_entries.flow.async_configure(
-        another["flow_id"], {"device_id": first.id}
-    )
-    assert duplicate["reason"] == "already_configured"
+async def test_ca_unavailable_does_not_break_cloud(hass, app):
+    rows = {"1": {"name": "Test", "device_status": 2}}
+    with (
+        patch.object(config_flow, "authorize", return_value=({"account": "42", "token": "session"}, rows)),
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value=rows),
+        patch.object(config_flow, "ensure_cache", return_value={}) as fetch,
+        patch.object(runtime, "valid_cache", side_effect=ValueError),
+        patch.object(runtime, "Broker") as broker,
+    ):
+        flow_id = (await start(hass))["flow_id"]
+        await hass.config_entries.flow.async_configure(flow_id, {"access_token": "fixture"})
+        await hass.config_entries.flow.async_configure(flow_id, {"printers": ["1"]})
+        result = await hass.config_entries.flow.async_configure(flow_id, {"consent": True})
+        entry = result["result"]
+        await hass.async_block_till_done()
+        assert entry.runtime_data.cloud_status == "connected"
+        assert entry.runtime_data.mqtt_status == "certificate_error"
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert entry.runtime_data.cloud_status == "connected"
+        fetch.assert_called_once()
+        broker.assert_not_called()
+        assert await hass.config_entries.async_unload(entry.entry_id)
 
-    humidity = add(first, "ace_humidity", "37")
-    await hass.async_block_till_done()
-    assert hass.states.get(status).attributes["ace_humidity"] == 37
-    renamed = "sensor.renamed_humidity"
-    registry.async_update_entity(humidity, new_entity_id=renamed)
-    await hass.async_block_till_done()
-    hass.states.async_set(renamed, "42")
-    await hass.async_block_till_done()
-    assert hass.states.get(status).attributes["ace_humidity"] == 42
-    hass.states.async_set(online, "off")
-    await hass.async_block_till_done()
-    assert hass.states.get(status).state == "offline"
-    assert "progress" not in hass.states.get(status).attributes
-    hass.states.async_remove(online)
-    await hass.async_block_till_done()
-    assert hass.states.get(status).state == STATE_UNAVAILABLE
 
-    assert await hass.config_entries.async_unload(entry.entry_id)
-    hass.states.async_set(online, "on")
-    await hass.async_block_till_done()
-    assert hass.states.get(status).state == STATE_UNAVAILABLE
-    assert await hass.config_entries.async_reload(entry.entry_id)
-    await hass.async_block_till_done()
-    assert hass.states.get(status).state == "online"
-    assert await hass.config_entries.async_remove(entry.entry_id)
-    await hass.async_block_till_done()
-    assert registry.async_get(online) is not None
-    assert hass.states.get(online).state == "on"
-    assert registry.async_get(status) is None
+async def test_missing_application_never_asks_for_credentials(hass):
+    with (
+        patch.object(config_flow, "secure_request", return_value=True),
+        patch.object(Application, "load", side_effect=CloudError("application_missing")),
+        patch.object(config_flow, "authorize") as authorize,
+    ):
+        result = await start(hass)
+        assert result["reason"] == "application_missing"
+        authorize.assert_not_called()
+
+
+async def test_reauth_preserves_selection_and_options(hass, app):
+    rows = {"1": {"name": "First", "device_status": 2}, "2": {"name": "Second", "device_status": 2}}
+    with (
+        patch.object(config_flow, "authorize", side_effect=[
+            ({"account": "42", "token": "first"}, rows),
+            CloudError("wrong_account"),
+            ({"account": "42", "token": "second"}, rows),
+        ]),
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value=rows),
+        patch.object(config_flow, "ensure_cache", return_value={}) as fetch,
+        patch.object(runtime, "valid_cache", return_value=None),
+    ):
+        flow = (await start(hass))["flow_id"]
+        await hass.config_entries.flow.async_configure(flow, {"access_token": "fixture"})
+        await hass.config_entries.flow.async_configure(flow, {"printers": ["2"]})
+        result = await hass.config_entries.flow.async_configure(flow, {"consent": False})
+        entry = result["result"]
+        await hass.async_block_till_done()
+        options = await hass.config_entries.options.async_init(entry.entry_id)
+        assert options["step_id"] == "mqtt"
+        await hass.config_entries.options.async_configure(options["flow_id"], {"consent": True})
+        await hass.async_block_till_done()
+        assert entry.options["mqtt_consent"] == CONSENT_VERSION
+        entry.async_start_reauth(hass)
+        await hass.async_block_till_done()
+        flow, = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+        wrong = await hass.config_entries.flow.async_configure(flow["flow_id"], {"access_token": "other"})
+        assert wrong["errors"]["base"] == "wrong_account"
+        assert entry.data["token"] == "first"
+        done = await hass.config_entries.flow.async_configure(flow["flow_id"], {"access_token": "valid"})
+        assert done["reason"] == "reauth_successful"
+        await hass.async_block_till_done()
+        assert entry.data == {"account": "42", "token": "second", "printers": ["2"]}
+        assert entry.options["mqtt_consent"] == CONSENT_VERSION
+        fetch.assert_called_once()
+        assert await hass.config_entries.async_unload(entry.entry_id)
