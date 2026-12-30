@@ -1,0 +1,29 @@
+{
+  "title": "AnyPrintHub",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Drucker beobachten",
+        "description": "AnyPrintHub liest vorhandene Zustände aus Anycubic Cloud in Home Assistant. Es wird keine neue Verbindung zum Drucker oder zur Cloud aufgebaut.",
+        "data": {
+          "device_id": "Drucker"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "Dieser Drucker wird bereits beobachtet.",
+      "no_printers": "Kein kompatibler Drucker gefunden. Diese Entwicklungsversion benötigt einen vorhandenen Anycubic-Cloud-Drucker mit aktiviertem Online-Sensor."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "printer_status": {
+        "name": "Printer status",
+        "state": {
+          "online": "Online",
+          "offline": "Offline"
+        }
+      }
+    }
+  }
+}
