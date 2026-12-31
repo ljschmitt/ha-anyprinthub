@@ -1,6 +1,6 @@
 # MQTT am internationalen Anycubic-Broker
 
-Stand 31.12.2026. Cloud-Abfragen funktionieren. Der Broker `mqtt-universe.anycubic.com:8883` hat beim Test keine TLS-Verbindung mit den damaligen Sicherheitsvorgaben von V2 (OpenSSL-Stufe 2) zugelassen. Seitdem akzeptiert V2 für MQTT SHA-1-Signaturen. Der Test am echten Broker mit dieser Einstellung steht aus. MQTT-Anmeldung und Abonnements stehen am echten Broker für V2 weiterhin aus.
+Stand 31.12.2026. Cloud-Abfragen funktionieren. Der Broker `mqtt-universe.anycubic.com:8883` hat beim Test keine TLS-Verbindung mit den damaligen Sicherheitsvorgaben von V2 (OpenSSL-Stufe 2) zugelassen. Seitdem akzeptiert V2 für MQTT SHA-1-Signaturen. Im Praxistest mit `1e2a41c` erreichte V2 nach dem TLS-Test den Zustand `ready` und verarbeitete Druckerberichte. Dieser Zustand erfordert eine erfolgreiche Anmeldung und die Bestätigung aller angeforderten Abonnements. Die Ursache des früheren Handshake-Fehlers bleibt unbestätigt.
 
 ## Vergleich
 

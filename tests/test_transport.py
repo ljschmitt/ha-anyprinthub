@@ -226,6 +226,39 @@ class BrokerTests(unittest.TestCase):
         self.assertFalse(routes({"1": {"machine_type": 1, "key": "#"}}))
         self.assertFalse(routes({"1": {"machine_type": 1, "key": "a/+"}}))
 
+    def test_passive_work_reports_and_safe_message_categories(self):
+        broker = self.broker
+        generation = broker.session.begin()
+        broker.session.connected(generation, accepted=True, subscriptions={1})
+        broker.session.acknowledged(generation, 1, accepted=True)
+        client = Mock()
+
+        def receive(payload, prefix="printer/app"):
+            self.emit.reset_mock()
+            message = SimpleNamespace(
+                topic=f"anycubic/anycubicCloud/v1/{prefix}/20030/fixture/report",
+                payload=payload if isinstance(payload, bytes) else json.dumps(payload).encode(),
+            )
+            broker.message(client, None, message)
+            self.emit.assert_called_once()
+            return self.emit.call_args.args
+
+        for state, prefix in (("free", "printer/app"), ("busy", "printer/public")):
+            packet = {"type": "status", "action": "workReport", "state": state, "code": 200, "data": None}
+            event, pid, values, kind = receive(packet, prefix)
+            self.assertEqual((event, pid, kind), ("report", "1", "status/workReport"))
+            self.assertEqual(set(values), {"work_state"})
+            self.assertEqual(values["work_state"].value, state)
+            self.assertEqual(receive({**packet, "code": 500})[0], "message")
+        for payload, kind in [
+            ({**packet, "state": "private"}, "status/workReport"),
+            ({"type": "private", "action": "private"}, "other"),
+            ({"msgid": "private"}, "ack"), ({"type": "light"}, "light"),
+            (b"not-json", "invalid"), ([], "invalid"), (b"x" * 262145, "oversize"),
+        ]:
+            self.assertEqual(receive(payload), ("message", "1", None, kind))
+        client.publish.assert_not_called()
+
     def test_only_selected_topics_after_all_acknowledgements(self):
         b = self.broker
         client = Mock()

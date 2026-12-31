@@ -117,6 +117,8 @@ class AnyPrintHubCard extends HTMLElement {
         bar.value = a.progress;
         bar.setAttribute("aria-label", tr("Druckfortschritt", "Print progress"));
       }
+    } else if (on && (a.work_state === "free" || a.work_state === "busy")) {
+      add(card, "section", a.work_state === "free" ? tr("Leerlauf", "Idle") : tr("Beschäftigt", "Busy"));
     }
     if (on) {
       const metrics = [
@@ -178,7 +180,18 @@ class AnyPrintHubCard extends HTMLElement {
     };
     field(tr("Letzte Druckerliste", "Last printer list"), when(a.last_cloud_success));
     if (a.mqtt_status !== "disabled") {
+      if (a.mqtt_status === "ready" && typeof a.mqtt_subscribed === "boolean") {
+        field(tr("Drucker-Abos", "Printer subscriptions"), a.mqtt_subscribed
+          ? tr("Bestätigt", "Confirmed") : tr("Nicht bestätigt", "Not confirmed"));
+      }
+      if (Number.isInteger(a.mqtt_received) && Number.isInteger(a.mqtt_processed)) {
+        field(tr("Empfangen / ausgewertet", "Received / processed"),
+          number.format(a.mqtt_received) + " / " + number.format(a.mqtt_processed));
+        field(tr("Letzter MQTT-Empfang", "Last MQTT message"), when(a.last_mqtt_message));
+        if (a.last_mqtt_message_type) field(tr("Nachrichtentyp", "Message type"), a.last_mqtt_message_type);
+      }
       field(tr("Letzter MQTT-Bericht", "Last MQTT report"), when(a.last_mqtt_report));
+      if (a.last_mqtt_report_type) field(tr("Berichtstyp", "Report type"), a.last_mqtt_report_type);
     }
     if (a.next_cloud_poll) field(tr("Cloud frühestens ab", "Cloud check due"), when(a.next_cloud_poll));
     if (a.mqtt_retry_at) field(tr("MQTT-Neuversuch", "MQTT retry"), when(a.mqtt_retry_at));

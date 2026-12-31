@@ -113,6 +113,9 @@ def report(payload: dict, model: str) -> dict[str, Reading]:
     if payload.get("code", 200) not in (200, 1):
         return {}
     action, state = payload.get("action"), payload.get("state")
+    # A busy device need not have an active print job.
+    if payload.get("type") == "status" and action == "workReport" and state in ("free", "busy"):
+        return {"work_state": Reading(state)}
     if action == "onlineReport" and state in ("online", "offline"):
         return {"printer_online": Reading("on" if state == "online" else "off")}
     data = _mapping(payload.get("data"))

@@ -38,7 +38,7 @@ METRICS = {
     "nozzle_diameter": "nozzle_diameter",
 }
 ENUMS = {"job_state", "build_plate_type", "nozzle_material"}
-KEYS = set(METRICS) | ENUMS | {"printer_online"}
+KEYS = set(METRICS) | ENUMS | {"printer_online", "work_state"}
 UNITS = {"°C", "°F", "K", "mm", "in", "%", "g", "kg", "lb", "s", "min", "h", "d"}
 
 
@@ -51,6 +51,9 @@ def project(readings: Mapping[str, Reading]) -> tuple[str | None, dict]:
         return "offline", {}
 
     attributes = {}
+    work = readings.get("work_state")
+    if work and work.value in ("free", "busy"):
+        attributes["work_state"] = work.value
     for key in ENUMS:
         if item := readings.get(key):
             text = item.value.lower()

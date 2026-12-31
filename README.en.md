@@ -46,7 +46,7 @@ Anycubic sees your public IP address during retrieval. Neither CA retrieval nor 
 
 Startup only checks the local cache. Revisit options if it is missing or damaged. MQTT remains off when verification fails. No client certificate or private key is shipped. For the MQTT connection only, V2 accepts SHA-1-signed server certificates by lowering the OpenSSL level to 0. The CA fingerprint, validity, hostname and TLS 1.2 or newer remain mandatory. HTTPS is unaffected. [Background and remaining risk, in German](docs/TLS.md#sha-1-ausnahme-für-mqtt)
 
-**If the broker rejects the TLS handshake**, MQTT sign-in has not started yet. Leave all boxes clear and select **OK** to continue with cloud polling. Retry later in options. During the latest [TLS test](docs/TLS.md), the international broker rejected the connection before sending a certificate. MQTT has passed local broker tests. Live verification is outstanding.
+**If the broker rejects the TLS handshake**, MQTT sign-in has not started yet. Leave all boxes clear and select **OK** to continue with cloud polling. Retry later in options. Sign-in and subscriptions succeeded on the international broker with the [SHA-1 exception](docs/TLS.md).
 
 ## Dashboard
 
@@ -61,6 +61,10 @@ Three HA buttons per printer provide pause, resume and cancel. They are **disabl
 ### Connection diagnostics
 
 Expand **Connection diagnostics** at the bottom of the card. Times use the browser's local time zone. The last successful printer list applies to the account, while the last usable MQTT report belongs to the selected printer. A dash means no report has arrived yet. If printer details fail, list readings remain available. The last error remains visible after recovery until the next error or reload. The two connection indicators show the current state.
+
+**Received / processed** counts messages matched to this printer after subscription confirmation and the subset that supplied usable values. Acknowledgements and invalid messages also count as received. The card shows the time and type of the last message and the last processed report. HA diagnostics also include counts by type. Counters reset when the entry loads or the printer mapping changes. Diagnostics store no topics or raw payloads. Unknown types appear as `other`.
+
+The card shows `status/workReport` as **Idle** or **Busy** while the printer is online and no specific job status is displayed. This device state alone does not confirm a print job. Diagnostics send no printer commands.
 
 HA retains the session during throttling and respects both `Retry-After` and JSON rate-limit responses. The affected entry's cooldown survives a reload but resets on HA restart. The card shows the earliest next cloud check. HA checks every 30 seconds whether polling is due. Cloud fallback after MQTT disconnection respects the same cooldown. Broker refusal or certificate failure stops automatic MQTT retries.
 

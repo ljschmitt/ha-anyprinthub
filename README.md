@@ -48,7 +48,7 @@ Anycubic sieht beim Abruf die öffentliche IP-Adresse. CA-Abruf und TLS-Test sen
 
 Der Start prüft nur den Cache. Bei fehlender oder beschädigter CA die Optionen erneut öffnen. Ohne erfolgreiche Prüfung bleibt MQTT aus. Es werden weder Clientzertifikat noch privater Schlüssel mitgeliefert. Nur für die MQTT-Verbindung akzeptiert V2 SHA-1-signierte Serverzertifikate und senkt dafür die OpenSSL-Stufe auf 0. CA-Fingerabdruck, Gültigkeit, Hostname und mindestens TLS 1.2 bleiben Pflicht. HTTPS ist nicht betroffen. [Hintergrund und Restrisiko](docs/TLS.md#sha-1-ausnahme-für-mqtt)
 
-**Wenn der Broker die TLS-Verbindung ablehnt**, hat die MQTT-Anmeldung noch nicht begonnen. Lass alle Häkchen leer und bestätige mit **OK**, um die Cloud weiter zu nutzen. Du kannst MQTT später in den Optionen erneut versuchen. Der internationale Broker hat im letzten [TLS-Test](docs/TLS.md) vor dem Serverzertifikat abgebrochen. Die Tests mit lokalem Broker bestätigen den Ablauf, die Freigabe am echten Broker steht aus.
+**Wenn der Broker die TLS-Verbindung ablehnt**, hat die MQTT-Anmeldung noch nicht begonnen. Lass alle Häkchen leer und bestätige mit **OK**, um die Cloud weiter zu nutzen. Du kannst MQTT später in den Optionen erneut versuchen. Mit der [SHA-1-Ausnahme](docs/TLS.md) gelangen Anmeldung und Abonnements im Praxistest am internationalen Broker.
 
 ## Dashboard
 
@@ -63,6 +63,10 @@ Pro Drucker gibt es drei **standardmäßig deaktivierte** HA-Tasten für Pause, 
 ### Verbindungsdiagnose
 
 Öffne **Verbindungsdiagnose** unten in der Card. Die Zeitangaben erscheinen in der lokalen Browserzeit. Die letzte erfolgreiche Druckerliste gilt für das Konto, der letzte verwertbare MQTT-Bericht für den ausgewählten Drucker. Ein Strich bedeutet, dass noch kein entsprechender Bericht vorliegt. Bei fehlenden Druckerdetails bleiben verfügbare Listenwerte sichtbar. Der letzte Fehler bleibt nach einer Erholung bis zum nächsten Fehler oder Neuladen sichtbar. Den aktuellen Zustand zeigen die beiden Verbindungsanzeigen.
+
+**Empfangen / ausgewertet** zählt pro Drucker die nach Abo-Bestätigung zugeordneten Nachrichten und davon die mit übernommenen Werten. Auch Quittungen und ungültige Nachrichten zählen beim Empfang. Bei der letzten Nachricht und dem letzten ausgewerteten Bericht stehen jeweils Uhrzeit und Typ. Im HA-Diagnoseexport findest du zusätzlich die Zähler pro Typ. Die Zähler starten beim Laden des Eintrags und bei geänderter Gerätezuordnung neu. Die Diagnose speichert weder Topics noch Rohdaten. Unbekannte Typen erscheinen als `other`.
+
+Die Card zeigt `status/workReport` als **Leerlauf** oder **Beschäftigt**, wenn der Drucker online ist und kein konkreter Auftragsstatus angezeigt wird. Dieser Betriebszustand allein bestätigt keinen Druckauftrag. Die Diagnose sendet keine Druckerbefehle.
 
 Bei einer Server-Wartezeit behält HA die Sitzung und berücksichtigt `Retry-After` sowie Drosselungshinweise in JSON-Antworten. Die Sperre gilt für den betroffenen Eintrag, übersteht das Neuladen und endet spätestens mit dem HA-Neustart. Die Card zeigt den frühesten nächsten Abruf. HA prüft alle 30 Sekunden, ob er fällig ist. Bei MQTT-Abbruch greift die Cloud-Abfrage unter Beachtung dieser Wartezeit. Nach einer MQTT-Ablehnung oder einem Zertifikatsfehler gibt es keinen automatischen MQTT-Neuversuch.
 

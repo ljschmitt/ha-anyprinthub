@@ -60,16 +60,25 @@ def main():
         content = card.inner_text()
         assert "Humidity" not in content and "MQTT · connected" in content
         assert "Last MQTT report" in content and "Last error" not in content
+        page.evaluate("""display("de","online",{mqtt_status:"ready",mqtt_ready:true,work_state:"free",
+            mqtt_received:4,mqtt_processed:2,mqtt_subscribed:true,last_mqtt_message_type:"ack",
+            last_mqtt_report_type:"status/workReport",last_mqtt_message:"2026-01-02T10:01:00Z"})""")
+        content = card.inner_text()
+        assert all(t in content for t in ("Leerlauf", "Bestätigt", "4 / 2", "ack", "status/workReport"))
+        assert page.evaluate("document.documentElement.scrollWidth <= 320")
+        page.evaluate("""display("en","online",{mqtt_status:"ready",work_state:"busy",
+            mqtt_received:0,mqtt_processed:0,mqtt_subscribed:false})""")
+        assert all(t in card.inner_text() for t in ("Busy", "Not confirmed", "Received / processed", "0 / 0"))
         page.evaluate('display("de","online",{mqtt_status:"tls_rejected",last_error_source:"mqtt",last_error:"tls_rejected"})')
         content = card.inner_text()
         assert "Cloud · verbunden" in content and "MQTT · TLS-Verbindung abgelehnt" in content
         assert "CA prüfen" not in content
         assert page.evaluate("document.documentElement.scrollWidth <= 320")
         page.locator("summary").click()
-        page.evaluate('display("de","offline",{progress:95,ace_humidity:31,mqtt_status:"disconnected"})')
+        page.evaluate('display("de","offline",{progress:95,work_state:"busy",ace_humidity:31,mqtt_status:"disconnected"})')
         content = card.inner_text()
         assert "Offline" in content and "MQTT · getrennt" in content
-        assert all(text not in content for text in ["NaN", "invalid duration", "95", "31"])
+        assert all(text not in content for text in ["NaN", "invalid duration", "95", "31", "Beschäftigt"])
         page.evaluate("""() => {
           const editor = card.constructor.getConfigElement();
           document.body.append(editor);

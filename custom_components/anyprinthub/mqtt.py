@@ -22,6 +22,24 @@ ROOT = "anycubic/anycubicCloud/v1"
 MIN_DELAY = 30
 MAX_DELAY = 300
 
+# Only fixed protocol labels may leave the worker. Never use payload text as a counter key.
+_TYPES = frozenset({
+    "print", "status", "lastWill", "info", "multiColorBox", "extfilbox", "properties",
+    "tempature", "fan", "peripherie", "light", "file", "video", "ota", "calibration",
+})
+MESSAGE_KINDS = _TYPES | {"status/workReport", "onlineReport", "ack", "other", "invalid", "oversize"}
+
+
+def _message_kind(body):
+    kind = body.get("type")
+    if kind == "status" and body.get("action") == "workReport":
+        return "status/workReport"
+    if body.get("action") == "onlineReport":
+        return "onlineReport"
+    if "msgid" in body and not any(body.get(k) for k in ("type", "action", "state", "data")):
+        return "ack"
+    return kind if isinstance(kind, str) and kind in _TYPES else "other"
+
 
 def _digest(value):
     return hashlib.md5(value.encode()).hexdigest()
@@ -98,9 +116,11 @@ class Broker:
             self._thread.join(timeout=ca_store.MQTT_CONNECT_TIMEOUT + 2)
 
     def message(self, client, userdata, message):
-        if not self.session.ready or self._stop.is_set() or len(message.payload) > 262144:
+        if not self.session.ready or self._stop.is_set():
             return
         if message.topic in self._account_topics:
+            if len(message.payload) > 262144:
+                return
             try:
                 body = json.loads(message.payload)
             except (ValueError, RecursionError):
@@ -116,12 +136,16 @@ class Broker:
         pid = self.routes.get((parts[5], parts[6]))
         if pid is None:
             return
+        if len(message.payload) > 262144:
+            self._emit("message", pid, None, "oversize")
+            return
         try:
             body = json.loads(message.payload)
-            if isinstance(body, dict) and (values := report(body, parts[5])):
-                self._emit("report", pid, values)
+            kind = _message_kind(body) if isinstance(body, dict) else "invalid"
+            values = report(body, parts[5]) if isinstance(body, dict) else None
         except (ValueError, TypeError, RecursionError, OverflowError):
-            return
+            kind, values = "invalid", None
+        self._emit("report" if values else "message", pid, values or None, kind)
 
     def _attempt(self, client):
         session = self.session

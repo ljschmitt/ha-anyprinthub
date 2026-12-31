@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections import Counter
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from aiohttp import DummyCookieJar
@@ -22,7 +24,7 @@ from homeassistant.helpers.event import async_track_time_interval
 from . import DOMAIN, cooldowns, storage
 from .ca_store import CACHE_FILENAME, CONSENT_VERSION, valid_cache
 from .cloud import Application, Cloud, CloudError
-from .mqtt import Broker
+from .mqtt import MESSAGE_KINDS, Broker
 from .telemetry import TERMINAL, job_readings, readings
 
 
@@ -31,6 +33,26 @@ def _utc(deadline=None):
     if deadline is not None:
         now += timedelta(seconds=deadline - time.monotonic())
     return now.isoformat(timespec="seconds")
+
+
+@dataclass
+class PrinterTraffic:
+    received: Counter[str] = field(default_factory=Counter)
+    processed: Counter[str] = field(default_factory=Counter)
+    last_message: str | None = None
+    last_type: str | None = None
+    last_report: str | None = None
+    report_type: str | None = None
+
+    def record(self, kind, processed):
+        kind = kind if isinstance(kind, str) and kind in MESSAGE_KINDS else "other"
+        self.received[kind] += 1
+        self.last_message = _utc()
+        self.last_type = kind
+        if processed:
+            self.processed[kind] += 1
+            self.last_report = self.last_message
+            self.report_type = kind
 
 
 class Runtime:
@@ -65,7 +87,7 @@ class Runtime:
         self.last_http_status = None
         self.last_server_code = None
         self.last_cloud_success = None
-        self.last_mqtt_report = {}
+        self._traffic: dict[str, PrinterTraffic] = {}
         self.mqtt_retry_at = None
         self.last_problem = {}
         self._last_poll = None
@@ -209,7 +231,9 @@ class Runtime:
 
     def start(self):
         self._remove.append(async_track_time_interval(self.hass, self._tick, timedelta(seconds=30)))
-        self._remove.append(self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self.shutdown))
+        # shutdown owns removal on both stop and unload. A one-shot listener
+        # would already have been removed by HA before shutdown runs.
+        self._remove.append(self.hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, self.shutdown))
         if self.broker:
             self.broker.start()
 
@@ -252,6 +276,7 @@ class Runtime:
             self.names.setdefault(pid, str((row or {}).get("name") or "Printer"))
             if not row:
                 fresh[pid] = {}
+                self._traffic.pop(pid, None)
                 self._hardware.pop(pid, None)
                 self._updates.pop(pid, None)
                 self._recent.pop(pid, None)
@@ -262,7 +287,7 @@ class Runtime:
                 self._recent.pop(pid, None)
                 self._hardware.pop(pid, None)
                 self._updates.pop(pid, None)
-                self.last_mqtt_report.pop(pid, None)
+                self._traffic.pop(pid, None)
             if self.jobs.get(pid, {}).get("id") != jobs.get(pid, {}).get("id"):
                 recent = self._recent.get(pid, {})
                 for key in list(recent):
@@ -367,16 +392,36 @@ class Runtime:
         interval = 300 if self.mqtt_status == "ready" and self.cloud_status == "connected" else 60
         return max(until, self._last_poll + interval)
 
+    def printer_traffic(self, pid, *, breakdown=False):
+        stats = self._traffic.get(pid) or PrinterTraffic()
+        details = {
+            "mqtt_subscribed": bool(self.mqtt_status == "ready" and self.broker
+                                    and pid in self.broker.routes.values()),
+            "mqtt_received": stats.received.total(),
+            "mqtt_processed": stats.processed.total(),
+            "last_mqtt_message": stats.last_message,
+            "last_mqtt_message_type": stats.last_type,
+            "last_mqtt_report": stats.last_report,
+            "last_mqtt_report_type": stats.report_type,
+        }
+        if breakdown:
+            details["mqtt_types"] = {
+                kind: {"received": count, "processed": stats.processed[kind]}
+                for kind, count in sorted(stats.received.items())
+            }
+        return details
+
     def connection_details(self, pid):
         details = {
             "cloud_status": self.cloud_status,
             "mqtt_status": self.mqtt_status,
             "mqtt_ready": self.mqtt_status == "ready",
             "last_cloud_success": self.last_cloud_success,
-            "last_mqtt_report": self.last_mqtt_report.get(pid),
             "mqtt_retry_at": self.mqtt_retry_at,
             **self.last_problem,
         }
+        if pid is not None:
+            details.update(self.printer_traffic(pid))
         due = self._next_poll()
         if due is not None:
             details["next_cloud_poll"] = _utc(max(due, time.monotonic()))
@@ -400,18 +445,21 @@ class Runtime:
             self._notify()
 
     @callback
-    def _mqtt_event(self, event, pid=None, update=None):
+    def _mqtt_event(self, event, pid=None, update=None, kind="other"):
         if self._closed:
             return
         if event == "slice_report":
             if self.mqtt_status == "ready":
                 self.last_slice_report = _utc()
             return
-        if event == "report":
+        if event in ("message", "report"):
             if self.mqtt_status != "ready" or pid not in self._routes:
                 return
-            self._updates[pid] = time.monotonic()
-            self.last_mqtt_report[pid] = _utc()
+            stats = self._traffic.setdefault(pid, PrinterTraffic())
+            if event == "message":
+                stats.record(kind, False)
+                self._notify()
+                return
             state = update.get("job_state")
             previous = self.values[pid].get("job_state")
             if previous and state:
@@ -419,6 +467,11 @@ class Runtime:
                     update = {k: v for k, v in update.items() if not k.startswith("job_")}
                 elif state.value == "preheating" and previous.value in {"printing", "paused"}:
                     update = {k: v for k, v in update.items() if k != "job_state"}
+            stats.record(kind, bool(update))
+            if not update:
+                self._notify()
+                return
+            self._updates[pid] = time.monotonic()
             if "printer_online" in update and update["printer_online"].value == "off":
                 self.values[pid] = {}
                 self._recent.pop(pid, None)

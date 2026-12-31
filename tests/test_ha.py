@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from homeassistant import config_entries
 from homeassistant.components import frontend
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -497,6 +498,36 @@ def fixture_entry(hass, account="42"):
     return entry
 
 
+@pytest.mark.parametrize("stop_first", [True, False])
+async def test_stop_and_unload_release_runtime_once(hass, app, caplog, stop_first):
+    entry = fixture_entry(hass)
+    hass.config_entries.async_update_entry(entry, options={"mqtt_consent": CONSENT_VERSION})
+    row = {"device_status": 2, "machine_type": 20030, "key": "fixture"}
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value={"991111": row}),
+        patch.object(runtime, "valid_cache", return_value=b"synthetic"),
+        patch.object(runtime, "Broker") as broker,
+        patch.object(runtime, "async_track_time_interval") as timer,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        active = entry.runtime_data
+        worker = broker.return_value
+        worker.start.assert_called_once()
+        if not stop_first:
+            assert await hass.config_entries.async_unload(entry.entry_id)
+            assert active._closed
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+        await hass.async_block_till_done()
+        assert active._closed and active.session.closed
+        if stop_first:
+            assert await hass.config_entries.async_unload(entry.entry_id)
+        timer.return_value.assert_called_once_with()
+        worker.stop.assert_called_once_with()
+        worker.join.assert_called_once_with()
+        assert "Unable to remove unknown job listener" not in caplog.text
+
+
 async def test_cloud_limit_survives_reload_and_does_not_block_second_account(hass, app):
     one = fixture_entry(hass)
     deadline = time.monotonic() + 120
@@ -550,12 +581,12 @@ async def test_connection_diagnostics_per_printer_and_no_raw_data(hass, app):
         active._mqtt_event("subscribing")
         update = {"job_progress": Reading("45", "%")}
         active._mqtt_event("report", "991111", update)
-        assert not active.last_mqtt_report
+        assert active.printer_traffic("991111")["mqtt_received"] == 0
         active._mqtt_event("ready")
         active._mqtt_event("report", "991111", update)
         active._mqtt_event("disconnected", None, time.monotonic() + 60)
         active._mqtt_event("report", "992222", update)
-        assert set(active.last_mqtt_report) == {"991111"}
+        assert active.printer_traffic("992222")["mqtt_received"] == 0
         attributes = [s.attributes for s in hass.states.async_all("sensor") if s.attributes.get("anyprinthub")]
         assert sum("last_mqtt_report" in a for a in attributes) == 1
         assert all(a["mqtt_retry_at"] and not a["mqtt_ready"] for a in attributes)
@@ -574,6 +605,56 @@ async def test_connection_diagnostics_per_printer_and_no_raw_data(hass, app):
         result = await async_get_config_entry_diagnostics(hass, entry)
         assert result["last_error"] == result["mqtt_status"] == "tls_rejected"
         assert result["mqtt_retry_at"] and result["cloud_status"] == "partial"
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_passive_per_printer_diagnostics_and_work_state(hass, app):
+    entry = fixture_entry(hass)
+    hass.config_entries.async_update_entry(entry, options={"mqtt_consent": CONSENT_VERSION})
+    pid, other = "991111", "992222"
+    rows = {
+        pid: {"machine_type": 20030, "key": "private-key", "device_status": 1},
+        other: {"machine_type": 20024, "device_status": 2},
+    }
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value=rows),
+        patch.object(Cloud, "info", return_value={}),
+        patch.object(Cloud, "hardware", return_value={}),
+        patch.object(Cloud, "control", new_callable=AsyncMock) as send,
+        patch.object(runtime, "valid_cache", return_value=b"synthetic"),
+        patch.object(runtime.Broker, "start"),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        active = entry.runtime_data
+        active._mqtt_event("ready")
+        active._mqtt_event("message", pid, None, "private-value")
+        assert not active._updates and not active.printer_traffic(pid)["last_mqtt_report"]
+        active._mqtt_event("report", pid, {"work_state": Reading("free")}, "status/workReport")
+        active._mqtt_event("message", pid, None, "ack")
+        active._mqtt_event("message", "not-selected", None, "info")
+        sensors = [s for s in hass.states.async_all("sensor") if s.attributes.get("anyprinthub")]
+        online = next(s.attributes for s in sensors if s.state == "online")
+        assert online["work_state"] == "free" and "job_state" not in online
+        assert online["mqtt_subscribed"] and online["mqtt_received"] == 3 and online["mqtt_processed"] == 1
+        assert online["last_mqtt_message_type"] == "ack" and online["last_mqtt_report_type"] == "status/workReport"
+        result = await async_get_config_entry_diagnostics(hass, entry)
+        first, second = result["printers"]
+        assert first["last_mqtt_message"] and first["last_mqtt_report"]
+        assert first["mqtt_types"] == {
+            "other": {"received": 1, "processed": 0}, "ack": {"received": 1, "processed": 0},
+            "status/workReport": {"received": 1, "processed": 1},
+        }
+        assert not second["mqtt_subscribed"] and second["mqtt_received"] == 0
+        assert not any(key in json.dumps(result) for key in ("private", pid, other, "not-selected"))
+        active._mqtt_event("report", pid, {"work_state": Reading("busy")}, "status/workReport")
+        assert not active.can_control(pid, "pause_print")
+        active._mqtt_event("report", pid, {"printer_online": Reading("off")}, "onlineReport")
+        assert not any("work_state" in s.attributes for s in hass.states.async_all("sensor"))
+        rows[pid]["key"] = "replacement"
+        await active._sync_account()
+        assert active.printer_traffic(pid)["mqtt_received"] == 0
+        send.assert_not_awaited()
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 

@@ -52,7 +52,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
         if type(code) is int and low <= code <= high:
             result[key] = code
     result["printers"] = [
-        {"last_mqtt_report": _time(runtime.last_mqtt_report.get(pid))}
+        runtime.printer_traffic(pid, breakdown=True)
         for pid in entry.data["printers"]
     ]
     return result
