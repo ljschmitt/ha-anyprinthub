@@ -42,6 +42,12 @@ Die Kernlogik läuft ohne Netzwerk und ohne Home Assistant unter Python 3.14.
 python -m unittest discover -s tests -p test_core.py -v
 ```
 
+Der TLS-Test baut lokale Verbindungen mit synthetischen SHA-1-Zertifikaten auf und benötigt zusätzlich `openssl`. Anycubics MQTT-Zertifikate sind mit SHA-1 signiert. Nur der dafür vorgesehene TLS-Kontext senkt deshalb die OpenSSL-Stufe auf `SECLEVEL=0`. CA, Gültigkeit und Hostname werden weiterhin geprüft, TLS 1.2 ist das Minimum. Der Kontext ist noch mit keinem Broker verbunden. Zertifikate und Schlüssel sind nicht enthalten.
+
+```sh
+python -m unittest discover -s tests -p test_tls.py -v
+```
+
 Der HA-Test verwendet synthetische Drucker in einer separaten Linux-Testumgebung mit Python 3.14.
 
 ```sh

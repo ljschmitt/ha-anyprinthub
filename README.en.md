@@ -42,6 +42,12 @@ Run the offline core suite with Python 3.14.
 python -m unittest discover -s tests -p test_core.py -v
 ```
 
+The TLS suite opens local connections with synthetic SHA-1 certificates and also needs `openssl`. Anycubic signs its MQTT certificates with SHA-1, so only the TLS context intended for them lowers the OpenSSL level to `SECLEVEL=0`. The CA, validity and hostname are still verified, with TLS 1.2 as the minimum. The context is not connected to a broker yet. No certificates or keys are included.
+
+```sh
+python -m unittest discover -s tests -p test_tls.py -v
+```
+
 The HA suite uses synthetic printers on a separate Linux test environment with Python 3.14.
 
 ```sh
