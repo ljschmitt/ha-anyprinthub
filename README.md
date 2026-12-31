@@ -46,7 +46,7 @@ Beim **Paketdownload** lädt HA den Paketindex und das Linux-Paket von [Anycubic
 
 Anycubic sieht beim Abruf die öffentliche IP-Adresse. CA-Abruf und TLS-Test senden keine Kontodaten. Auch bei vorhandener CA prüft HA die Zertifikatskette und den Hostnamen am Broker, bevor es die MQTT-Aktivierung speichert. Die eigentliche MQTT-Verbindung prüft beides erneut. Eine bereits geprüfte CA bleibt bei einer TLS-Ablehnung im Cache.
 
-Der Start prüft nur den Cache. Bei fehlender oder beschädigter CA die Optionen erneut öffnen. Ohne erfolgreiche Prüfung bleibt MQTT aus. Es werden weder Clientzertifikat noch privater Schlüssel mitgeliefert. Die V2 senkt das TLS-Sicherheitsniveau nicht ab. Ältere Serverzertifikate können deshalb abgelehnt werden.
+Der Start prüft nur den Cache. Bei fehlender oder beschädigter CA die Optionen erneut öffnen. Ohne erfolgreiche Prüfung bleibt MQTT aus. Es werden weder Clientzertifikat noch privater Schlüssel mitgeliefert. Nur für die MQTT-Verbindung akzeptiert V2 SHA-1-signierte Serverzertifikate und senkt dafür die OpenSSL-Stufe auf 0. CA-Fingerabdruck, Gültigkeit, Hostname und mindestens TLS 1.2 bleiben Pflicht. HTTPS ist nicht betroffen. [Hintergrund und Restrisiko](docs/TLS.md#sha-1-ausnahme-für-mqtt)
 
 **Wenn der Broker die TLS-Verbindung ablehnt**, hat die MQTT-Anmeldung noch nicht begonnen. Lass alle Häkchen leer und bestätige mit **OK**, um die Cloud weiter zu nutzen. Du kannst MQTT später in den Optionen erneut versuchen. Der internationale Broker hat im letzten [TLS-Test](docs/TLS.md) vor dem Serverzertifikat abgebrochen. Die Tests mit lokalem Broker bestätigen den Ablauf, die Freigabe am echten Broker steht aus.
 
