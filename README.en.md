@@ -13,7 +13,7 @@ AnyPrintHub aims to fully replace `hass-anycubic_cloud_v3`, including every supp
 1. Copy `custom_components/anyprinthub` to the corresponding directory in a separate Home Assistant test instance running Core 2026.10 or later. Use a separate test account. Concurrent sessions on the same account can displace one another. Keep production unchanged.
 2. Supply only application credentials authorized for this software. Use the private JSON file `<config>/.storage/anyprinthub/application.json` or the HA process environment as described below. Restrict access to HA and protect backups. Never share credentials in source control or issues.
 3. Restart the test instance. Open HA over HTTPS and select **Settings → Devices & services → Add integration → AnyPrintHub**. If the early V2 observer was installed, remove only that AnyPrintHub entry from your test instance first.
-4. Use a valid access token or, where available, email and password. Browser verification, CAPTCHA and MFA require the official login. The password is not persisted. HA stores the cloud session token, account identifier, selected printer identifiers and MQTT preference locally.
+4. Choose **slicer** for an access token or, if configured, email and password. Browser verification, CAPTCHA and MFA require the official login. For **web** and **android**, supply your own valid session token. Android also requires the matching device ID. Both profiles have only been tested with synthetic data. Web only supports cloud polling.
 5. Select printers. Leave all MQTT options clear for cloud polling only. Use **Reconfigure** to change the selection from the most recent cloud list. MQTT settings are under **Options**.
 
 | Application credential | JSON string field | Environment variable |
@@ -24,7 +24,7 @@ AnyPrintHub aims to fully replace `hass-anycubic_cloud_v3`, including every supp
 
 Setting any of these variables makes the HA process environment the sole source of application credentials. Incomplete configuration stops setup before any network request. Even personal access tokens require the application ID and signing secret.
 
-HA reuses the verified session token at startup. Optionally store the access token in the local HA entry to request a fresh cloud session once per check after rejection. V2 verifies the account before saving the replacement and reconnects MQTT. Network errors and throttling retain the session. An expired access token requires signing in again. Reauthentication preserves printer selection and removes a previously stored access token if you clear the option. Protect HA and its backups.
+HA reuses the verified session token at startup. With **slicer** you can store the access token in the local HA entry to request a fresh cloud session once per check after rejection. V2 verifies the account before saving the replacement and reconnects MQTT. Network errors and throttling retain the session. An expired access token requires signing in again. Reauthentication preserves your profile and printer selection and removes a previously stored access token if you clear the option. HA stores session, account and printer identifiers, MQTT preferences and any Android device ID locally. It discards the password. Protect HA and its backups.
 
 ### MQTT and certificates
 
@@ -35,8 +35,10 @@ Setup and options let you choose CA retrieval and MQTT separately. HA only reuse
 | None | Cloud polling only |
 | Slicer package only | Retrieve and verify the CA if needed. MQTT stays off or is turned off. |
 | Slicer package and MQTT | Retrieve the CA from the Slicer package if needed. Test TLS before enabling MQTT. |
-| Only while printing | Requires MQTT. After the TLS check, connect when the cloud reports an active print on any selected printer and disconnect when all are idle. |
+| Connect while printing | Requires MQTT. After the TLS check, connect when the cloud reports an active print on any selected printer. Disconnect on the first poll after 15 idle minutes. |
 | MQTT only | Test TLS with the cached CA. If missing, HA requests it from the broker on port 8883 and verifies the chain and hostname on a second TLS connection. |
+
+In print mode the manual switch holds the connection open until turned off or reloaded. The reconnect button allows one attempt every five minutes and does not renew the cloud session. For account slicing reports, diagnostics include only the last reception time.
 
 For a **package download**, HA retrieves the index and Linux package for [Anycubic Slicer Next](https://help.anycubic.com/en/software-and-app/anycubic-slicer-next-linux) over HTTPS. This temporarily needs up to 250 MiB plus 16 MiB of free space. HA checks the package size and SHA-256, reads the public CA matching the predetermined fingerprint and discards the package without installing it. Only the verified CA is saved to `.storage/anyprinthub/cloud-ca.pem`. Download permission applies once. HA never switches sources automatically on failure.
 

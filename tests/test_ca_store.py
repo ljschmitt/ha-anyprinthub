@@ -61,6 +61,19 @@ class CertificateStoreTests(unittest.TestCase):
         self.patch.start()
         self.addCleanup(self.patch.stop)
 
+    def test_android_client_uses_same_tls_checks_and_separate_login(self):
+        import bcrypt
+        from custom_components.anyprinthub.mqtt import make_client
+
+        with patch("paho.mqtt.client.Client") as create:
+            client = make_client("fixture", "session", self.pem, "android")
+            context = client.tls_set_context.call_args.args[0]
+            self.assertTrue(context.check_hostname)
+            self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+            user, proof = client.username_pw_set.call_args.args
+            self.assertTrue(user.startswith("user|app|fixture|"))
+            self.assertTrue(bcrypt.checkpw(hashlib.md5(b"session").hexdigest().encode(), proof.encode()))
+
     def prepare(self, **kwargs):
         with patch.object(store, "_handshake", side_effect=[self.pem, None]) as handshake:
             result = store.ensure_cache(self.cache, consent=True, **kwargs)
@@ -335,7 +348,8 @@ class CertificateStoreTests(unittest.TestCase):
             if args[0] == "report":
                 received.set()
 
-        broker = Broker({"1": {"machine_type": 20030, "key": "fixture"}}, "test", "synthetic", self.pem, observe)
+        broker = Broker({"1": {"machine_type": 20030, "key": "fixture"}}, "test", "synthetic",
+                        self.pem, observe, account="42")
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen(1)
@@ -353,12 +367,19 @@ class CertificateStoreTests(unittest.TestCase):
                         self.assertEqual(kind, b"\x82")
                         self.assertIn(b"printer/app/20030/fixture/#", subscriptions)
                         self.assertFalse(broker.session.ready)
-                        conn.sendall(b"\x90\x04" + subscriptions[:2] + b"\x00\x00")
+                        account = b"anycubic/anycubicCloud/v1/server/app/42/" + hashlib.md5(b"42").hexdigest().encode()
+                        self.assertIn(account + b"/slice/report", subscriptions)
+                        self.assertIn(account + b"/fdmslice/report", subscriptions)
+                        conn.sendall(b"\x90\x06" + subscriptions[:2] + b"\x00" * 4)
+                        topic = account + b"/fdmslice/report"
+                        body = len(topic).to_bytes(2, "big") + topic + b'{"code":200}'
+                        conn.sendall(bytes([0x30, len(body)]) + body)
                         topic = b"anycubic/anycubicCloud/v1/printer/app/20030/fixture/report"
                         body = len(topic).to_bytes(2, "big") + topic + b'{"action":"onlineReport","state":"online"}'
                         conn.sendall(bytes([0x30, len(body)]) + body)
                         self.assertTrue(received.wait(4))
-                        self.assertEqual([e[0] for e in events], ["connecting", "subscribing", "ready", "report"])
+                        self.assertEqual([e[0] for e in events],
+                                         ["connecting", "subscribing", "ready", "slice_report", "report"])
                         self.assertEqual(events[-1][2]["printer_online"].value, "on")
                         broker.stop()
                         self.assertEqual(packet(stream)[0], b"\xe0")

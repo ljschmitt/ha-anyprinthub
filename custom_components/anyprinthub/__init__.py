@@ -11,7 +11,7 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 DOMAIN = "anyprinthub"
-PLATFORMS = ("sensor", "button")
+PLATFORMS = ("sensor", "button", "switch")
 
 
 def storage(hass: HomeAssistant) -> Path:

@@ -4,12 +4,14 @@
     "step": {
       "user": {
         "title": "Bei Anycubic anmelden",
-        "description": "Nutze einen Access-Token oder, falls eingerichtet, E-Mail und Passwort. HA speichert Sitzung und Auswahl. Optional darf HA den Access-Token lokal für einen neuen Sitzungstausch speichern. Schütze deine Backups. Das Passwort wird verworfen. Eine neue Anmeldung kann andere Sitzungen ablösen.",
+        "description": "Slicer verwendet einen Access-Token oder, falls eingerichtet, E-Mail und Passwort. Für Web (nur Abfragen) und Android brauchst du deinen eigenen Sitzungstoken. Android benötigt auch die zugehörige Gerätekennung. Nur Slicer kann den Access-Token zur Erneuerung speichern. HA speichert Sitzung und Auswahl, verwirft das Passwort und kann eine andere Sitzung ablösen. Schütze deine Backups.",
         "data": {
+          "profile": "Anmeldeprofil",
           "email": "E-Mail",
           "password": "Passwort",
-          "access_token": "Access-Token",
-          "remember_access": "Access-Token für automatische Sitzungserneuerung speichern"
+          "access_token": "Access-Token oder Sitzungstoken",
+          "remember_access": "Access-Token für automatische Sitzungserneuerung speichern",
+          "device_id": "Gerätekennung (nur Android)"
         }
       },
       "printers": {
@@ -24,7 +26,7 @@
         "data": {
           "download_package": "CA bei Bedarf aus dem Slicer-Paket laden",
           "consent": "MQTT für Live-Daten aktivieren",
-          "print_only": "MQTT nur bei aktivem Druck verbinden"
+          "print_only": "MQTT beim Druck verbinden (15 Minuten Nachlauf)"
         }
       }
     },
@@ -47,7 +49,9 @@
       "password_token_incompatible": "Der Zugangstoken passt nicht zur Anwendung.",
       "password_code_rejected": "Anmeldecode abgelehnt.",
       "package_failed": "CA konnte nicht aus dem Slicer-Paket geladen oder geprüft werden. Prüfe Internetzugang und freien Speicher. Ohne Auswahl kannst du mit der Cloud fortfahren.",
-      "mqtt_consent_required": "Für den Druckmodus auch MQTT aktivieren."
+      "mqtt_consent_required": "Für den Druckmodus auch MQTT aktivieren.",
+      "session_only": "Nutze deinen eigenen Sitzungstoken und deaktiviere die automatische Erneuerung.",
+      "device_id_required": "Gib die zur Sitzung gehörende Android-Gerätekennung ein."
     },
     "abort": {
       "already_configured": "Konto bereits eingerichtet.",
@@ -71,7 +75,7 @@
         "data": {
           "download_package": "CA bei Bedarf aus dem Slicer-Paket laden",
           "consent": "MQTT für Live-Daten aktivieren",
-          "print_only": "MQTT nur bei aktivem Druck verbinden"
+          "print_only": "MQTT beim Druck verbinden (15 Minuten Nachlauf)"
         }
       }
     },
@@ -85,6 +89,9 @@
     },
     "progress": {
       "mqtt_ca_download": "CA vorbereiten und bei ausgewähltem MQTT die TLS-Verbindung prüfen …"
+    },
+    "abort": {
+      "cloud_only": "Das Web-Profil unterstützt nur Cloud-Abfragen."
     }
   },
   "entity": {
@@ -106,6 +113,14 @@
       },
       "cancel_print": {
         "name": "Cancel print"
+      },
+      "refresh_mqtt_connection": {
+        "name": "Refresh MQTT connection"
+      }
+    },
+    "switch": {
+      "manual_mqtt_connection_enabled": {
+        "name": "Keep MQTT connected"
       }
     }
   }

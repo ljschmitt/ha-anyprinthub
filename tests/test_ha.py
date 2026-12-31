@@ -43,6 +43,46 @@ async def test_https_required(hass):
         assert result["reason"] == "https_required"
 
 
+@pytest.mark.parametrize("profile", ["web", "android"])
+async def test_own_session_without_exchange(hass, app, profile):
+    async def identify(client, expected=None):
+        assert client.token == "session" and client.profile == profile
+        client.account = "42"
+
+    with (
+        patch.object(Cloud, "identify", identify),
+        patch.object(Cloud, "login", new_callable=AsyncMock) as login,
+        patch.object(Cloud, "printers", return_value={"1": {"name": "Fixture"}}),
+        patch.object(runtime, "Broker") as broker,
+    ):
+        flow = hass.config_entries.flow
+        fid = (await start(hass))["flow_id"]
+        data = {"profile": profile, "access_token": "session"}
+        invalid = await flow.async_configure(fid, {**data, "remember_access": True})
+        assert invalid["errors"]["base"] == "session_only"
+        if profile == "android":
+            invalid = await flow.async_configure(fid, data)
+            assert invalid["errors"]["base"] == "device_id_required"
+            data["device_id"] = "fixture-phone"
+        assert (await flow.async_configure(fid, data))["step_id"] == "printers"
+        result = await flow.async_configure(fid, {"printers": ["1"]})
+        if profile == "android":
+            assert result["step_id"] == "mqtt"
+            result = await flow.async_configure(fid, {"consent": False})
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        await hass.async_block_till_done()
+        entry = result["result"]
+        assert entry.data.get("device_id") == data.get("device_id")
+        assert entry.data["profile"] == profile and "renewal_access" not in entry.data
+        assert entry.state is config_entries.ConfigEntryState.LOADED
+        if profile == "web":
+            options = await hass.config_entries.options.async_init(entry.entry_id)
+            assert options["reason"] == "cloud_only"
+        login.assert_not_awaited()
+        broker.assert_not_called()
+        await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_failed_then_valid_login_and_cloud_only(hass, app):
     sample = {"account": "42", "token": "synthetic"}
     rows = {
@@ -657,8 +697,23 @@ async def test_mqtt_print_only_follows_selected_cloud_printers(hass, app):
             active._last_poll = None
             await active._tick(None)
         broker.return_value.start.assert_called_once()
+        assert active._idle_since is not None
+        active._idle_since -= 901
+        active._last_poll = None
+        await active._tick(None)
         broker.return_value.stop.assert_called_once()
         assert active.mqtt_status == "idle"
+        await active.manage_mqtt(manual=True)
+        assert active.manual_mqtt and broker.call_count == 2
+        await active.manage_mqtt()
+        with pytest.raises(HomeAssistantError):
+            await active.manage_mqtt()
+        assert broker.call_count == 3
+        active._mqtt_event("ready")
+        active._mqtt_event("slice_report")
+        assert (await async_get_config_entry_diagnostics(hass, entry))["last_slice_report"]
+        await active.manage_mqtt(manual=False)
+        assert not active.manual_mqtt
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 

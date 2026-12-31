@@ -55,6 +55,10 @@ class Runtime:
         self._broker_generation = 0
         self._mqtt_ca = None
         self._busy = False
+        self._idle_since = None
+        self._refresh_after = 0
+        self.manual_mqtt = False
+        self.last_slice_report = None
         self.cloud_status = "starting"
         self.mqtt_status = "disabled"
         self.mqtt_code = None
@@ -78,7 +82,8 @@ class Runtime:
         self.session = async_create_clientsession(
             self.hass, verify_ssl=True, auto_cleanup=False, cookie_jar=DummyCookieJar()
         )
-        self.api = Cloud(self.session, application, self.entry.data["token"])
+        self.api = Cloud(self.session, application, self.entry.data["token"],
+                         profile=self.entry.data.get("profile", "slicer"), device_id=self.entry.data.get("device_id"))
         try:
             await self._sync_account(startup=True)
         except CloudError as error:
@@ -87,7 +92,7 @@ class Runtime:
                 raise ConfigEntryAuthFailed("Sign in to AnyPrintHub again") from None
             raise ConfigEntryNotReady("Printer cloud is unavailable") from None
         consent = self.entry.options.get("mqtt_consent")
-        if type(consent) is not int or consent != CONSENT_VERSION:
+        if self.api.profile == "web" or type(consent) is not int or consent != CONSENT_VERSION:
             return
         try:
             pem = await self.hass.async_add_executor_job(valid_cache, directory / CACHE_FILENAME)
@@ -104,8 +109,16 @@ class Runtime:
         return DeviceInfo(identifiers={(DOMAIN, f"{self.entry.entry_id}_{pid}")},
                           name=self.names[pid], manufacturer="Anycubic", model=self.models.get(pid) or None)
 
+    def _mqtt_wanted(self):
+        if not self.entry.options.get("print_only") or self._busy or self.manual_mqtt:
+            self._idle_since = None
+            return True
+        if self._idle_since is None:
+            self._idle_since = time.monotonic()
+        return self.broker is not None and time.monotonic() - self._idle_since < 900
+
     def _prepare_broker(self):
-        if self.entry.options.get("print_only") is True and not self._busy:
+        if not self._mqtt_wanted():
             self._mqtt_event("idle")
             return
         generation = self._broker_generation
@@ -118,6 +131,8 @@ class Runtime:
             self.broker = Broker(
                 self._routes, self.api.email, self.api.token, self._mqtt_ca,
                 lambda *args: self.hass.loop.call_soon_threadsafe(deliver, *args),
+                account=self.entry.data["account"],
+                profile=self.api.profile,
             )
         except ValueError:
             self._mqtt_event("unavailable")
@@ -146,7 +161,7 @@ class Runtime:
                 raise
             await self._stop_broker()
             access = self.entry.data.get("renewal_access")
-            if error.reason != "invalid_auth" or not access or self._closed:
+            if error.reason != "invalid_auth" or not access or self._closed or self.api.profile != "slicer":
                 raise
             candidate = Cloud(self.session, self.api.application)
             await candidate.login(access)
@@ -158,16 +173,39 @@ class Runtime:
             )
             self.api = candidate
             await self._poll()
-        if self._mqtt_ca and not self._closed and self.entry.options.get("print_only") is True and not self._busy:
+        await self._reconcile_mqtt(restart=previous != self._routes)
+
+    async def _reconcile_mqtt(self, *, restart=False):
+        if not self._mqtt_ca or self._closed:
+            return
+        if not self._mqtt_wanted():
             if self.broker:
                 await self._stop_broker()
             self._mqtt_event("idle")
-        elif self._mqtt_ca and not self._closed and (self.broker is None or previous != self._routes):
+        elif self.broker is None or restart:
             await self._stop_broker()
             if not self._closed:
                 self._prepare_broker()
                 if self.broker:
                     self.broker.start()
+
+    @property
+    def mqtt_enabled(self):
+        return self._mqtt_ca is not None and not self._closed
+
+    async def manage_mqtt(self, *, manual=None):
+        """A manual request cannot grant MQTT consent, change TLS or log in to HTTP."""
+        async with self._lock:
+            if not self.mqtt_enabled or self.cloud_status in {"invalid_auth", "wrong_account"}:
+                raise HomeAssistantError("MQTT unavailable")
+            if manual is None:
+                if time.monotonic() < self._refresh_after or self.broker is None:
+                    raise HomeAssistantError("MQTT refresh unavailable")
+                self._refresh_after = time.monotonic() + 300
+            else:
+                self.manual_mqtt = manual
+            await self._reconcile_mqtt(restart=manual is None)
+            self._notify()
 
     def start(self):
         self._remove.append(async_track_time_interval(self.hass, self._tick, timedelta(seconds=30)))
@@ -272,7 +310,9 @@ class Runtime:
         allowed = {"pause_print": {"printing"}, "resume_print": {"paused"},
                    "cancel_print": {"printing", "paused"}}
         return bool(
-            not self._closed and self.cloud_status == "connected" and online and online.value == "on"
+            not self._closed and self.api.profile in {"slicer", "android"} and self.cloud_status == "connected"
+            and self.entry.data["token"] == self.api.token
+            and online and online.value == "on"
             and state and state.value in allowed.get(action, ()) and str(job.get("print_status")) == "1"
             and str(job.get("pause")) == ("1" if state.value == "paused" else "0")
             and str(job.get("id")).isascii() and str(job.get("id")).isdigit()
@@ -362,6 +402,10 @@ class Runtime:
     @callback
     def _mqtt_event(self, event, pid=None, update=None):
         if self._closed:
+            return
+        if event == "slice_report":
+            if self.mqtt_status == "ready":
+                self.last_slice_report = _utc()
             return
         if event == "report":
             if self.mqtt_status != "ready" or pid not in self._routes:

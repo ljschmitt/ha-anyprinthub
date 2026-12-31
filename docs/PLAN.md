@@ -20,8 +20,8 @@
 
 | Bereich | Implementiert | Grenze |
 | --- | --- | --- |
-| Einrichtung | HTTPS, Token oder E-Mail und Passwort, Kontoabgleich, Druckerauswahl und Neuauswahl, optionale Sitzungserneuerung nach Ablehnung | Anwendungsdaten müssen lokal vorliegen. Ein abgelaufener OAuth-Access-Token erfordert eine neue Anmeldung. |
-| Cloud und MQTT | Cloud allein oder optional MQTT. Bei bestätigten Abos fragt HA alle fünf Minuten ab, sonst jede Minute. | Cloud im Live-Test bestätigt. MQTT-Verbindung noch offen. |
+| Einrichtung | Slicer mit Token oder E-Mail und Passwort, Kontoabgleich, Neuauswahl und optionale Erneuerung. Web und Android mit eigener Sitzung. | Anwendungsdaten müssen lokal vorliegen. Web und Android sind nur mit Testdaten geprüft. Web ist auf Abfragen begrenzt. |
+| Cloud und MQTT | Geräte- und Kontoabos, Druckmodus mit 15 Minuten Nachlauf, manueller Schalter und erneutes Verbinden. Bei bestätigten Abos fragt HA alle fünf Minuten ab, sonst jede Minute. | Slicer-Cloud im Live-Test bestätigt. MQTT-Verbindung zum Hersteller noch offen. |
 | Messwerte | Statussensor je HA-Gerät mit Temperaturen, Fortschritt, Laufzeiten, Statistik, Kobra-X-Hardware und bis zu zwei ACE-Temperaturen und ACE-2-Pro-Feuchten | Spulen und modellabhängige Sonderfälle noch unvollständig. |
 | Steuerung | Pause, Fortsetzen und Abbrechen als standardmäßig deaktivierte HA-Tasten | Bisher mit simulierten Antworten geprüft. Weitere Befehle und Geräteabnahme offen. |
 | Dashboard | Integrierte Card mit Editor, Deutsch und Englisch, getrennte Verbindungsanzeigen, ausgeblendete Offline-Messwerte | Seitenleiste, Kamera und Bedienung in der Card fehlen. |

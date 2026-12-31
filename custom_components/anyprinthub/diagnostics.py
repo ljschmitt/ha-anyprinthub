@@ -33,6 +33,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
         return {"cloud_status": "not_loaded"}
 
     details = runtime.connection_details(None)
+    details["last_slice_report"] = runtime.last_slice_report
     result = {}
     for key, allowed in (
         ("cloud_status", _CLOUD), ("mqtt_status", _MQTT),
@@ -41,7 +42,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
         value = details.get(key)
         if isinstance(value, str) and value in allowed:
             result[key] = value
-    for key in ("last_cloud_success", "next_cloud_poll", "mqtt_retry_at", "last_error_at"):
+    for key in ("last_cloud_success", "next_cloud_poll", "mqtt_retry_at", "last_error_at", "last_slice_report"):
         if stamp := _time(details.get(key)):
             result[key] = stamp
     for key, code, low, high in (

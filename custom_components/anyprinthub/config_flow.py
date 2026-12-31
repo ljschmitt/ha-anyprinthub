@@ -18,7 +18,7 @@ from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
 from . import DOMAIN, cooldowns, storage
 from .ca_store import CONSENT_VERSION, ensure_cache, tls_rejected, verify_cached_broker
-from .cloud import Application, Cloud, CloudError
+from .cloud import Application, Cloud, CloudError, valid_token
 from .password_login import PasswordLoginError, async_password_login
 
 
@@ -48,6 +48,16 @@ async def authorize(hass, application, credentials, expected=None):
         access = credentials.get("access_token", "").strip()
         email = credentials.get("email", "").strip()
         password = credentials.get("password", "")
+        profile = credentials.get("profile", "slicer")
+        device_id = credentials.get("device_id", "").strip()
+        if profile not in {"slicer", "web", "android"}:
+            raise CloudError("invalid_auth")
+        if profile != "slicer" and (not access or credentials.get("remember_access")):
+            raise CloudError("session_only")
+        if profile == "android" and (not valid_token(device_id) or len(device_id) > 128):
+            raise CloudError("device_id_required")
+        if profile != "android" and device_id:
+            raise CloudError("choose_one")
         if access and (email or password):
             raise CloudError("choose_one")
         if not access:
@@ -56,10 +66,13 @@ async def authorize(hass, application, credentials, expected=None):
             if not email or not password:
                 raise CloudError("invalid_auth")
             access = await async_password_login(session, application.client_id, email, password)
-        api = Cloud(session, application)
+        api = Cloud(session, application, profile=profile, device_id=device_id or None)
         phase = "exchange_failed"
         try:
-            await api.login(access)
+            if profile == "slicer":
+                await api.login(access)
+            else:
+                api.token = access
             phase = "profile_failed"
             await api.identify(expected)
             phase = "printers_failed"
@@ -71,6 +84,10 @@ async def authorize(hass, application, credentials, expected=None):
         if not rows:
             raise CloudError("no_printers")
         data = {"account": api.account, "token": api.token}
+        if profile != "slicer":
+            data["profile"] = profile
+        if profile == "android":
+            data["device_id"] = device_id
         if credentials.get("remember_access") is True:
             data["renewal_access"] = access
         return data, rows
@@ -269,11 +286,14 @@ class AnyPrintHubConfigFlow(CertificateStep, config_entries.ConfigFlow, domain=D
                     self._printers = {pid: str(row.get("name") or row.get("model") or "Printer")
                                       for pid, row in rows.items()}
                     return await self.async_step_printers()
-        fields = {}
+        profile = (self._entry.data if self._entry else user_input or {}).get("profile", "slicer")
+        profiles = [profile] if self._entry else ["slicer", "web", "android"]
+        fields = {vol.Required("profile", default=profile): vol.In(profiles)}
         if application.client_id:
             fields[vol.Optional("email")] = str
             fields[vol.Optional("password")] = masked()
         fields[vol.Optional("access_token")] = masked()
+        fields[vol.Optional("device_id")] = masked()
         fields[vol.Required("remember_access", default=False)] = bool
         return self.async_show_form(step_id="user", data_schema=vol.Schema(fields), errors=errors)
 
@@ -297,6 +317,8 @@ class AnyPrintHubConfigFlow(CertificateStep, config_entries.ConfigFlow, domain=D
                         self._get_reconfigure_entry(), data_updates={"printers": list(dict.fromkeys(selected))}
                     )
                 self._data["printers"] = list(dict.fromkeys(selected))
+                if self._data.get("profile") == "web":
+                    return self._finish(0)
                 return await self.async_step_mqtt()
             errors["base"] = "no_printers"
         choices = [{"value": key, "label": title} for key, title in self._printers.items()]
@@ -319,6 +341,8 @@ class AnyPrintHubConfigFlow(CertificateStep, config_entries.ConfigFlow, domain=D
 
 class Options(CertificateStep, config_entries.OptionsFlowWithReload):
     async def async_step_init(self, user_input=None):
+        if self.config_entry.data.get("profile") == "web":
+            return self.async_abort(reason="cloud_only")
         return await self.async_step_mqtt()
 
     def _finish(self, consent):

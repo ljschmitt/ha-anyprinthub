@@ -41,10 +41,34 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
         self.http = Mock()
         self.api = Cloud(self.http, Application("fixture", "dummy-value"))
 
+    async def test_session_profiles_use_distinct_headers_and_limit_web_access(self):
+        app = self.api.application
+        android = app.headers("sample", "android", "fixture-phone")
+        self.assertEqual(android["XX-Device-Id"], "fixture-phone")
+        self.assertEqual(android["Xx-Device-Type"], "android")
+        self.assertEqual(android["Xx-Is-Cn"], "0")
+        self.assertRegex(android["Xx-Nonce"], r"^[A-Za-z0-9]{22}$")
+        web = app.headers("sample", "web")
+        self.assertEqual(web["Origin"], "https://uc.makeronline.com")
+        self.assertNotIn("XX-Device-Id", web)
+        for value in [None, "", "a\nb", "x" * 129]:
+            with self.assertRaises(CloudError):
+                app.headers("sample", "android", value)
+        self.api.profile = "web"
+        self.api.token = "session-sample"
+        self.assertNotIn(self.api.token, repr(self.api))
+        with self.assertRaises(CloudError):
+            await self.api.login("sample")
+        with self.assertRaises(CloudError):
+            await self.api.control("pause_print", "5", "9")
+        with self.assertRaises(ValueError):
+            make_client("fixture", "test", b"", profile="web")
+        self.http.request.assert_not_called()
+
     async def test_project_selection_hardware_and_guarded_order(self):
         self.api.token = "session"
         self.http.request.side_effect = [
-            response({"code": 1, "data": [{"printer_id": 5, "id": 9}, {"printer_id": 6, "id": 8},
+            response({"code": 1, "data": [{"printer_id": 5, "id": 9, "filename": "private"}, {"printer_id": 6, "id": 8},
                                            {"printer_id": 5, "id": 7}]}),
             response({"code": 1, "data": {"hotbed_settings": {"value": {"material": 3}},
                                             "other": {"value": "private"}}}),

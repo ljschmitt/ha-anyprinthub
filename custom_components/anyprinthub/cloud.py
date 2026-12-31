@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
+import string
 import time
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
@@ -90,16 +92,23 @@ class Application:
         except (OSError, KeyError, TypeError, ValueError, RecursionError):
             raise CloudError("application_missing") from None
 
-    def headers(self, session_token: str | None) -> dict[str, str]:
-        nonce = str(uuid4())
+    def headers(self, session_token: str | None, profile="slicer", device_id=None) -> dict[str, str]:
+        if profile not in {"slicer", "web", "android"}:
+            raise CloudError("invalid_auth")
+        if profile == "android":
+            if not valid_token(device_id) or len(device_id) > 128:
+                raise CloudError("invalid_auth")
+            nonce = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(22))
+        else:
+            nonce = str(uuid4())
         timestamp = str(time.time_ns() // 1_000_000)
-        version = "V3.0.0"
+        version = {"slicer": "V3.0.0", "web": "1.0.0", "android": "1.4.8"}[profile]
         # Wire format required by the existing Anycubic API.
         material = f"{self.app_id}{timestamp}{version}{self.app_secret}{nonce}{self.app_id}"
         headers = {
             "User-Agent": f"{aiohttp.http.SERVER_SOFTWARE} AnyPrintHub/2",
-            "Xx-Device-Type": "pcf",
-            "Xx-Is-Cn": "1",
+            "Xx-Device-Type": "pcf" if profile == "slicer" else profile,
+            "Xx-Is-Cn": "0" if profile == "android" else "1",
             "Xx-Nonce": nonce,
             "Xx-Timestamp": timestamp,
             "Xx-Version": version,
@@ -107,6 +116,10 @@ class Application:
             "XX-LANGUAGE": "US",
             "Content-Type": "application/json",
         }
+        if profile == "web":
+            headers["Origin"] = "https://uc.makeronline.com"
+        elif profile == "android":
+            headers["XX-Device-Id"] = device_id
         if session_token:
             headers["XX-Token"] = session_token
         return headers
@@ -125,6 +138,8 @@ class Cloud:
     token: str | None = None
     account: str = ""
     email: str = ""
+    profile: str = "slicer"
+    device_id: str | None = None
     retry_at: float = field(default=0, init=False)
 
     async def _request(self, path, *, access=None, printer_id=None, payload=None):
@@ -133,7 +148,7 @@ class Cloud:
         if path not in (LOGIN, PROFILE, PRINTERS, INFO, PROJECTS, PROPERTIES, ORDER):
             raise ValueError("Unsupported operation")
         if path == LOGIN:
-            if not valid_token(access):
+            if self.profile != "slicer" or not valid_token(access):
                 raise CloudError("invalid_auth")
             args = {"json": {"access_token": access, "device_type": "pc"}}
         else:
@@ -148,7 +163,7 @@ class Cloud:
             async with self.session.request(
                 "POST" if "json" in args else "GET",
                 ROOT + path,
-                headers=self.application.headers(None if path == LOGIN else self.token),
+                headers=self.application.headers(None if path == LOGIN else self.token, self.profile, self.device_id),
                 allow_redirects=False,
                 timeout=aiohttp.ClientTimeout(total=20),
                 **args,
@@ -239,7 +254,10 @@ class Cloud:
                 raise CloudError()
             pid = str(row.get("printer_id"))
             if pid in selected and pid not in result:
-                result[pid] = row
+                result[pid] = {key: row[key] for key in (
+                    "printer_id", "id", "print_status", "pause", "print_time", "remain_time",
+                    "progress", "curr_layer", "total_layers",
+                ) if key in row}
         return result
 
     async def hardware(self, key: str) -> dict:
@@ -250,6 +268,8 @@ class Cloud:
         return {k: row[k]["value"] for k in fields if isinstance(row.get(k), dict) and "value" in row[k]}
 
     async def control(self, action: str, printer: str, project: str):
+        if self.profile == "web":
+            raise CloudError("unsupported_profile")
         if action not in PRINT_ACTIONS or not all(
             v.isascii() and v.isdigit() and 0 < len(v) <= 20 and int(v) > 0 for v in (printer, project)
         ):

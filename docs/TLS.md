@@ -12,7 +12,7 @@ Stand 31.12.2026. Cloud-Abfragen funktionieren. Der Broker `mqtt-universe.anycub
 
 Die [Paho-C-Dokumentation](https://eclipse-paho.github.io/paho.mqtt.c/MQTTAsync/html/struct_m_q_t_t_async___s_s_l_options.html) beschreibt die beiden Prüfschalter. V2 benötigt für den getesteten Funktionsumfang keine Slicer-Bibliothek. Die TLS-Tests am echten Broker liefen ohne MQTT CONNECT, Kontodaten oder Druckerbefehle.
 
-V1 und V2 verwenden MQTT 3.1.1, 10 Sekunden Verbindungszeitlimit, 60 Sekunden Keepalive sowie dieselben zwei Druckerabos je Gerät. Ein Offline-Vergleich mit synthetischen Daten bestätigte bei identischem verschlüsseltem Eingabewert die gleiche Client-ID und das gleiche Anmeldeformat im Slicer-Modus. V1 abonniert zusätzlich kontobezogene Slicing-Berichte. Diese Unterschiede werden erst nach dem TLS-Aufbau wirksam.
+V1 und V2 verwenden MQTT 3.1.1, 10 Sekunden Verbindungszeitlimit, 60 Sekunden Keepalive sowie dieselben zwei Druckerabos je Gerät und zwei Slicing-Abos je Konto. Ein Offline-Vergleich mit synthetischen Daten bestätigte bei identischem verschlüsseltem Eingabewert die gleiche Client-ID und das gleiche Anmeldeformat im Slicer-Modus. Das gewählte MQTT-Anmeldeprofil und die Abos werden erst nach dem TLS-Aufbau wirksam.
 
 ## Ursache eingrenzen
 

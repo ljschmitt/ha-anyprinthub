@@ -10,7 +10,7 @@ Vollständige Ablösung ist das Abnahmekriterium. Referenzen sind [V1 Beta 5](ht
 |---|---|---|
 | Eigenständige Einrichtung, mehrere Konten, Druckerliste, Auswahl, Neuauswahl | Geprüft · `config_flow.py` | `test_ha.py`, falsches Konto abweisen, Auswahl erhalten. Frühere Live-Abfrage mit zwei Druckern erfolgreich. |
 | Slicer-Token und Anmeldung mit E-Mail, Passwort, Autorisierungscode und PKCE | Geprüft · `password_login.py`, `cloud.py` | `test_password_login.py` und `test_transport.py`. Bei Browserpflicht, MFA oder CAPTCHA interaktive Herstelleranmeldung. |
-| Web- und Android-Profil, Gerätekennung | Offen | Getrennte Herstellerprofile und Rechte bestätigen. Der bestehende Slicer-Zugang beweist keine vollständige Gleichwertigkeit. |
+| Web- und Android-Profil, Gerätekennung | Teilweise · eigene Sitzung, Gerätekennung für Android, nur Abfragen für Web | `test_ha.py`, `test_transport.py` und `test_ca_store.py` prüfen Profiltrennung und Android-Anmeldeformat. Herstellerzugang und Rechte live bestätigen. |
 | Token-Bereitstellung für Windows, macOS und Linux | Teilweise · direkte Eingabe und Passwortdialog | V1-Hilfen zur Tokenbeschaffung und Plattformtests fachlich prüfen. Bevorzugt autorisierter OAuth-Rücksprung mit PKCE. Keine Suche in fremden Logs oder Prozessspeichern. |
 | Anfrageauthentifizierung, Anwendungsschlüssel, HTTPS, Zeitlimits und Antwortgrenzen | Geprüft · `Application`, `Cloud` | Externe Konfiguration und bereinigtes ZIP geprüft. Für die allgemeine Bereitstellung fehlt die Bestätigung eigener Anwendungsdaten. |
 | Neustart, Handover, erneute Anmeldung, Sitzung nach Ablehnung ersetzen | Teilweise · Sitzungswiederverwendung und optionaler Access-Token | `test_ha.py` prüft Einmalaustausch, Konto, Konkurrenz und MQTT-Wechsel. Abgelaufener Access-Token benötigt erneute Anmeldung. Live-Erneuerung offen. |
@@ -18,8 +18,8 @@ Vollständige Ablösung ist das Abnahmekriterium. Referenzen sind [V1 Beta 5](ht
 | CA nach Einwilligung laden, Cache und Abbruch | Geprüft · `ca_store.py`, `ca_package.py` | HTTPS-Paket real geprüft. Direkter Abruf am Testbroker geprüft. Falsche CA und falschen Hostnamen ablehnen. |
 | TLS, MQTT 3.1.1, Anmeldung ohne Clientdateien | Blockiert am internationalen Broker | [TLS-Vergleich](TLS.md). Lokal TLS und MQTT bestätigt. Erforderlich sind ServerHello, verifizierbare Kette, passender Hostname und erfolgreicher CONNACK. |
 | Berichte je Drucker, erneute Anmeldung nach Trennung, SUBACK und Timeout | Teilweise · `mqtt.py`, `connection.py` | `test_ca_store.py` und `test_transport.py` prüfen echte lokale Paho-Verbindung, beide Drucker-Topics, ACKs und Rücknahme alter Callbacks. Live-Empfang ausstehend. |
-| Kontoabos für Slice- und FDM-Slice-Berichte | Offen | Nur für das geprüfte Konto abonnieren, Quittungen zuordnen und Aufträge aktualisieren. |
-| MQTT aus, dauerhaft, nur bei Druck, Leerlauf, manuell verbinden, Aktualisierung | Teilweise · drei Betriebsarten, Cloud-Rückfall, Reconnect | Nur ausgewählte Drucker bestimmen den Druckmodus. V1-Nachlauf, manuelles Halten und Aktualisieren fehlen. |
+| Kontoabos für Slice- und FDM-Slice-Berichte | Teilweise · geprüfte Kontokennung, vollständige Quittungen und Empfangszeit | Lokaler TLS-Broker bestätigt beide Abos. Zuordnung zum Slicing-Auftrag und Statusverarbeitung offen. |
+| MQTT aus, dauerhaft, nur bei Druck, Leerlauf, manuell verbinden, Aktualisierung | Geprüft · drei Betriebsarten, Cloud-Rückfall und Reconnect | `test_ha.py` prüft Druckerauswahl, 15 Minuten Nachlauf, manuelles Halten und fünf Minuten Sperre nach Aktualisierung. |
 | Änderungen an Geräteschlüsseln und Sitzung, Abmeldung, Entladen, Shutdown | Teilweise · generationengebundene Worker und eigener Geräteeintrag je Drucker | Routentausch, Ende alter Worker und mehrere Konten prüfen. V1-Aufräumen des Panels und Registry-Bereinigung ausstehend. |
 | Einrichtungsfehler, Status, Diagnoseexport und private Ereignisse | Teilweise · `diagnostics.py` | Statuscodes, Zeitpunkte und Wartezeiten ohne Rohdaten. V1-Druckeraufnahme, rotierende lokale Protokolle und Freitextfilter noch offen. |
 
@@ -46,13 +46,15 @@ Alle V1-Schlüssel sind unten einzeln nachschlagbar. `Teilweise` bei Messwerten 
 | sensor | `dry_status_target_temperature`, `dry_status_total_duration`, `dry_status_remaining_time`, `secondary_dry_status_target_temperature`, `secondary_dry_status_total_duration`, `secondary_dry_status_remaining_time` | Offen · Zeitablauf und veraltete Cloud-Berichte je Box |
 | button | `pause_print`, `resume_print`, `cancel_print` | Teilweise · deaktivierte Tasten, aktuelle Auftrags- und Geräteprüfung, keine automatische Wiederholung. Live-Abnahme nur beaufsichtigt. |
 | button | `request_file_list_local`, `request_file_list_udisk`, `request_file_list_cloud` | Offen · Listen getrennt abrufen |
-| button | `refresh_mqtt_connection`, `request_ace_info` | Offen · Abrufbegrenzung und aktuelle Abos prüfen |
+| button | `refresh_mqtt_connection` | Geprüft · neue Verbindung mit bestehenden Anmeldedaten, Abrufbegrenzung |
+| button | `request_ace_info` | Offen · Abrufbegrenzung und aktuelle Abos prüfen |
 | button | `drying_start_preset_1`, `drying_start_preset_2`, `drying_start_preset_3`, `drying_start_preset_4`, `drying_stop` | Offen · nur vollständig konfigurierte Vorgaben an erste ACE |
 | button | `secondary_drying_start_preset_1`, `secondary_drying_start_preset_2`, `secondary_drying_start_preset_3`, `secondary_drying_start_preset_4`, `secondary_drying_stop` | Offen · zweite ACE unabhängig bedienen |
 | image | `job_image_url` | Offen · nur passende Auftragsvorschau |
 | light | `camera_light` | Offen · Fähigkeiten und Rückmeldung |
 | select | `nozzle_selection`, `build_plate_selection` | Offen · nur im Leerlauf, Rücklesen und Schutz gegen gleichzeitige Änderungen |
-| switch | `multi_color_box_runout_refill`, `secondary_multi_color_box_runout_refill`, `manual_mqtt_connection_enabled` | Offen · je Box Nachfüllen, manuelle MQTT-Anforderung |
+| switch | `multi_color_box_runout_refill`, `secondary_multi_color_box_runout_refill` | Offen · je Box Nachfüllen |
+| switch | `manual_mqtt_connection_enabled` | Geprüft · temporärer Schalter für den Druckmodus |
 | update | `fw_version`, `multi_color_box_fw_version`, `secondary_multi_color_box_fw_version` | Offen · Versionen, Update, Fortschritt und Abschluss getrennt für Drucker und beide Boxen |
 
 ### V1-Dienste

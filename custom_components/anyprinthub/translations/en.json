@@ -4,12 +4,14 @@
     "step": {
       "user": {
         "title": "Sign in to Anycubic",
-        "description": "Use an access token or, if configured, email and password. HA stores the session and your selection. Optionally store the access token locally to renew the session. Protect your backups. The password is discarded. Signing in may replace another session.",
+        "description": "Slicer uses an access token or, if configured, email and password. Web (read only) and Android require your own session token. Android also requires the matching device ID. Only Slicer can store an access token for renewal. HA stores your session and selection and discards the password. Signing in may replace another session. Protect your backups.",
         "data": {
+          "profile": "Sign-in profile",
           "email": "Email",
           "password": "Password",
-          "access_token": "Access token",
-          "remember_access": "Store access token to renew the cloud session automatically"
+          "access_token": "Access token or session token",
+          "remember_access": "Store access token to renew the cloud session automatically",
+          "device_id": "Device ID (Android only)"
         }
       },
       "printers": {
@@ -24,7 +26,7 @@
         "data": {
           "download_package": "Download the CA from the Slicer package if needed",
           "consent": "Enable MQTT for live data",
-          "print_only": "Connect MQTT only while printing"
+          "print_only": "Connect MQTT while printing (15 minutes extra after printing)"
         }
       }
     },
@@ -47,7 +49,9 @@
       "password_token_incompatible": "Access token does not match the application.",
       "password_code_rejected": "Authorization code rejected.",
       "package_failed": "Could not retrieve or verify the CA from the Slicer package. Check internet access and free space. Clear all boxes to continue with cloud polling.",
-      "mqtt_consent_required": "Enable MQTT to connect while printing."
+      "mqtt_consent_required": "Enable MQTT to connect while printing.",
+      "session_only": "Use your own session token and turn off automatic renewal.",
+      "device_id_required": "Enter the Android device ID for this session."
     },
     "abort": {
       "already_configured": "Account already configured.",
@@ -71,7 +75,7 @@
         "data": {
           "download_package": "Download the CA from the Slicer package if needed",
           "consent": "Enable MQTT for live data",
-          "print_only": "Connect MQTT only while printing"
+          "print_only": "Connect MQTT while printing (15 minutes extra after printing)"
         }
       }
     },
@@ -85,6 +89,9 @@
     },
     "progress": {
       "mqtt_ca_download": "Preparing the CA and testing TLS if MQTT is selected …"
+    },
+    "abort": {
+      "cloud_only": "The web profile only supports cloud polling."
     }
   },
   "entity": {
@@ -106,6 +113,14 @@
       },
       "cancel_print": {
         "name": "Cancel print"
+      },
+      "refresh_mqtt_connection": {
+        "name": "Refresh MQTT connection"
+      }
+    },
+    "switch": {
+      "manual_mqtt_connection_enabled": {
+        "name": "Keep MQTT connected"
       }
     }
   }

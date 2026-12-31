@@ -27,7 +27,9 @@ def _digest(value):
     return hashlib.md5(value.encode()).hexdigest()
 
 
-def make_client(email: str, token: str, pem: bytes):
+def make_client(email: str, token: str, pem: bytes, profile="slicer"):
+    if profile not in {"slicer", "android"}:
+        raise ValueError("Unsupported MQTT profile")
     if not email or "|" in email or ca_store.certificate(pem) != pem:
         raise ValueError("Invalid MQTT credentials or CA")
     public_key = x509.load_pem_x509_certificate(pem).public_key()
@@ -35,8 +37,16 @@ def make_client(email: str, token: str, pem: bytes):
         raise TypeError("Unexpected CA key type")
     context = ca_store.mqtt_tls_context()
     context.load_verify_locations(cadata=pem.decode("ascii"))
-    client_id = _digest(email + "pcf")
-    encrypted = base64.b64encode(public_key.encrypt(token.encode(), padding.PKCS1v15())).decode()
+    if profile == "android":
+        import bcrypt
+
+        app = "app"
+        client_id = _digest(email)
+        encrypted = bcrypt.hashpw(_digest(token).encode(), bcrypt.gensalt()).decode()
+    else:
+        app = "pcf"
+        client_id = _digest(email + app)
+        encrypted = base64.b64encode(public_key.encrypt(token.encode(), padding.PKCS1v15())).decode()
     proof = _digest(client_id + encrypted + client_id)
     client = mqtt.Client(
         mqtt.CallbackAPIVersion.VERSION2, client_id=client_id,
@@ -44,7 +54,7 @@ def make_client(email: str, token: str, pem: bytes):
     )
     client.connect_timeout = ca_store.MQTT_CONNECT_TIMEOUT
     client.tls_set_context(context)
-    client.username_pw_set(f"user|pcf|{email}|{proof}", encrypted)
+    client.username_pw_set(f"user|{app}|{email}|{proof}", encrypted)
     return client
 
 
@@ -62,9 +72,15 @@ def routes(printers):
 
 
 class Broker:
-    def __init__(self, printers, email, token, pem, emit):
+    def __init__(self, printers, email, token, pem, emit, *, account=None, profile="slicer"):
         self.routes = routes(printers)
-        self._credentials = (email, token, pem)
+        if account is not None and not (account.isascii() and account.isdigit()):
+            raise ValueError("Invalid MQTT account")
+        self._account_topics = tuple(
+            f"{ROOT}/server/app/{account}/{_digest(account)}/{kind}/report"
+            for kind in ("slice", "fdmslice")
+        ) if account else ()
+        self._credentials = (email, token, pem, profile)
         self._emit = emit
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="AnyPrintHub", daemon=True)
@@ -83,6 +99,14 @@ class Broker:
 
     def message(self, client, userdata, message):
         if not self.session.ready or self._stop.is_set() or len(message.payload) > 262144:
+            return
+        if message.topic in self._account_topics:
+            try:
+                body = json.loads(message.payload)
+            except (ValueError, RecursionError):
+                return
+            if isinstance(body, dict) and body.get("code", 200) in (1, 200):
+                self._emit("slice_report")
             return
         parts = message.topic.split("/")
         if len(parts) < 8 or "/".join(parts[:3]) != ROOT:
@@ -118,6 +142,7 @@ class Broker:
                 for model, key in self.routes
                 for prefix in ("printer/app", "+/public")
             ]
+            topics.extend((topic, 0) for topic in self._account_topics)
             rc, mid = client.subscribe(topics)
             self.session.connected(generation, accepted=rc == 0, subscriptions={mid} if mid else set())
             if self.session.phase == Phase.SUBSCRIBING:
@@ -126,7 +151,8 @@ class Broker:
         def subscribed(client, userdata, mid, reasons, properties):
             if self._stop.is_set() or session is not self.session or session.phase != Phase.SUBSCRIBING:
                 return
-            accepted = len(reasons) == 2 * len(self.routes) and all(not r.is_failure for r in reasons)
+            expected = 2 * len(self.routes) + len(self._account_topics)
+            accepted = len(reasons) == expected and all(not r.is_failure for r in reasons)
             self._last_code = next((r.value for r in reasons if r.is_failure), None)
             self.session.acknowledged(generation, mid, accepted=accepted)
             if self.session.ready:
