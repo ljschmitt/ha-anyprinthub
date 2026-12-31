@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import socket
 import ssl
+import tarfile
 import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
@@ -16,7 +18,24 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-from custom_components.anyprinthub import ca_store as store
+from custom_components.anyprinthub import ca_package, ca_store as store
+
+
+def vendor_archive(pem):
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        content = b"x" * (1024 * 1024 - 20) + pem.replace(b"\n", b"\\n") + b"\x00"
+        item = tarfile.TarInfo("../../anycubic.so")
+        item.size = len(content)
+        archive.addfile(item, io.BytesIO(content))
+    payload = buffer.getvalue()
+    header = b"data.tar.gz/".ljust(48) + str(len(payload)).encode().ljust(10) + b"`\n"
+    return b"!<arch>\n" + header + payload
+
+
+def vendor_index(deb, name="pool/test.deb"):
+    return (f"Package: anycubicslicernext\nArchitecture: amd64\nFilename: {name}\n"
+            f"Size: {len(deb)}\nSHA256: {hashlib.sha256(deb).hexdigest()}\n").encode()
 
 
 class CertificateStoreTests(unittest.TestCase):
@@ -64,6 +83,84 @@ class CertificateStoreTests(unittest.TestCase):
         self.assertEqual([p.name for p in self.cache.iterdir()], [store.CACHE_FILENAME])
         with patch.object(store, "_handshake", side_effect=AssertionError("No request")):
             self.assertEqual(store.ensure_cache(self.cache, consent=True)["network_requests"], 0)
+
+    def test_package_consent_pin_and_offline_cache(self):
+        deb = vendor_archive(self.pem)
+        values = []
+        with (
+            patch.object(ca_package, "remote", side_effect=[io.BytesIO(vendor_index(deb)), io.BytesIO(deb)]) as remote,
+            patch.object(store, "_handshake", side_effect=AssertionError("No MQTT during download")),
+        ):
+            with self.assertRaises(PermissionError):
+                store.ensure_cache(self.cache, from_package=True)
+            remote.assert_not_called()
+            result = store.ensure_cache(self.cache, consent=True, from_package=True, progress=values.append)
+            self.assertEqual(result["source"], "official_slicer_package")
+            self.assertEqual(values, sorted(values))
+            self.assertEqual(values[-1], 1)
+            self.assertEqual(store.valid_cache(self.cache / store.CACHE_FILENAME), self.pem)
+            self.assertEqual([p.name for p in self.cache.iterdir()], [store.CACHE_FILENAME])
+            self.assertFalse((self.root / "anycubic.so").exists())
+            for package in (True, False):
+                self.assertEqual(store.ensure_cache(self.cache, consent=True, from_package=package)["source"], "cache")
+            self.assertEqual([c.args[0] for c in remote.call_args_list],
+                             [ca_package.INDEX, ca_package.BASE + "pool/test.deb"])
+
+    def test_package_failures_do_not_replace_cache_or_use_broker(self):
+        self.cache.mkdir()
+        path = self.cache / store.CACHE_FILENAME
+        path.write_bytes(b"damaged")
+        deb = vendor_archive(self.pem)
+        missing = vendor_archive(b"no certificate")
+        for expected, received, pin in (
+            (deb, deb[:-1], self.pin), (deb, b"x" + deb[1:], self.pin),
+            (deb, deb + b"x", self.pin), (deb, deb, "0" * 64),
+            (missing, missing, self.pin), (b"bad", b"bad", self.pin),
+        ):
+            with (
+                patch.object(store, "CA_PIN", pin),
+                patch.object(ca_package, "remote", side_effect=[io.BytesIO(vendor_index(expected)), io.BytesIO(received)]),
+                patch.object(store, "_handshake", side_effect=AssertionError("No fallback")),
+                self.assertRaises(ValueError),
+            ):
+                store.ensure_cache(self.cache, consent=True, from_package=True)
+            self.assertEqual(path.read_bytes(), b"damaged")
+            self.assertEqual(list(self.cache.iterdir()), [path])
+
+    def test_package_cancellation_and_space_limit(self):
+        deb = vendor_archive(self.pem)
+        cancel = Event()
+        with patch.object(ca_package, "remote", side_effect=[io.BytesIO(vendor_index(deb)), io.BytesIO(deb)]):
+            with self.assertRaises(InterruptedError):
+                store.ensure_cache(self.cache, consent=True, from_package=True, cancel=cancel,
+                                   progress=lambda value: cancel.set() if value > 0.1 else None)
+        with (
+            patch.object(ca_package, "remote", return_value=io.BytesIO(vendor_index(deb))) as remote,
+            patch.object(ca_package, "disk_usage") as disk,
+        ):
+            disk.return_value.free = 0
+            with self.assertRaises(OSError):
+                store.ensure_cache(self.cache, consent=True, from_package=True)
+            remote.assert_called_once_with(ca_package.INDEX)
+        self.assertEqual(list(self.cache.iterdir()), [])
+
+    def test_package_source_and_size_limits(self):
+        for url in ("http://cdn-universe-slicer.anycubic.com/prod/test", "https://example.org/prod/test",
+                    ca_package.BASE + "../test", ca_package.BASE + "%2e%2e/test", ca_package.BASE + "test?q"):
+            with self.assertRaises(ValueError):
+                ca_package.VendorRedirect().redirect_request(None, None, 302, "", {}, url)
+        for name in ("pool/../x.deb", "pool/a.deb?test", "https://example.org/test.deb", "pool/file.exe"):
+            with patch.object(ca_package, "remote", return_value=io.BytesIO(vendor_index(b"x", name))):
+                with self.assertRaises(ValueError):
+                    ca_package.package_info()
+        with (
+            patch.object(ca_package, "MAX_PACKAGE", 1),
+            patch.object(ca_package, "remote", return_value=io.BytesIO(vendor_index(b"xx"))),
+            self.assertRaises(ValueError),
+        ):
+            ca_package.package_info()
+        with patch.object(ca_package, "MAX_MEMBER", 128), self.assertRaises(ValueError):
+            ca_package.ca_from_deb(io.BytesIO(vendor_archive(self.pem)))
 
     def test_corruption_requires_renewed_permission(self):
         self.prepare()
@@ -115,6 +212,62 @@ class CertificateStoreTests(unittest.TestCase):
                                        progress=lambda value, event=event, step=step: event.set() if value >= step else None)
                 self.assertEqual(handshake.call_count, int(step > 0))
             self.assertFalse((self.cache / store.CACHE_FILENAME).exists())
+
+    def test_broker_check_preserves_trust_and_requires_pinned_cache(self):
+        context = store.mqtt_tls_context()
+        defaults = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        self.assertGreaterEqual(context.security_level, defaults.security_level)
+        self.assertGreaterEqual(context.minimum_version, ssl.TLSVersion.TLSv1_2)
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertEqual(context.get_ca_certs(), [])
+        self.prepare()
+        path = self.cache / store.CACHE_FILENAME
+        with patch.object(store, "_handshake", side_effect=ssl.SSLError("rejected")) as handshake:
+            with self.assertRaises(ssl.SSLError):
+                store.verify_cached_broker(self.cache)
+            self.assertEqual(path.read_bytes(), self.pem)
+            cancel = Event()
+            cancel.set()
+            with self.assertRaises(InterruptedError):
+                store.verify_cached_broker(self.cache, cancel)
+            path.write_bytes(b"damaged")
+            with self.assertRaises(ValueError):
+                store.verify_cached_broker(self.cache)
+            path.unlink()
+            with self.assertRaises(ValueError):
+                store.verify_cached_broker(self.cache)
+            handshake.assert_called_once_with(self.pem)
+
+    def test_cached_tls_probe_checks_hostname_without_mqtt(self):
+        self.prepare()
+        ctx = self.server_context()
+        results = []
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(2)
+            listener.settimeout(5)
+
+            def server():
+                for _ in range(2):
+                    sock, _ = listener.accept()
+                    sock.settimeout(3)
+                    try:
+                        with sock, ctx.wrap_socket(sock, server_side=True) as conn:
+                            results.append(conn.recv(1))
+                    except (ssl.SSLError, ConnectionResetError):
+                        results.append("rejected")
+
+            thread = Thread(target=server, daemon=True)
+            thread.start()
+            with patch.object(store, "MQTT_PORT", listener.getsockname()[1]):
+                with patch.object(store, "MQTT_HOST", "localhost"):
+                    store.verify_cached_broker(self.cache)
+                with patch.object(store, "MQTT_HOST", "127.0.0.1"):
+                    with self.assertRaises(ssl.SSLCertVerificationError):
+                        store.verify_cached_broker(self.cache)
+            thread.join(6)
+            self.assertEqual(results, [b"", "rejected"])
 
     def server_context(self):
         now = datetime.now(UTC)

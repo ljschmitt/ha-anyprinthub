@@ -43,9 +43,29 @@ def main():
         assert "MQTT · Warte auf Bestätigung" in content
         assert page.locator("img").count() == 0
         assert page.evaluate("document.documentElement.scrollWidth <= 320")
+        page.locator("summary").click()
+        page.wait_for_function("() => card.shadowRoot.querySelector('details').open")
+        page.evaluate("""display("de", "offline", {
+            cloud_status:"rate_limited", mqtt_status:"timeout",
+            last_cloud_success:"2026-01-02T10:00:00Z", last_mqtt_report:"invalid",
+            next_cloud_poll:"2026-01-02T10:05:00Z", mqtt_retry_at:"2026-01-02T10:01:00Z",
+            last_error_source:"mqtt",last_error:"timeout",last_error_at:"2026-01-02T10:00:30Z"
+        })""")
+        content = card.inner_text()
+        assert "Cloud · Wartezeit" in content and "MQTT-Neuversuch" in content
+        assert "Letzter Fehler" in content and "Zeitüberschreitung" in content
+        assert "Invalid Date" not in content and "—" in content
+        assert page.evaluate("document.documentElement.scrollWidth <= 320")
         page.evaluate('display("en", "online", {mqtt_status:"ready",mqtt_ready:true})')
         content = card.inner_text()
         assert "Humidity" not in content and "MQTT · connected" in content
+        assert "Last MQTT report" in content and "Last error" not in content
+        page.evaluate('display("de","online",{mqtt_status:"tls_rejected",last_error_source:"mqtt",last_error:"tls_rejected"})')
+        content = card.inner_text()
+        assert "Cloud · verbunden" in content and "MQTT · TLS-Verbindung abgelehnt" in content
+        assert "CA prüfen" not in content
+        assert page.evaluate("document.documentElement.scrollWidth <= 320")
+        page.locator("summary").click()
         page.evaluate('display("de","offline",{progress:95,ace_humidity:31,mqtt_status:"disconnected"})')
         content = card.inner_text()
         assert "Offline" in content and "MQTT · getrennt" in content

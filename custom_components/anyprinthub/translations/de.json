@@ -4,11 +4,12 @@
     "step": {
       "user": {
         "title": "Bei Anycubic anmelden",
-        "description": "Wähle genau einen Weg. Nutze einen gültigen Access-Token oder, wenn eingerichtet, deine E-Mail und dein Passwort. HA speichert nur die Cloud-Sitzung und die Auswahl. Eine erneute Anmeldung kann bestehende Sitzungen beeinflussen.",
+        "description": "Nutze einen Access-Token oder, falls eingerichtet, E-Mail und Passwort. HA speichert Sitzung und Auswahl. Optional darf HA den Access-Token lokal für einen neuen Sitzungstausch speichern. Schütze deine Backups. Das Passwort wird verworfen. Eine neue Anmeldung kann andere Sitzungen ablösen.",
         "data": {
           "email": "E-Mail",
           "password": "Passwort",
-          "access_token": "Access-Token"
+          "access_token": "Access-Token",
+          "remember_access": "Access-Token für automatische Sitzungserneuerung speichern"
         }
       },
       "printers": {
@@ -19,46 +20,71 @@
       },
       "mqtt": {
         "title": "MQTT und Zertifikat",
-        "description": "Optional für Live-Daten. Mit Zustimmung prüft HA den lokalen Cache oder ruft die öffentliche CA über zwei TLS-Verbindungen vom Anycubic-Broker ab. Anycubic sieht deine öffentliche IP-Adresse. HA prüft Fingerabdruck, Zertifikatskette und Hostnamen vor dem Speichern. Die Prüfung sendet keine Kontodaten. Danach meldet sich HA beim Broker an. Ohne Zustimmung bleibt die Cloud-Abfrage aktiv.",
+        "description": "Ohne Auswahl nutzt HA nur die Cloud. Eine geprüfte CA im Cache wird wiederverwendet.\n\nDas erste Häkchen erlaubt bei Bedarf den HTTPS-Download des Slicer-Pakets (bis zu 250 MiB). HA prüft Paket und CA-Fingerabdruck und löscht das Paket ohne Installation.\n\nDas zweite Häkchen startet den TLS-Test ohne Kontodaten. Fehlt die CA und ist kein Download erlaubt, fragt HA sie beim Broker ab. Erst nach erfolgreicher Prüfung von Zertifikatskette und Hostname aktiviert HA MQTT. Anycubic sieht deine öffentliche IP-Adresse.",
         "data": {
-          "consent": "Zertifikatsabruf erlauben und MQTT aktivieren"
+          "download_package": "CA bei Bedarf aus dem Slicer-Paket laden",
+          "consent": "MQTT für Live-Daten aktivieren",
+          "print_only": "MQTT nur bei aktivem Druck verbinden"
         }
       }
     },
     "error": {
-      "ca_failed": "CA-Prüfung fehlgeschlagen. Erneut versuchen oder ohne MQTT fortfahren.",
+      "tls_rejected": "Der Broker lehnt TLS vor der MQTT-Anmeldung ab. Eine bereits geprüfte CA bleibt gespeichert. Lass alle Häkchen leer, um mit der Cloud fortzufahren. Du kannst MQTT später in den Optionen erneut testen.",
+      "tls_failed": "Die TLS-Verbindung zum MQTT-Broker ist fehlgeschlagen. Du kannst ohne MQTT fortfahren.",
+      "mqtt_unreachable": "Keine Verbindung zum MQTT-Broker. Prüfe den Netzwerkzugang oder fahre ohne MQTT fort.",
+      "ca_failed": "CA, Serverzertifikat oder Hostname konnte nicht bestätigt werden. Du kannst ohne MQTT fortfahren.",
       "choose_one": "Nur eine Anmeldemethode verwenden.",
       "invalid_auth": "Anmeldung abgelehnt. Eingaben prüfen.",
       "wrong_account": "Bitte melde dich mit dem bisherigen Konto an.",
       "cannot_connect": "Cloud nicht erreichbar oder Antwort ungültig.",
+      "exchange_failed": "Keine gültige Cloud-Sitzung erhalten. Prüfe die Anwendungsdaten und versuche es später erneut.",
+      "profile_failed": "Das Cloud-Konto konnte nicht geprüft werden. Die bisherige Zuordnung bleibt erhalten.",
+      "printers_failed": "Das Konto wurde bestätigt, aber die Druckerliste konnte nicht geladen werden.",
       "no_printers": "Keine Drucker ausgewählt oder verfügbar.",
       "rate_limited": "Bitte später erneut versuchen.",
       "password_browser_required": "Zusätzliche Browserprüfung nötig. Nutze die offizielle Anmeldung.",
       "password_login_unsupported": "Passwortanmeldung nicht verfügbar.",
       "password_token_incompatible": "Der Zugangstoken passt nicht zur Anwendung.",
-      "password_code_rejected": "Anmeldecode abgelehnt."
+      "password_code_rejected": "Anmeldecode abgelehnt.",
+      "package_failed": "CA konnte nicht aus dem Slicer-Paket geladen oder geprüft werden. Prüfe Internetzugang und freien Speicher. Ohne Auswahl kannst du mit der Cloud fortfahren.",
+      "mqtt_consent_required": "Für den Druckmodus auch MQTT aktivieren."
     },
     "abort": {
       "already_configured": "Konto bereits eingerichtet.",
       "unique_id_mismatch": "Falsches Konto.",
       "reauth_successful": "Anmeldung erneuert.",
-      "application_missing": "Freigegebene Anwendungsdaten fehlen. Prüfe die lokale application.json gemäß README.",
+      "application_missing": "Freigegebene Anwendungsdaten fehlen oder sind ungültig. Prüfe die ANYPRINTHUB-Umgebungsvariablen oder die lokale application.json gemäß README.",
       "https_required": "Öffne Home Assistant über HTTPS.",
-      "no_printers": "Keine Drucker verfügbar."
+      "no_printers": "Keine Drucker verfügbar.",
+      "cloud_unavailable": "Druckerauswahl erfordert eine aktive Cloud-Verbindung.",
+      "reconfigure_successful": "Druckerauswahl aktualisiert."
+    },
+    "progress": {
+      "mqtt_ca_download": "CA vorbereiten und bei ausgewähltem MQTT die TLS-Verbindung prüfen …"
     }
   },
   "options": {
     "step": {
       "mqtt": {
         "title": "MQTT und Zertifikat",
-        "description": "Optional für Live-Daten. Mit Zustimmung prüft HA den lokalen Cache oder ruft die öffentliche CA über zwei TLS-Verbindungen vom Anycubic-Broker ab. Anycubic sieht deine öffentliche IP-Adresse. HA prüft Fingerabdruck, Zertifikatskette und Hostnamen vor dem Speichern. Die Prüfung sendet keine Kontodaten. Danach meldet sich HA beim Broker an. Ohne Zustimmung bleibt die Cloud-Abfrage aktiv.",
+        "description": "Ohne Auswahl nutzt HA nur die Cloud. Eine geprüfte CA im Cache wird wiederverwendet.\n\nDas erste Häkchen erlaubt bei Bedarf den HTTPS-Download des Slicer-Pakets (bis zu 250 MiB). HA prüft Paket und CA-Fingerabdruck und löscht das Paket ohne Installation.\n\nDas zweite Häkchen startet den TLS-Test ohne Kontodaten. Fehlt die CA und ist kein Download erlaubt, fragt HA sie beim Broker ab. Erst nach erfolgreicher Prüfung von Zertifikatskette und Hostname aktiviert HA MQTT. Anycubic sieht deine öffentliche IP-Adresse.",
         "data": {
-          "consent": "Zertifikatsabruf erlauben und MQTT aktivieren"
+          "download_package": "CA bei Bedarf aus dem Slicer-Paket laden",
+          "consent": "MQTT für Live-Daten aktivieren",
+          "print_only": "MQTT nur bei aktivem Druck verbinden"
         }
       }
     },
     "error": {
-      "ca_failed": "CA-Prüfung fehlgeschlagen. Erneut versuchen oder ohne MQTT fortfahren."
+      "tls_rejected": "Der Broker lehnt TLS vor der MQTT-Anmeldung ab. Eine bereits geprüfte CA bleibt gespeichert. Lass alle Häkchen leer, um mit der Cloud fortzufahren. Du kannst MQTT später in den Optionen erneut testen.",
+      "tls_failed": "Die TLS-Verbindung zum MQTT-Broker ist fehlgeschlagen. Du kannst ohne MQTT fortfahren.",
+      "mqtt_unreachable": "Keine Verbindung zum MQTT-Broker. Prüfe den Netzwerkzugang oder fahre ohne MQTT fort.",
+      "ca_failed": "CA, Serverzertifikat oder Hostname konnte nicht bestätigt werden. Du kannst ohne MQTT fortfahren.",
+      "package_failed": "CA konnte nicht aus dem Slicer-Paket geladen oder geprüft werden. Prüfe Internetzugang und freien Speicher. Ohne Auswahl kannst du mit der Cloud fortfahren.",
+      "mqtt_consent_required": "Für den Druckmodus auch MQTT aktivieren."
+    },
+    "progress": {
+      "mqtt_ca_download": "CA vorbereiten und bei ausgewähltem MQTT die TLS-Verbindung prüfen …"
     }
   },
   "entity": {
@@ -69,6 +95,17 @@
           "online": "Online",
           "offline": "Offline"
         }
+      }
+    },
+    "button": {
+      "pause_print": {
+        "name": "Pause print"
+      },
+      "resume_print": {
+        "name": "Resume print"
+      },
+      "cancel_print": {
+        "name": "Cancel print"
       }
     }
   }

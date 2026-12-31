@@ -1,4 +1,4 @@
-"""Prepare the pinned public CA directly from the MQTT broker after consent."""
+"""Prepare the pinned public CA from the selected source after consent."""
 from __future__ import annotations
 
 import hashlib
@@ -17,6 +17,13 @@ CA_PIN = "5ead4d4d97a7b92a139064cd54dc9d91f310369455d56f70bf6234fe39b3f398"
 CACHE_FILENAME = "cloud-ca.pem"
 CONSENT_VERSION = 2
 _DOWNLOAD_LOCK = Lock()
+
+
+def tls_rejected(error: ssl.SSLError) -> bool:
+    """The peer's handshake alert is distinct from a local certificate failure."""
+    return getattr(error, "reason", None) in {
+        "SSLV3_ALERT_HANDSHAKE_FAILURE", "TLSV1_ALERT_INSUFFICIENT_SECURITY",
+    }
 
 
 def mqtt_tls_context() -> ssl.SSLContext:
@@ -91,6 +98,17 @@ def _handshake(ca: bytes | None = None) -> bytes | None:
     return None
 
 
+def verify_cached_broker(directory, cancel=None) -> None:
+    """Test TLS before enabling MQTT. A valid cached CA alone proves no connectivity."""
+    _check_cancelled(cancel)
+    ca = valid_cache(Path(directory) / CACHE_FILENAME)
+    if not ca:
+        raise ValueError("Missing pinned CA")
+    _check_cancelled(cancel)
+    _handshake(ca)
+    _check_cancelled(cancel)
+
+
 def _fetch_verified_ca(cancel, progress) -> bytes:
     ca = _handshake()
     if not ca or certificate(ca) != ca:
@@ -104,7 +122,7 @@ def _fetch_verified_ca(cancel, progress) -> bytes:
     return ca
 
 
-def ensure_cache(directory, *, consent=False, cancel=None, progress=None):
+def ensure_cache(directory, *, consent=False, from_package=False, cancel=None, progress=None):
     """Fetch only following a current explicit decision; never called at startup."""
     if consent is not True:
         raise PermissionError("Explicit consent required for certificate preparation")
@@ -128,8 +146,18 @@ def ensure_cache(directory, *, consent=False, cancel=None, progress=None):
         if progress is not None:
             progress(0.05)
         _check_cancelled(cancel)
-        cert = _fetch_verified_ca(cancel, progress)
         with tempfile.TemporaryDirectory(prefix="mqtt-ca-", dir=directory) as work:
+            if from_package is True:
+                from .ca_package import fetch_ca
+
+                cert = fetch_ca(Path(work), cancel, progress)
+                source = "official_slicer_package"
+            else:
+                cert = _fetch_verified_ca(cancel, progress)
+                source = "mqtt_broker"
+            _check_cancelled(cancel)
+            if not cert or certificate(cert) != cert:
+                raise ValueError("Invalid public CA")
             temporary = Path(work) / "verified-ca.pem"
             with temporary.open("xb") as output:
                 output.write(cert)
@@ -142,6 +170,6 @@ def ensure_cache(directory, *, consent=False, cancel=None, progress=None):
             os.replace(temporary, cache)
         if progress is not None:
             progress(1.0)
-        return {"source": "mqtt_broker", "network_requests": 2, "ca_sha256_der": CA_PIN}
+        return {"source": source, "network_requests": 2, "ca_sha256_der": CA_PIN}
     finally:
         _DOWNLOAD_LOCK.release()

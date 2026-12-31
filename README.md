@@ -1,28 +1,50 @@
 # AnyPrintHub
 
-**Deine Any cubic-Drucker in Home Assistant**
+**Deine Anycubic-Drucker in Home Assistant**
 
 [English](README.en.md) · [Einrichtung](#einrichtung) · [Dashboard](#dashboard) · [Tests](#tests)
 
-Unabhängiges Community-Projekt für Anycubic-Drucker. Diese Entwicklungsversion der V2 (`2.0.0-alpha.1`) hat einen eigenen Cloud-Client und eine integrierte Dashboard-Card. Der bisherige Beobachter entfällt. Es werden keine Geräte, Zugangsdaten, Entitäten oder Karten aus der Vorgängerintegration übernommen.
+AnyPrintHub soll `hass-anycubic_cloud_v3` vollständig ablösen und alle dort unterstützten Druckermodelle und Steuerungsfunktionen abdecken. Diese Alpha (`2.0.0-alpha.1`) läuft ohne V1. Sie bringt Cloud-Zugang, Sitzungsverwaltung, MQTT über TLS und die Dashboard-Card mit. [Migrationsmatrix](docs/MIGRATION.md) und [Entwicklungsplan](docs/PLAN.md) trennen den aktuellen Funktionsumfang von der ausstehenden Abnahme. Bestehende V1-Einträge und Dashboards werden nicht automatisch verändert.
 
 **Für die Entwicklung in einer getrennten Testinstanz.** Noch kein reguläres Release. Ein freigegebener allgemeiner Anwendungszugang für diese Integration ist offen. Ohne passende Anwendungsdaten endet die Einrichtung vor dem ersten Netzwerkzugriff. Die automatisierten Tests verwenden synthetische Antworten.
 
 ## Einrichtung
 
 1. Kopiere `custom_components/anyprinthub` in den entsprechenden Ordner einer separaten Home-Assistant-Testinstanz ab Core 2026.10. Verwende für Tests ein separates Konto. Parallel angemeldete Clients desselben Kontos können einander verdrängen. Lass die produktive Installation unverändert.
-2. Stelle nur für diese Anwendung freigegebene Anwendungsdaten in `<config>/.storage/anyprinthub/application.json` bereit. Die lokale JSON-Datei enthält die Zeichenketten `app_id` und `app_secret` für die Cloud-Signatur. Für die Passwortanmeldung ist zusätzlich eine passende OAuth-`client_id` erforderlich. Diese Angaben gehören nicht zum persönlichen Druckerkonto. Beschränke den Dateizugriff auf Home Assistant und schütze die Sicherungen. Keine Zugangsdaten ins Repository oder in Issues kopieren.
+2. Stelle nur für diese Anwendung freigegebene Anwendungsdaten bereit. Verwende entweder die lokale JSON-Datei `<config>/.storage/anyprinthub/application.json` oder die Umgebung des HA-Prozesses. Die benötigten Felder stehen unten. Beschränke den Zugriff auf HA und schütze die Sicherungen. Keine Zugangsdaten ins Repository oder in Issues kopieren.
 3. Starte die Testinstanz neu. Öffne HA über HTTPS und wähle **Einstellungen → Geräte & Dienste → Integration hinzufügen → AnyPrintHub**. Falls du die frühe V2-Beobachterfassung installiert hast, entferne in der Testinstanz zuerst nur ihren AnyPrintHub-Eintrag.
 4. Nutze einen gültigen Access-Token oder, falls verfügbar, E-Mail und Passwort. Zusätzliche Browserprüfungen, CAPTCHA und MFA benötigen den offiziellen Anmeldeweg. Das Passwort wird nicht gespeichert. HA speichert den Cloud-Sitzungstoken, die Kontokennung, die ausgewählten Druckerkennungen und die MQTT-Entscheidung lokal.
-5. Wähle die Drucker aus. Für reine Cloud-Abfragen lass das MQTT-Häkchen leer. Die Entscheidung lässt sich in den Integrationsoptionen ändern.
+5. Wähle die Drucker aus. Für reine Cloud-Abfragen lass alle MQTT-Optionen leer. Die Auswahl der Drucker lässt sich über **Neu konfigurieren** aus der zuletzt geladenen Druckerliste ändern. Die MQTT-Einstellungen findest du unter **Optionen**.
 
-Die Anmeldung überprüft das Konto, bevor ein Eintrag übernommen wird. Bei erneuter Anmeldung müssen Konto und vorhandene Zuordnung erhalten bleiben. Eine neue Sitzung kann eine erneute Anmeldung erforderlich machen. Automatische OAuth-Erneuerung ist noch nicht implementiert.
+| Anwendungsdaten | JSON-Feld als Zeichenkette | Umgebungsvariable |
+| --- | --- | --- |
+| Anwendungskennung | `app_id` | `ANYPRINTHUB_APP_ID` |
+| Schlüssel für die Cloud-Signatur | `app_secret` | `ANYPRINTHUB_APP_SECRET` |
+| OAuth-Client für die optionale Passwortanmeldung | `client_id` | `ANYPRINTHUB_CLIENT_ID` |
+
+Sobald eine dieser Variablen gesetzt ist, liest HA alle Anwendungsdaten ausschließlich aus der Prozessumgebung. Bei unvollständiger Konfiguration stoppt die Einrichtung vor dem Netzwerkzugriff. Auch mit persönlichem Access-Token sind Anwendungskennung und Signaturschlüssel erforderlich.
+
+HA nutzt beim Neustart den geprüften Sitzungstoken. Optional speichert HA zusätzlich den Access-Token im lokalen Konfigurationseintrag. Damit kann V2 nach Ablehnung der Cloud-Sitzung einmal pro Prüfung eine neue Sitzung anfordern. V2 prüft vor der Übernahme die Kontokennung und verbindet MQTT neu. Bei Netzfehlern oder Wartezeiten bleibt die Sitzung erhalten. Ist auch der Access-Token abgelaufen, ist eine erneute Anmeldung erforderlich. Diese erhält die Druckerauswahl und entfernt den vorher gespeicherten Access-Token, wenn du die Option abwählst. Schütze den Zugriff auf HA und Backups.
 
 ### MQTT und Zertifikate
 
-Nach ausdrücklicher Zustimmung prüft HA den lokalen Cache. Falls nötig, ruft es die öffentliche CA beim internationalen Anycubic-Broker auf Port 8883 ab. Der Betreiber sieht dabei die öffentliche IP-Adresse. Die erste TLS-Verbindung dient ausschließlich der Prüfung der angebotenen Kette. Der fest vorgegebene SHA-256-Fingerabdruck muss passen. Eine zweite Verbindung prüft Kette und Hostnamen, bevor HA die CA atomar speichert. Erst die separate MQTT-Verbindung sendet Anmeldedaten.
+Bei der Einrichtung und in den Optionen kannst du den CA-Abruf und MQTT getrennt auswählen. HA verwendet eine vorhandene CA nur bei passendem SHA-256-Fingerabdruck.
+
+| Auswahl | Verhalten beim Speichern |
+|---|---|
+| Keine | Nur Cloud-Abfragen |
+| Nur Slicer-Paket | CA bei Bedarf herunterladen und prüfen. MQTT bleibt aus oder wird ausgeschaltet. |
+| Slicer-Paket und MQTT | CA bei Bedarf aus dem Slicer-Paket laden. Vor dem Aktivieren von MQTT die TLS-Verbindung testen. |
+| MQTT nur bei aktivem Druck | Zusätzlich zu MQTT wählbar. Nach dem TLS-Test startet der Empfang beim nächsten von der Cloud gemeldeten aktiven Druck eines ausgewählten Geräts und endet, sobald keines mehr druckt. |
+| Nur MQTT | TLS mit der gespeicherten CA testen. Fehlt sie, fragt HA sie direkt beim Broker auf Port 8883 ab und prüft Kette und Hostnamen über eine zweite TLS-Verbindung. |
+
+Beim **Paketdownload** lädt HA den Paketindex und das Linux-Paket von [Anycubic Slicer Next](https://help.anycubic.com/en/software-and-app/anycubic-slicer-next-linux) per HTTPS. Dafür sind vorübergehend bis zu 250 MiB plus 16 MiB Reserve erforderlich. HA prüft Größe und SHA-256 des Pakets, liest die öffentliche CA mit dem fest vorgegebenen Fingerabdruck und verwirft das Paket ohne Installation. Nur die geprüfte CA bleibt unter `.storage/anyprinthub/cloud-ca.pem`. Die Freigabe für den Paketdownload gilt einmalig. Bei einem Fehler wechselt HA die Quelle nicht automatisch.
+
+Anycubic sieht beim Abruf die öffentliche IP-Adresse. CA-Abruf und TLS-Test senden keine Kontodaten. Auch bei vorhandener CA prüft HA die Zertifikatskette und den Hostnamen am Broker, bevor es die MQTT-Aktivierung speichert. Die eigentliche MQTT-Verbindung prüft beides erneut. Eine bereits geprüfte CA bleibt bei einer TLS-Ablehnung im Cache.
 
 Der Start prüft nur den Cache. Bei fehlender oder beschädigter CA die Optionen erneut öffnen. Ohne erfolgreiche Prüfung bleibt MQTT aus. Es werden weder Clientzertifikat noch privater Schlüssel mitgeliefert. Die V2 senkt das TLS-Sicherheitsniveau nicht ab. Ältere Serverzertifikate können deshalb abgelehnt werden.
+
+**Wenn der Broker die TLS-Verbindung ablehnt**, hat die MQTT-Anmeldung noch nicht begonnen. Lass alle Häkchen leer und bestätige mit **OK**, um die Cloud weiter zu nutzen. Du kannst MQTT später in den Optionen erneut versuchen. Der internationale Broker hat im letzten [TLS-Test](docs/TLS.md) vor dem Serverzertifikat abgebrochen. Die Tests mit lokalem Broker bestätigen den Ablauf, die Freigabe am echten Broker steht aus.
 
 ## Dashboard
 
@@ -30,13 +52,25 @@ Die Card wird direkt von der Integration geladen. Nach der ersten Einrichtung de
 
 Pro ausgewähltem Drucker gibt es einen Statussensor mit Messwerten als Attributen. Die Card zeigt gemeldete Temperaturen, ACE-2-Pro-Feuchte, Druckfortschritt und Statistik, soweit verfügbar. Cloud- und MQTT-Status werden getrennt angezeigt. MQTT gilt erst nach Bestätigung aller Abonnements als bereit. Im Offline-Zustand werden Messwerte ausgeblendet.
 
-Die Alpha sendet keine Druckerbefehle. Druckstart, ACE-Steuerung, Platten- und Düsenwechsel, Kamera und ein separates Panel sind nicht enthalten. Die Anzeige allein bestätigt keine vollständige Unterstützung aller Modelle oder Regionen.
+### Drucksteuerung in der Alpha
+
+Pro Drucker gibt es drei **standardmäßig deaktivierte** HA-Tasten für Pause, Fortsetzen und Abbrechen. Nach dem Aktivieren kann ein Tastendruck einen realen Auftrag verändern oder abbrechen. Nur in einer beaufsichtigten Testumgebung verwenden. V2 gleicht Gerät, Auftrag und Zustand vor jedem Befehl erneut ab. Bei einem Fehler wird der Befehl nicht wiederholt. Prüfe den tatsächlichen Zustand am Drucker. Getestet wurden simulierte Cloud-Antworten. Druckstart, ACE-Steuerung, Platten- und Düsenwechsel, Kamera und ein separates Panel bleiben Entwicklungsziele.
+
+### Verbindungsdiagnose
+
+Öffne **Verbindungsdiagnose** unten in der Card. Die Zeitangaben erscheinen in der lokalen Browserzeit. Die letzte erfolgreiche Druckerliste gilt für das Konto, der letzte verwertbare MQTT-Bericht für den ausgewählten Drucker. Ein Strich bedeutet, dass noch kein entsprechender Bericht vorliegt. Bei fehlenden Druckerdetails bleiben verfügbare Listenwerte sichtbar. Der letzte Fehler bleibt nach einer Erholung bis zum nächsten Fehler oder Neuladen sichtbar. Den aktuellen Zustand zeigen die beiden Verbindungsanzeigen.
+
+Bei einer Server-Wartezeit behält HA die Sitzung und berücksichtigt `Retry-After` sowie Drosselungshinweise in JSON-Antworten. Die Sperre gilt für den betroffenen Eintrag, übersteht das Neuladen und endet spätestens mit dem HA-Neustart. Die Card zeigt den frühesten nächsten Abruf. HA prüft alle 30 Sekunden, ob er fällig ist. Bei MQTT-Abbruch greift die Cloud-Abfrage unter Beachtung dieser Wartezeit. Nach einer MQTT-Ablehnung oder einem Zertifikatsfehler gibt es keinen automatischen MQTT-Neuversuch.
+
+Über das Menü des AnyPrintHub-Eintrags in **Einstellungen → Geräte & Dienste** kannst du die Diagnose herunterladen. Der AnyPrintHub-Teil enthält feste Zustands- und Fehlerkategorien, Zeitpunkte in UTC, gegebenenfalls HTTP- und MQTT-Codes sowie Berichtszeiten in der Reihenfolge der Druckerauswahl. HA ergänzt eigene Systeminformationen und verwendet die Eintragskennung im Dateinamen. Prüfe Datei und Dateinamen vor einer Weitergabe.
 
 ## Tests
 
 Unter Linux mit Python 3.14 in einer virtuellen Umgebung ausführen.
 
 ```sh
+python scripts/package.py
+python -m unittest discover -s tests -p test_package.py
 python -m pip install -r requirements-test.txt playwright
 python -m playwright install chromium
 python -m unittest discover -s tests -p test_core.py
@@ -48,5 +82,7 @@ python tests/card_browser.py
 ```
 
 Der TLS-Test erzeugt kurzlebige Testzertifikate für eine lokale Verbindung. Für diese Tests sind weder Cloud-Zugangsdaten noch Drucker erforderlich.
+
+Die Paketprüfung erstellt ein ZIP im Speicher und prüft die Dateiliste sowie typische Schlüssel- und Zertifikatsmuster. Mit `python scripts/package.py --output anyprinthub.zip` speicherst du das geprüfte Archiv für eine manuelle Installation im HA-Konfigurationsverzeichnis. Das Skript überschreibt kein vorhandenes Archiv. Prüfe vor einer Weitergabe zusätzlich den tatsächlichen Inhalt gegen lokal verwendete Anwendungsdaten.
 
 [GNU GPL v3](LICENSE)

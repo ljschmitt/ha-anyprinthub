@@ -1,11 +1,13 @@
-"""Read-only printer API. Application credentials are supplied by the operator."""
+"""Account-scoped printer API with explicit operations and external credentials."""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import time
 from dataclasses import dataclass, field
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -16,7 +18,36 @@ LOGIN = "/v3/public/loginWithAccessToken"
 PROFILE = "/user/profile/userInfo"
 PRINTERS = "/work/printer/getPrinters"
 INFO = "/v2/printer/info"
+PROJECTS = "/work/project/getProjects"
+PROPERTIES = "/v5/printer/properties/query"
+ORDER = "/work/operation/sendOrder"
+PRINT_ACTIONS = {"pause_print": 2, "resume_print": 3, "cancel_print": 4}
 MAX_BYTES = 2 * 1024 * 1024
+
+
+def retry_deadline(status, headers, body=None) -> float:
+    """Some endpoints signal throttling in a successful HTTP response."""
+    retry = headers.get("Retry-After", "")
+    body = body if isinstance(body, dict) else {}
+    limited = status == 429 or body.get("code") in (429, "429") or any(
+        phrase in value.casefold()
+        for value in (body.get("msg"), body.get("error_description")) if isinstance(value, str)
+        for phrase in ("too frequent", "too many requests", "rate limit")
+    )
+    if not limited and not (status == 503 and retry):
+        return 0
+    delay = 300
+    if isinstance(retry, str) and 0 < len(retry) <= 128:
+        try:
+            if retry.isascii() and retry.isdigit():
+                delay = int(retry)
+            else:
+                date = parsedate_to_datetime(retry)
+                if date.tzinfo:
+                    delay = date.timestamp() - time.time()
+        except (ValueError, TypeError, OverflowError, OSError):
+            pass
+    return time.monotonic() + min(86400, max(30, delay))
 
 
 class CloudError(Exception):
@@ -26,7 +57,7 @@ class CloudError(Exception):
         self.retry_at = retry_at
         self.reason = reason
         self.status = status
-        self.code = code if type(code) is int and abs(code) < 10**9 else None
+        self.code = code if type(code) is int and abs(code) < 10**6 else None
         super().__init__(reason)
 
 
@@ -40,17 +71,23 @@ class Application:
     def load(cls, directory: Path) -> Application:
         path = directory / "application.json"
         try:
-            if directory.is_symlink() or path.is_symlink() or path.stat().st_size > 8192:
-                raise ValueError
-            values = json.loads(path.read_text(encoding="utf-8-sig"))
+            # Never mix sources when only part of the deployment configuration exists.
+            keys = ("app_id", "app_secret", "client_id")
+            values = {key: os.environ["ANYPRINTHUB_" + key.upper()] for key in keys
+                      if "ANYPRINTHUB_" + key.upper() in os.environ}
+            if not values:
+                if directory.is_symlink() or path.is_symlink() or not path.is_file() or path.stat().st_size > 8192:
+                    raise ValueError
+                values = json.loads(path.read_text(encoding="utf-8-sig"))
             result = cls(values["app_id"], values["app_secret"], values.get("client_id"))
             fields = [result.app_id, result.app_secret]
             if result.client_id is not None:
                 fields.append(result.client_id)
-            if not all(isinstance(v, str) and 0 < len(v) <= 1024 and v.strip() == v for v in fields):
+            if not all(isinstance(v, str) and 0 < len(v) <= 1024 and v.isprintable()
+                       and v.strip() == v for v in fields):
                 raise ValueError
             return result
-        except (OSError, KeyError, TypeError, ValueError):
+        except (OSError, KeyError, TypeError, ValueError, RecursionError):
             raise CloudError("application_missing") from None
 
     def headers(self, session_token: str | None) -> dict[str, str]:
@@ -90,10 +127,10 @@ class Cloud:
     email: str = ""
     retry_at: float = field(default=0, init=False)
 
-    async def _request(self, path, *, access=None, printer_id=None):
+    async def _request(self, path, *, access=None, printer_id=None, payload=None):
         if time.monotonic() < self.retry_at:
-            raise CloudError("rate_limited")
-        if path not in (LOGIN, PROFILE, PRINTERS, INFO):
+            raise CloudError("rate_limited", retry_at=self.retry_at)
+        if path not in (LOGIN, PROFILE, PRINTERS, INFO, PROJECTS, PROPERTIES, ORDER):
             raise ValueError("Unsupported operation")
         if path == LOGIN:
             if not valid_token(access):
@@ -103,9 +140,13 @@ class Cloud:
             if not valid_token(self.token):
                 raise CloudError("invalid_auth")
             args = {"params": {"id": printer_id}} if path == INFO else {}
+            if path == PROJECTS:
+                args = {"params": {"page": "1", "limit": "50"}}
+            if path in (PROPERTIES, ORDER):
+                args = {"json": payload}
         try:
             async with self.session.request(
-                "POST" if path == LOGIN else "GET",
+                "POST" if "json" in args else "GET",
                 ROOT + path,
                 headers=self.application.headers(None if path == LOGIN else self.token),
                 allow_redirects=False,
@@ -113,10 +154,8 @@ class Cloud:
                 **args,
             ) as response:
                 status = response.status
-                if status == 429:
-                    delay = response.headers.get("Retry-After", "")
-                    seconds = int(delay) if delay.isascii() and delay.isdigit() and len(delay) < 9 else 300
-                    self.retry_at = time.monotonic() + max(30, seconds)
+                if deadline := retry_deadline(status, response.headers):
+                    self.retry_at = deadline
                     raise CloudError("rate_limited", status, retry_at=self.retry_at)
                 if status == 401:
                     raise CloudError("invalid_auth", status)
@@ -128,23 +167,30 @@ class Cloud:
                     if len(raw) > MAX_BYTES:
                         raise CloudError()
                 body = json.loads(raw)
+                if deadline := retry_deadline(status, response.headers, body):
+                    self.retry_at = deadline
+                    raise CloudError("rate_limited", status, body.get("code"), deadline)
         except (aiohttp.ClientError, OSError, TimeoutError, ValueError, RecursionError):
             raise CloudError() from None
         if not isinstance(body, dict):
             raise CloudError()
         code = body.get("code")
         if type(code) is not int or code != 1:
-            if code == 429:
-                self.retry_at = time.monotonic() + 300
-                raise CloudError("rate_limited", status, code, self.retry_at)
-            denied = code == 401 or (path == LOGIN and code == 0)
+            denied = code in (401, "401") or (
+                path == LOGIN and type(code) is int and code == 0
+                and str(body.get("msg", "")).strip().casefold() != "request error"
+            )
             raise CloudError("invalid_auth" if denied else "cannot_connect", status, code)
-        return body.get("data")
+        if "data" not in body:
+            raise CloudError("cannot_connect", status, code)
+        return body["data"]
 
     async def login(self, access: str) -> None:
         data = await self._request(LOGIN, access=access)
-        if not isinstance(data, dict) or not valid_token(data.get("token")):
+        if data is None:
             raise CloudError("invalid_auth")
+        if not isinstance(data, dict) or not valid_token(data.get("token")):
+            raise CloudError()
         self.token = data["token"]
 
     async def identify(self, expected: str | None = None) -> None:
@@ -179,3 +225,39 @@ class Cloud:
         if not isinstance(row, dict) or str(row.get("id")) != key:
             raise CloudError()
         return row
+
+    async def projects(self, selected: set[str]) -> dict[str, dict]:
+        """Return the newest listed job per selected printer, as in V1."""
+        rows = await self._request(PROJECTS)
+        if rows is None:
+            return {}
+        if not isinstance(rows, list):
+            raise CloudError()
+        result = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                raise CloudError()
+            pid = str(row.get("printer_id"))
+            if pid in selected and pid not in result:
+                result[pid] = row
+        return result
+
+    async def hardware(self, key: str) -> dict:
+        fields = ["head_channel_count", "hotbed_settings", "hardware_settings"]
+        row = await self._request(PROPERTIES, payload={"printer_id": int(key), "properties": fields})
+        if not isinstance(row, dict):
+            raise CloudError()
+        return {k: row[k]["value"] for k in fields if isinstance(row.get(k), dict) and "value" in row[k]}
+
+    async def control(self, action: str, printer: str, project: str):
+        if action not in PRINT_ACTIONS or not all(
+            v.isascii() and v.isdigit() and 0 < len(v) <= 20 and int(v) > 0 for v in (printer, project)
+        ):
+            raise ValueError("Invalid print command")
+        # A transport failure may occur after acceptance. Never replay a command.
+        result = await self._request(ORDER, payload={
+            "printer_id": int(printer), "project_id": int(project), "order_id": PRINT_ACTIONS[action],
+            "data": None, "ams_info": None, "settings": None,
+        })
+        if not isinstance(result, dict) or not result.get("msgid"):
+            raise CloudError()

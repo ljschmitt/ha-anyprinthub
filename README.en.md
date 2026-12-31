@@ -1,28 +1,50 @@
 # AnyPrintHub
 
-**Your Any cubic printers in Home Assistant**
+**Your Anycubic printers in Home Assistant**
 
 [Deutsch](README.md) · [Setup](#setup) · [Dashboard](#dashboard) · [Tests](#tests)
 
-Independent community project for Anycubic printers. This V2 development build (`2.0.0-alpha.1`) has its own cloud client and bundled dashboard card. It replaces the observer. No accounts, entities, devices or cards are imported from the previous integration.
+AnyPrintHub aims to fully replace `hass-anycubic_cloud_v3`, including every supported printer model and all printer controls. This alpha (`2.0.0-alpha.1`) runs independently with its own cloud client, authentication, sessions, MQTT over TLS and dashboard card. See the [migration matrix](docs/MIGRATION.md) and [development plan](docs/PLAN.md) for current coverage and outstanding work. Existing V1 entries and dashboards are left untouched.
 
 **For isolated development instances.** No regular release yet. General application access for this integration is still unresolved. Setup stops before networking when authorized application credentials are missing. Automated tests use synthetic responses.
 
 ## Setup
 
 1. Copy `custom_components/anyprinthub` to the corresponding directory in a separate Home Assistant test instance running Core 2026.10 or later. Use a separate test account. Concurrent sessions on the same account can displace one another. Keep production unchanged.
-2. Supply only application credentials authorized for this software in `<config>/.storage/anyprinthub/application.json`. This private JSON file requires string fields `app_id` and `app_secret` for cloud signatures. A compatible OAuth `client_id` is also required for password sign-in. These are application credentials, separate from a personal printer account. Restrict file access to HA and protect backups. Never share credentials in source control or issues.
+2. Supply only application credentials authorized for this software. Use the private JSON file `<config>/.storage/anyprinthub/application.json` or the HA process environment as described below. Restrict access to HA and protect backups. Never share credentials in source control or issues.
 3. Restart the test instance. Open HA over HTTPS and select **Settings → Devices & services → Add integration → AnyPrintHub**. If the early V2 observer was installed, remove only that AnyPrintHub entry from your test instance first.
 4. Use a valid access token or, where available, email and password. Browser verification, CAPTCHA and MFA require the official login. The password is not persisted. HA stores the cloud session token, account identifier, selected printer identifiers and MQTT preference locally.
-5. Select printers. Leave consent unchecked for cloud polling only. You can change this in integration options.
+5. Select printers. Leave all MQTT options clear for cloud polling only. Use **Reconfigure** to change the selection from the most recent cloud list. MQTT settings are under **Options**.
 
-The cloud account is checked before creating or updating an entry. Reauthentication preserves the account and printer selection. Expired sessions may require a new login. Automatic OAuth refresh is not implemented.
+| Application credential | JSON string field | Environment variable |
+| --- | --- | --- |
+| Application identifier | `app_id` | `ANYPRINTHUB_APP_ID` |
+| Cloud signing secret | `app_secret` | `ANYPRINTHUB_APP_SECRET` |
+| OAuth client for optional password sign-in | `client_id` | `ANYPRINTHUB_CLIENT_ID` |
+
+Setting any of these variables makes the HA process environment the sole source of application credentials. Incomplete configuration stops setup before any network request. Even personal access tokens require the application ID and signing secret.
+
+HA reuses the verified session token at startup. Optionally store the access token in the local HA entry to request a fresh cloud session once per check after rejection. V2 verifies the account before saving the replacement and reconnects MQTT. Network errors and throttling retain the session. An expired access token requires signing in again. Reauthentication preserves printer selection and removes a previously stored access token if you clear the option. Protect HA and its backups.
 
 ### MQTT and certificates
 
-After explicit consent, HA checks its local cache and retrieves the public CA from Anycubic’s international broker on port 8883 if needed. The operator sees your public IP address. The first TLS connection inspects the offered chain only. The CA must match a predetermined SHA-256 fingerprint. A second connection verifies the chain and hostname before HA saves the CA atomically. Credentials are only sent on the separate MQTT connection.
+Setup and options let you choose CA retrieval and MQTT separately. HA only reuses a cached CA if its SHA-256 fingerprint matches.
+
+| Selection | What happens when you save |
+|---|---|
+| None | Cloud polling only |
+| Slicer package only | Retrieve and verify the CA if needed. MQTT stays off or is turned off. |
+| Slicer package and MQTT | Retrieve the CA from the Slicer package if needed. Test TLS before enabling MQTT. |
+| Only while printing | Requires MQTT. After the TLS check, connect when the cloud reports an active print on any selected printer and disconnect when all are idle. |
+| MQTT only | Test TLS with the cached CA. If missing, HA requests it from the broker on port 8883 and verifies the chain and hostname on a second TLS connection. |
+
+For a **package download**, HA retrieves the index and Linux package for [Anycubic Slicer Next](https://help.anycubic.com/en/software-and-app/anycubic-slicer-next-linux) over HTTPS. This temporarily needs up to 250 MiB plus 16 MiB of free space. HA checks the package size and SHA-256, reads the public CA matching the predetermined fingerprint and discards the package without installing it. Only the verified CA is saved to `.storage/anyprinthub/cloud-ca.pem`. Download permission applies once. HA never switches sources automatically on failure.
+
+Anycubic sees your public IP address during retrieval. Neither CA retrieval nor the TLS test sends account data. Even with a cached CA, HA checks the broker certificate chain and hostname before saving the MQTT preference. The actual MQTT connection verifies both again. A verified CA remains cached if the broker rejects TLS.
 
 Startup only checks the local cache. Revisit options if it is missing or damaged. MQTT remains off when verification fails. No client certificate or private key is shipped. V2 keeps the default TLS security level, so older server certificates may be rejected.
+
+**If the broker rejects the TLS handshake**, MQTT sign-in has not started yet. Leave all boxes clear and select **OK** to continue with cloud polling. Retry later in options. During the latest [TLS test](docs/TLS.md), the international broker rejected the connection before sending a certificate. MQTT has passed local broker tests. Live verification is outstanding.
 
 ## Dashboard
 
@@ -30,13 +52,25 @@ The integration loads its own card. Refresh the browser after the first setup. S
 
 Each selected printer has a status sensor with readings as attributes. The card displays reported temperatures, ACE 2 Pro humidity, progress and statistics where available. Cloud and MQTT are shown separately. MQTT is ready only after all subscriptions are acknowledged. Offline printers hide readings.
 
-This build sends no printer commands. Print start, ACE controls, plate and nozzle changes, cameras and a separate panel are not included. Displaying data does not establish full support for every model or region.
+### Alpha print controls
+
+Three HA buttons per printer provide pause, resume and cancel. They are **disabled by default**. Once enabled, pressing one can change or cancel a real print. Use only in a supervised test environment. V2 checks printer identity, project and state again before sending an order. Failed orders are never retried automatically. Check the actual state on the printer. Tests use simulated cloud responses. Print start, ACE controls, plate and nozzle selection, cameras and a separate panel remain planned.
+
+### Connection diagnostics
+
+Expand **Connection diagnostics** at the bottom of the card. Times use the browser's local time zone. The last successful printer list applies to the account, while the last usable MQTT report belongs to the selected printer. A dash means no report has arrived yet. If printer details fail, list readings remain available. The last error remains visible after recovery until the next error or reload. The two connection indicators show the current state.
+
+HA retains the session during throttling and respects both `Retry-After` and JSON rate-limit responses. The affected entry's cooldown survives a reload but resets on HA restart. The card shows the earliest next cloud check. HA checks every 30 seconds whether polling is due. Cloud fallback after MQTT disconnection respects the same cooldown. Broker refusal or certificate failure stops automatic MQTT retries.
+
+Download diagnostics from the AnyPrintHub entry menu in **Settings → Devices & services**. The AnyPrintHub section contains fixed status and error categories, UTC times, available HTTP and MQTT codes and report times in printer selection order. HA adds system information and uses the entry identifier in the filename. Review both before sharing.
 
 ## Tests
 
 Use Python 3.14 on Linux in a virtual environment.
 
 ```sh
+python scripts/package.py
+python -m unittest discover -s tests -p test_package.py
 python -m pip install -r requirements-test.txt playwright
 python -m playwright install chromium
 python -m unittest discover -s tests -p test_core.py
@@ -48,5 +82,7 @@ python tests/card_browser.py
 ```
 
 The TLS test creates temporary test certificates for loopback only. No account or physical printer is needed.
+
+The package check builds a ZIP in memory and checks the file list and common key and certificate patterns. Use `python scripts/package.py --output anyprinthub.zip` to save a verified archive for manual installation in the HA configuration directory. The script refuses to overwrite an existing archive. Before distribution, also check the actual contents against locally used application credentials.
 
 [GNU GPL v3](LICENSE)

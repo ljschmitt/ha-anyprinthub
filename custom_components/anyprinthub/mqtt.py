@@ -1,4 +1,4 @@
-"""One opt-in read-only broker worker per account. No publishing or cloud login."""
+"""One opt-in telemetry worker per account. Printer orders use authenticated HTTPS."""
 
 from __future__ import annotations
 
@@ -78,7 +78,8 @@ class Broker:
         self._stop.set()
 
     def join(self):
-        self._thread.join(timeout=ca_store.MQTT_CONNECT_TIMEOUT + 2)
+        if self._thread.ident is not None:
+            self._thread.join(timeout=ca_store.MQTT_CONNECT_TIMEOUT + 2)
 
     def message(self, client, userdata, message):
         if not self.session.ready or self._stop.is_set() or len(message.payload) > 262144:
@@ -86,7 +87,7 @@ class Broker:
         parts = message.topic.split("/")
         if len(parts) < 8 or "/".join(parts[:3]) != ROOT:
             return
-        if parts[3:5] != ["printer", "app"] and parts[4] != "public":
+        if parts[3:5] != ["printer", "app"] and (not parts[3] or parts[4] != "public"):
             return
         pid = self.routes.get((parts[5], parts[6]))
         if pid is None:
@@ -99,11 +100,15 @@ class Broker:
             return
 
     def _attempt(self, client):
-        generation = self.session.begin()
+        session = self.session
+        generation = session.begin()
+        self._last_code = None
         self._emit("connecting")
         deadline = time.monotonic() + 30
 
         def connected(client, userdata, flags, reason, properties):
+            if self._stop.is_set() or session is not self.session or session.phase != Phase.CONNECTING:
+                return
             if reason.is_failure:
                 self._last_code = reason.value
                 self.session.connected(generation, accepted=False, subscriptions=set())
@@ -119,15 +124,21 @@ class Broker:
                 self._emit("subscribing")
 
         def subscribed(client, userdata, mid, reasons, properties):
+            if self._stop.is_set() or session is not self.session or session.phase != Phase.SUBSCRIBING:
+                return
             accepted = len(reasons) == 2 * len(self.routes) and all(not r.is_failure for r in reasons)
             self._last_code = next((r.value for r in reasons if r.is_failure), None)
             self.session.acknowledged(generation, mid, accepted=accepted)
             if self.session.ready:
                 self._emit("ready")
 
+        def received(client, userdata, message):
+            if session is self.session:
+                self.message(client, userdata, message)
+
         client.on_connect = connected
         client.on_subscribe = subscribed
-        client.on_message = self.message
+        client.on_message = received
         client.connect(ca_store.MQTT_HOST, ca_store.MQTT_PORT, keepalive=60)
         while not self._stop.is_set():
             rc = client.loop(timeout=1)
@@ -151,6 +162,8 @@ class Broker:
                 outcome = self._attempt(client)
             except ssl.SSLCertVerificationError:
                 outcome = "certificate_error"
+            except ssl.SSLError as error:
+                outcome = "tls_rejected" if ca_store.tls_rejected(error) else "tls_failed"
             except (TypeError, ValueError):
                 outcome = "credentials_error"
             except (OSError, RuntimeError):
@@ -168,6 +181,8 @@ class Broker:
                 return
             if outcome == "refused":
                 self._emit(outcome, None, self._last_code)
+            elif outcome in {"disconnected", "timeout", "tls_rejected", "tls_failed"}:
+                self._emit(outcome, None, time.monotonic() + delay)
             else:
                 self._emit(outcome)
             if outcome in {"refused", "certificate_error", "credentials_error"}:

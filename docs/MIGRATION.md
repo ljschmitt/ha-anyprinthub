@@ -1,0 +1,123 @@
+# Migrationsmatrix V1 → AnyPrintHub
+
+Vollständige Ablösung ist das Abnahmekriterium. Referenzen sind [V1 Beta 5](https://github.com/ljschmitt/hass-anycubic_cloud_v3/tree/379d259414c3238e75cfabbc21346e3be6853c24), die lokale Testfassung mit zusätzlichen Sitzungs- und TLS-Tests sowie die dortige README. Das Inventar umfasst alle 88 Entitätsschlüssel der acht V1-Plattformen, 34 registrierte Dienste, beide WebSocket-Kommandos, Einrichtung, Hintergrundfunktionen, Modelle und die Oberfläche. V1 wird weder importiert noch zur Laufzeit abgefragt.
+
+**Status** · Geprüft = automatisierter Nachweis für den genannten Teil. Teilweise = Funktion oder Abnahme fehlt. Offen = noch umzusetzen. Blockiert = konkret benannte externe Voraussetzung. Ein Sensorattribut ersetzt für bestehende Automationen noch keine eigenständige Entität. Für jede Zeile bleibt die physische Abnahme offen, soweit sie nicht ausdrücklich belegt ist.
+
+## P0 · Verbindungen und Lebenszyklus
+
+| V1-Funktion | Stand in V2 | Prüfung und noch erforderlicher Nachweis |
+|---|---|---|
+| Eigenständige Einrichtung, mehrere Konten, Druckerliste, Auswahl, Neuauswahl | Geprüft · `config_flow.py` | `test_ha.py`, falsches Konto abweisen, Auswahl erhalten. Frühere Live-Abfrage mit zwei Druckern erfolgreich. |
+| Slicer-Token und Anmeldung mit E-Mail, Passwort, Autorisierungscode und PKCE | Geprüft · `password_login.py`, `cloud.py` | `test_password_login.py` und `test_transport.py`. Bei Browserpflicht, MFA oder CAPTCHA interaktive Herstelleranmeldung. |
+| Web- und Android-Profil, Gerätekennung | Offen | Getrennte Herstellerprofile und Rechte bestätigen. Der bestehende Slicer-Zugang beweist keine vollständige Gleichwertigkeit. |
+| Token-Bereitstellung für Windows, macOS und Linux | Teilweise · direkte Eingabe und Passwortdialog | V1-Hilfen zur Tokenbeschaffung und Plattformtests fachlich prüfen. Bevorzugt autorisierter OAuth-Rücksprung mit PKCE. Keine Suche in fremden Logs oder Prozessspeichern. |
+| Anfrageauthentifizierung, Anwendungsschlüssel, HTTPS, Zeitlimits und Antwortgrenzen | Geprüft · `Application`, `Cloud` | Externe Konfiguration und bereinigtes ZIP geprüft. Für die allgemeine Bereitstellung fehlt die Bestätigung eigener Anwendungsdaten. |
+| Neustart, Handover, erneute Anmeldung, Sitzung nach Ablehnung ersetzen | Teilweise · Sitzungswiederverwendung und optionaler Access-Token | `test_ha.py` prüft Einmalaustausch, Konto, Konkurrenz und MQTT-Wechsel. Abgelaufener Access-Token benötigt erneute Anmeldung. Live-Erneuerung offen. |
+| HTTP 401, 429, 503, JSON-Wartezeit, Kontotrennung, Neustart nach Fehler | Geprüft · `cloud.py`, `runtime.py` | Sperre über Reload, keine Passwortwiederholung, keine MQTT-bedingte Neuanmeldung. Neustart beendet die Sperre im Arbeitsspeicher. |
+| CA nach Einwilligung laden, Cache und Abbruch | Geprüft · `ca_store.py`, `ca_package.py` | HTTPS-Paket real geprüft. Direkter Abruf am Testbroker geprüft. Falsche CA und falschen Hostnamen ablehnen. |
+| TLS, MQTT 3.1.1, Anmeldung ohne Clientdateien | Blockiert am internationalen Broker | [TLS-Vergleich](TLS.md). Lokal TLS und MQTT bestätigt. Erforderlich sind ServerHello, verifizierbare Kette, passender Hostname und erfolgreicher CONNACK. |
+| Berichte je Drucker, erneute Anmeldung nach Trennung, SUBACK und Timeout | Teilweise · `mqtt.py`, `connection.py` | `test_ca_store.py` und `test_transport.py` prüfen echte lokale Paho-Verbindung, beide Drucker-Topics, ACKs und Rücknahme alter Callbacks. Live-Empfang ausstehend. |
+| Kontoabos für Slice- und FDM-Slice-Berichte | Offen | Nur für das geprüfte Konto abonnieren, Quittungen zuordnen und Aufträge aktualisieren. |
+| MQTT aus, dauerhaft, nur bei Druck, Leerlauf, manuell verbinden, Aktualisierung | Teilweise · drei Betriebsarten, Cloud-Rückfall, Reconnect | Nur ausgewählte Drucker bestimmen den Druckmodus. V1-Nachlauf, manuelles Halten und Aktualisieren fehlen. |
+| Änderungen an Geräteschlüsseln und Sitzung, Abmeldung, Entladen, Shutdown | Teilweise · generationengebundene Worker und eigener Geräteeintrag je Drucker | Routentausch, Ende alter Worker und mehrere Konten prüfen. V1-Aufräumen des Panels und Registry-Bereinigung ausstehend. |
+| Einrichtungsfehler, Status, Diagnoseexport und private Ereignisse | Teilweise · `diagnostics.py` | Statuscodes, Zeitpunkte und Wartezeiten ohne Rohdaten. V1-Druckeraufnahme, rotierende lokale Protokolle und Freitextfilter noch offen. |
+
+## P1 · Geräte, Befehle und Daten
+
+Alle V1-Schlüssel sind unten einzeln nachschlagbar. `Teilweise` bei Messwerten bezeichnet die Abbildung im Statussensor oder MQTT-Empfang. Für Parität sind stabile Einzelentitäten, Einheiten, Verfügbarkeit, Gerätezuordnung und Migration erforderlich.
+
+| V1-Plattform | Schlüssel | Stand und V2-Ziel |
+|---|---|---|
+| binary_sensor | `printer_online`, `mqtt_connection_active` | Teilweise · Status bzw. bestätigte Abos |
+| binary_sensor | `job_in_progress`, `job_complete`, `job_failed`, `job_is_paused`, `is_busy`, `is_available` | Teilweise · Druckphasen und Onlinezustand. Binärzustände und Grenzen je Modell prüfen. |
+| binary_sensor | `dry_status_is_drying`, `secondary_dry_status_is_drying` | Offen · separater Laufzustand je ACE |
+| sensor | `current_status`, `print_count`, `total_print_time`, `total_material_used` | Teilweise · Verfügbarkeit, Anzahl, Sekunden und Kilogramm |
+| sensor | `build_plate_type`, `nozzle_diameter`, `nozzle_material` | Teilweise · Kobra X, Eigenschaften abfragen und null von unbekannt unterscheiden |
+| sensor | `curr_nozzle_temp`, `curr_hotbed_temp`, `target_nozzle_temp`, `target_hotbed_temp` | Teilweise · Temperaturmeldungen und Sollwerte |
+| sensor | `print_speed_pct`, `fan_speed_pct`, `aux_fan_speed_pct` | Teilweise · Prozentwerte. Firmwarevarianten prüfen. |
+| sensor | `box_fan_level`, `job_speed_mode` | Offen · Stufen und Modi je Modell |
+| sensor | `job_progress`, `job_state`, `job_time_elapsed`, `job_time_remaining`, `job_current_layer`, `job_total_layers` | Teilweise · aktive Projekte und MQTT, Zeitnormalisierung, Nivellieren und Endzustand |
+| sensor | `job_name`, `job_eta` | Offen · korrekte Auftragsidentität und Ortszeit |
+| sensor | `job_z_thick`, `job_model_height`, `job_anti_alias_count`, `job_on_time`, `job_off_time`, `job_bottom_time`, `job_bottom_layers`, `job_z_up_height`, `job_z_up_speed`, `job_z_down_speed` | Offen · Resin-Parameter und Einheiten |
+| sensor | `file_list_local`, `file_list_udisk`, `file_list_cloud` | Offen · Pfade, leere Ordner, einmaliger Abruf nach Timeout, keine Dateiliste im Verlauf |
+| sensor | `ace_spools`, `secondary_ace_spools`, `material_rack_spools` | Offen · Farbe, Material, aktiver Slot, Füllstand, externe Halter, reservierter Kanal |
+| sensor | `ace_current_temperature`, `ace_humidity`, `secondary_ace_current_temperature`, `secondary_ace_humidity` | Teilweise · bis zu zwei Boxen, Pro-Feuchte einschließlich 0, internes Regal ausnehmen |
+| sensor | `dry_status_target_temperature`, `dry_status_total_duration`, `dry_status_remaining_time`, `secondary_dry_status_target_temperature`, `secondary_dry_status_total_duration`, `secondary_dry_status_remaining_time` | Offen · Zeitablauf und veraltete Cloud-Berichte je Box |
+| button | `pause_print`, `resume_print`, `cancel_print` | Teilweise · deaktivierte Tasten, aktuelle Auftrags- und Geräteprüfung, keine automatische Wiederholung. Live-Abnahme nur beaufsichtigt. |
+| button | `request_file_list_local`, `request_file_list_udisk`, `request_file_list_cloud` | Offen · Listen getrennt abrufen |
+| button | `refresh_mqtt_connection`, `request_ace_info` | Offen · Abrufbegrenzung und aktuelle Abos prüfen |
+| button | `drying_start_preset_1`, `drying_start_preset_2`, `drying_start_preset_3`, `drying_start_preset_4`, `drying_stop` | Offen · nur vollständig konfigurierte Vorgaben an erste ACE |
+| button | `secondary_drying_start_preset_1`, `secondary_drying_start_preset_2`, `secondary_drying_start_preset_3`, `secondary_drying_start_preset_4`, `secondary_drying_stop` | Offen · zweite ACE unabhängig bedienen |
+| image | `job_image_url` | Offen · nur passende Auftragsvorschau |
+| light | `camera_light` | Offen · Fähigkeiten und Rückmeldung |
+| select | `nozzle_selection`, `build_plate_selection` | Offen · nur im Leerlauf, Rücklesen und Schutz gegen gleichzeitige Änderungen |
+| switch | `multi_color_box_runout_refill`, `secondary_multi_color_box_runout_refill`, `manual_mqtt_connection_enabled` | Offen · je Box Nachfüllen, manuelle MQTT-Anforderung |
+| update | `fw_version`, `multi_color_box_fw_version`, `secondary_multi_color_box_fw_version` | Offen · Versionen, Update, Fortschritt und Abschluss getrennt für Drucker und beide Boxen |
+
+### V1-Dienste
+
+Die folgenden 34 Dienstnamen sind Migrationsziele. Es gibt noch keine gleichnamigen V2-Dienste. HA-Tasten verwenden die eigenständige V2-Cloud-API. Das spätere Ziel ist eine gemeinsame validierte Implementierung pro Aktion für Dashboard, Dienst und Entität.
+
+| Bereich | V1-Dienste | Offene Abnahme |
+|---|---|---|
+| Diagnose | `start_printer_diagnostics`, `export_printer_diagnostics` | Adminrechte, ein Drucker, lokale Aufnahme mit Ablauf und bereinigtem Export |
+| Licht | `debug_set_light_status` | Typ und Zustand abgleichen, keine fremden Geräte |
+| Slot-Presets | `multi_color_box_set_slot_pla`, `multi_color_box_set_slot_petg`, `multi_color_box_set_slot_abs`, `multi_color_box_set_slot_pacf`, `multi_color_box_set_slot_pc`, `multi_color_box_set_slot_asa`, `multi_color_box_set_slot_hips`, `multi_color_box_set_slot_pa`, `multi_color_box_set_slot_pla_se` | Box, Slot, Farbe und Material prüfen |
+| Material | `multi_color_box_filament_extrude`, `multi_color_box_filament_retract` | Einziehen, Ausgeben, Abschluss und Abbruch |
+| Upload | `print_and_upload_save_in_cloud`, `print_and_upload_no_cloud_save` | Speicher reservieren und freigeben, Übertragung, Auftragsverfolgung, temporäre Datei aufräumen |
+| Start | `print_file_local`, `print_file_udisk` | Drucker, Datei, Vorschau, Spulenreihenfolge und Startoptionen vor Versand prüfen |
+| Entfernen | `delete_file_local`, `delete_file_udisk`, `delete_file_cloud` | Eindeutige Datei, Berechtigung und Bestätigung. Keine destruktiven Tests am Gerät. |
+| Listen | `request_file_list_local`, `request_file_list_udisk` | Antworten je Speicher und Pfad zuordnen |
+| Migration | `migrate_entity_ids` | Vorschau, Konflikte, stabile englische IDs und Rückweg |
+| FDM | `change_print_speed_mode`, `change_print_target_nozzle_temperature`, `change_print_target_hotbed_temperature`, `change_print_fan_speed`, `change_print_aux_fan_speed`, `change_print_box_fan_speed` | Nur unterstützte Modi und Bereiche, Rückmeldung des Geräts |
+| Resin | `change_print_bottom_layers`, `change_print_bottom_time`, `change_print_off_time`, `change_print_on_time` | Modell, Einheit, Eingabegrenzen und Rückmeldung |
+
+## Modelle und Gerätekombinationen
+
+V1-Rückmeldungen sind keine V2-Geräteabnahme. Die allgemeine Erkennung muss auch bei unbekannten Modellen ohne angenommene Steuerungsfunktionen arbeiten. In V2 sind die folgenden Zeilen jeweils teilweise umgesetzt. Offen ist die Geräteabnahme je Variante mit Cloud, TLS, Abos, Berichten, Steuerung und Neustart.
+
+| V1-Modell | Besonderheiten und Akzeptanzfälle |
+|---|---|
+| Kobra 2 und Kobra 2 Pro | FDM-Basis, Zeitangaben in Minuten, Listen, Steuerung und Fehler ohne ACE |
+| Kobra 2 Max (`20023`) | FDM-Basis plus Kinesis-Viewer, Sitzung nur bei Bedarf und vollständiges Aufräumen |
+| Kobra 3, Kobra 3 Combo und Combo V2 | Betrieb mit und ohne ACE, Slotwechsel, Druckstart, Kamera, Feuchte nur bei passender Hardware |
+| Kobra 3 Max mit ACE 1 Pro | Spulen und Trocknung getrennt nach Box, Kamerasitzung und Trocknungssteuerung gezielt abnehmen |
+| Kobra S1 | FDM-Basis und geschlossener Bauraum. Kamera und Kammerlicht bereits in V1 nicht abschließend bestätigt. |
+| Kobra S1 Max (`20029`) | Verstrichene Sekunden in Minuten, Restzeit bereits in Minuten. Tests mit Cloud und MQTT. |
+| Kobra X (`20030`) | Platte, Düse, Kameralicht, interne Halterung `-1`, ACE 0 und 1, Spulen 1–4 ohne ACE auf Indizes 0–3, mit ACE reservierte Zuleitung, Filamentwechsel und Nivellieren |
+| Photon Mono M5s | V1-Basis, Resin-Aufträge und Belichtungsparameter nur nach Gerätebestätigung |
+| Anycubic M7 Pro | V1-Basis, Resin-Fähigkeiten getrennt prüfen |
+| Weitere Geräte, Firmwarevarianten, externe Halter und ACE 2 Pro | Eigenschaften aus Berichten ableiten. Unbekannte IDs, fehlende optionale Felder, echte Nullwerte und Offline-Zustand getrennt prüfen. |
+
+## Querschnitt und Bedienung
+
+| Bereich | Status und Ziel |
+|---|---|
+| Cloud-Projekte | Teilweise · aktuellste gelistete Aufträge aktiver Geräte, Status und Zeiten. Weitere Seiten, Projektdetails, Historie, Monitor, G-Code- und Speicherinformationen fehlen. |
+| Druckstart | Offen · Upload, Cloud-Datei und G-Code-ID, lokal und USB. Erneut Gerätezuordnung prüfen. Auto-Leveling, KI-Erkennung, Flusskalibrierung, Vibrationskompensation und Zeitraffer übernehmen. Ereignis `print_cloud_start` abbilden. |
+| Kamera und WebSockets | Offen · Dateivorschau nur bei exaktem Geräte- und Dateitreffer. Kamerasitzung nur beim Öffnen, Agora und Kinesis trennen, lokale HA-Kamera je Drucker einschließlich Rinkhals/Moonraker zuordnen. Ablauf, Abbruch, Browserwechsel und Entladen testen. |
+| Geräteverwaltung | Teilweise · pro Konto getrennte HA-Geräte und erneute Auswahl. Umbenennung, Erkennung von Fähigkeiten, Druckerwechsel und Bereinigung nicht mehr gewählter Einträge prüfen. |
+| Firmwareberichte | Teilweise · Temperaturen, Lüfter und Auftragsphasen. Kalibrierung, OTA, Materialwege, Licht, Eigenschaften und Datei-Quittungen getrennt verarbeiten. Keine erfundenen Zustände bei unbekannten Codes. |
+| Optionen | Teilweise · MQTT und Geräteauswahl. V1-Trocknungsvorgaben, Diagnoseaufnahme, Debug-Optionen und Card-Konfiguration fehlen. |
+| Dashboard | Teilweise · eingebaute Card, Editor, Status, Offline-Anzeige, Verbindungsdiagnose, Deutsch und Englisch. Panel, Einzelgeräteansicht, Nebenansicht, Materialauswahl, Steuerung und Dateimanager fehlen. |
+| Installation und Ablösung | Teilweise · ein Paket, Versionsabgleich und Installation ohne V1. Marketplace-Validierung, Upgrade, Übersetzungen, bestehende Automationen und Dashboard-Zuordnung mit Rückweg testen. Keine Freigabe zur automatischen Änderung von V1. |
+
+## Tests und Werkzeuge der Referenz
+
+Die Namen bezeichnen V1-Testdateien unter `tests/`. V2 nutzt eigene synthetische Daten und führt die Tests unabhängig von V1 aus. Für offene Tests ist der jeweilige Funktionsblock oben maßgeblich.
+
+| V1-Tests | V2-Nachweis oder weitere Arbeit |
+|---|---|
+| `test_cloud_transport.py`, `test_config_flow_auth_retry.py`, `test_password_login.py`, `test_setup_error_handling.py` | `test_transport.py`, `test_password_login.py`, `test_ha.py` für Authentifizierung, Sitzungswechsel, Fehler und Wartezeiten |
+| `test_ca_store.py`, `test_mqtt_certificate_flow.py`, `test_mqtt_tls.py`, `test_mqtt_reconnect.py` | `test_ca_store.py`, `test_ha.py`, `test_transport.py` für TLS, Paket, Erlaubnis, Wiederverbindung und Quittungen |
+| `test_connection_events.py`, `test_connection_trace.py`, `test_printer_diagnostics.py` | `test_ha.py` für Diagnosegrenzen. Ereignisfilter, Rotation und Aufnahme offen. |
+| `test_device_registration.py`, `test_entry_lifecycle.py` | `test_ha.py` für Einrichtung, Geräte, Reload und Entladen. Panel und gemeinsame Dienste offen. |
+| `test_slicer_token_commands.py`, `test_slicer_token_recovery.py` | Autorisierte Eingabe und Reauth testen. Keine Übernahme von Zugriffen auf fremde Speicher oder Logs. |
+| `test_print_time_units.py`, `test_mqtt_firmware_reports.py` | `test_transport.py` und `test_ha.py` für Zeiten, Leveling und verspätete Meldungen. Vollständige Firmware-Replays offen. |
+| `test_ace_drying.py`, `test_loaded_slot.py`, `test_rack_printing.py`, `test_external_shelves.py`, `test_print_slot_mapping.py` | Trennung von Regal und ACE getestet. Slot-, Nachfüll-, Halter- und Trocknungslogik offen. |
+| `test_build_plate_selection.py`, `test_start_options.py` | Lesewerte teilweise geprüft. Schreibschutz und Bestätigung nach Änderung offen. |
+| `test_camera_session.py`, `test_empty_file_lists.py`, `test_file_preview.py` | Offen · Kamera, leere Listen und Vorschau |
+| `test_ace_drying_frontend.cjs`, `test_camera_lazy_frontend.cjs`, `test_kinesis_viewer_frontend.cjs`, `test_print_time_frontend.cjs`, `test_printer_display_frontend.cjs`, `test_start_options_frontend.cjs` | `card_browser.py` prüft Darstellung, Editor und Aktualisierung. Fachdialoge und Kamera offen. |
+
+V1 deklariert `file_upload`, `http`, `image` und `panel_custom` als HA-Abhängigkeiten sowie Paho MQTT. Im Frontend nutzt V1 unter anderem Lit, TypeScript, Rollup, Babel, Agora, WebSocket-Helfer, Übersetzungs- und ESLint-Plugins. V1 prüft außerdem mit Hassfest, HACS Action, isort, flake8, mypy und einem Release-Gate. V2 nutzt Paho, HA, Python-Tests und Playwright. Weitere Abhängigkeiten jeweils mit der benötigten Funktion bewerten. In der geprüften V1-Arbeitskopie ist kein projektspezifischer Codex-Skill und kein verpflichtendes Codex-Plugin deklariert.

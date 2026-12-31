@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import socket
+import ssl
 import time
 from functools import partial
 from threading import Event
@@ -14,8 +16,8 @@ from homeassistant.core import callback
 from homeassistant.helpers import http, selector
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
-from . import DOMAIN, storage
-from .ca_store import CONSENT_VERSION, ensure_cache
+from . import DOMAIN, cooldowns, storage
+from .ca_store import CONSENT_VERSION, ensure_cache, tls_rejected, verify_cached_broker
 from .cloud import Application, Cloud, CloudError
 from .password_login import PasswordLoginError, async_password_login
 
@@ -38,7 +40,7 @@ def masked():
 
 
 async def authorize(hass, application, credentials, expected=None):
-    """Use one disposable cookie-free session. Never persist password or OAuth input."""
+    """Keep the access token for session renewal only after explicit consent."""
     session = async_create_clientsession(
         hass, verify_ssl=True, auto_cleanup=False, cookie_jar=DummyCookieJar()
     )
@@ -55,41 +57,157 @@ async def authorize(hass, application, credentials, expected=None):
                 raise CloudError("invalid_auth")
             access = await async_password_login(session, application.client_id, email, password)
         api = Cloud(session, application)
-        await api.login(access)
-        await api.identify(expected)
-        rows = await api.printers()
+        phase = "exchange_failed"
+        try:
+            await api.login(access)
+            phase = "profile_failed"
+            await api.identify(expected)
+            phase = "printers_failed"
+            rows = await api.printers()
+        except CloudError as error:
+            if error.reason == "cannot_connect":
+                raise CloudError(phase, error.status, error.code) from None
+            raise
         if not rows:
             raise CloudError("no_printers")
-        return {"account": api.account, "token": api.token}, rows
+        data = {"account": api.account, "token": api.token}
+        if credentials.get("remember_access") is True:
+            data["renewal_access"] = access
+        return data, rows
     finally:
         session.detach()
 
 
+def _prepare_mqtt(directory, *, from_package, enable_mqtt, cancel, progress=None):
+    """Keep package failures distinct from broker alerts. Runs in the executor."""
+    if from_package is not True and enable_mqtt is not True:
+        return None
+    checking_broker = not from_package
+    try:
+        result = ensure_cache(
+            directory, consent=True, from_package=from_package, cancel=cancel,
+            progress=(lambda value: progress(value * 0.9)) if progress else None,
+        )
+        # Direct retrieval already completed a second authenticated handshake.
+        if enable_mqtt is True and result["source"] != "mqtt_broker":
+            checking_broker = True
+            verify_cached_broker(directory, cancel)
+    except Exception as error:
+        if not checking_broker:
+            return "package_failed"
+        if isinstance(error, ssl.SSLCertVerificationError):
+            return "ca_failed"
+        if isinstance(error, ssl.SSLError):
+            return "tls_rejected" if tls_rejected(error) else "tls_failed"
+        if isinstance(error, (TimeoutError, ConnectionError, socket.gaierror)):
+            return "mqtt_unreachable"
+        if isinstance(error, (OSError, ValueError, RuntimeError)):
+            return "ca_failed"
+        raise
+    if progress:
+        progress(1.0)
+    return None
+
+
 class CertificateStep:
-    """The form always opens unchecked. Only a submitted yes can access the broker."""
+    """Keep package download permission separate from the MQTT preference."""
+
+    _ca_task: asyncio.Task[str | None] | None = None
+    _ca_cancel: Event | None = None
+    _ca_enable_mqtt = False
+    _print_only = False
 
     async def async_step_mqtt(self, user_input=None):
         errors = {}
         if user_input is not None:
+            self._print_only = user_input.get("print_only") is True
+            if self._print_only and user_input.get("consent") is not True:
+                return self._mqtt_form({"base": "mqtt_consent_required"})
+            if user_input.get("download_package") is True:
+                self._ca_enable_mqtt = user_input.get("consent") is True
+                self._ca_cancel = Event()
+                self._ca_task = self.hass.async_create_task(self._download_package(self._ca_cancel))
+                # Even a fast cache hit must register the HA completion callback.
+                return self._package_progress()
             if user_input.get("consent") is not True:
                 return self._finish(0)
             cancel = Event()
             try:
-                await self.hass.async_add_executor_job(
-                    partial(ensure_cache, storage(self.hass), consent=True, cancel=cancel)
-                )
+                error = await self.hass.async_add_executor_job(partial(
+                    _prepare_mqtt, storage(self.hass), from_package=False, enable_mqtt=True, cancel=cancel,
+                ))
             except asyncio.CancelledError:
                 cancel.set()
                 raise
-            except (OSError, ValueError, RuntimeError):
-                errors["base"] = "ca_failed"
-            else:
+            if not error:
                 return self._finish(CONSENT_VERSION)
+            errors["base"] = error
+        return self._mqtt_form(errors)
+
+    def _mqtt_options(self, consent, previous=None):
+        options = dict(previous or {})
+        options["mqtt_consent"] = consent
+        if consent and self._print_only:
+            options["print_only"] = True
+        else:
+            options.pop("print_only", None)
+        return options
+
+    def _mqtt_form(self, errors):
         return self.async_show_form(
             step_id="mqtt",
-            data_schema=vol.Schema({vol.Required("consent", default=False): bool}),
+            data_schema=vol.Schema({
+                vol.Required("download_package", default=False): bool,
+                vol.Required("consent", default=False): bool,
+                vol.Required("print_only", default=False): bool,
+            }),
             errors=errors,
         )
+
+    async def _download_package(self, cancel):
+        loop = asyncio.get_running_loop()
+
+        def progress(value):
+            if not cancel.is_set():
+                loop.call_soon_threadsafe(self.async_update_progress, value)
+
+        try:
+            return await self.hass.async_add_executor_job(partial(
+                _prepare_mqtt, storage(self.hass), from_package=True, enable_mqtt=self._ca_enable_mqtt,
+                cancel=cancel, progress=progress,
+            ))
+        except asyncio.CancelledError:
+            cancel.set()
+            raise
+
+    def _package_progress(self):
+        return self.async_show_progress(
+            step_id="mqtt_ca_download", progress_action="mqtt_ca_download",
+            progress_task=self._ca_task,
+        )
+
+    async def async_step_mqtt_ca_download(self, user_input=None):
+        if self._ca_task is None:
+            return self._mqtt_form({})
+        if not self._ca_task.done():
+            return self._package_progress()
+        return self.async_show_progress_done(next_step_id="mqtt_ca_complete")
+
+    async def async_step_mqtt_ca_complete(self, user_input=None):
+        task = self._ca_task
+        if task is None or not task.done():
+            return await self.async_step_mqtt_ca_download()
+        self._ca_task = None
+        error = "package_failed" if task.cancelled() else task.result()
+        if error:
+            return self._mqtt_form({"base": error})
+        return self._finish(CONSENT_VERSION if self._ca_enable_mqtt else 0)
+
+    @callback
+    def async_remove(self):
+        if self._ca_cancel is not None:
+            self._ca_cancel.set()
+        super().async_remove()
 
 
 class AnyPrintHubConfigFlow(CertificateStep, config_entries.ConfigFlow, domain=DOMAIN):
@@ -118,8 +236,16 @@ class AnyPrintHubConfigFlow(CertificateStep, config_entries.ConfigFlow, domain=D
             return self.async_abort(reason="application_missing")
         errors = {}
         if user_input is not None:
-            shared = self.hass.data.setdefault(DOMAIN, {})
-            if time.monotonic() < shared.get("login_after", 0):
+            # An initial login has no entry yet. Use a process-local fingerprint,
+            # never email, token or password, for the temporary retry key.
+            if self._entry:
+                key = self._entry.entry_id
+            elif access := user_input.get("access_token", "").strip():
+                key = ("access", hash(access))
+            else:
+                key = ("email", hash(user_input.get("email", "").strip().casefold()))
+            deadlines = cooldowns(self.hass)
+            if key in deadlines:
                 errors["base"] = "rate_limited"
             else:
                 try:
@@ -128,12 +254,16 @@ class AnyPrintHubConfigFlow(CertificateStep, config_entries.ConfigFlow, domain=D
                 except (CloudError, PasswordLoginError) as exc:
                     errors["base"] = exc.reason
                     if exc.reason == "rate_limited":
-                        shared["login_after"] = max(time.monotonic() + 300, getattr(exc, "retry_at", 0))
+                        until = exc.retry_at or time.monotonic() + 300
+                        deadlines[key] = max(until, deadlines.get(key, 0))
                 else:
                     await self.async_set_unique_id(data["account"])
                     if self._entry:
                         self._abort_if_unique_id_mismatch()
-                        return self.async_update_reload_and_abort(self._entry, data_updates=data)
+                        return self.async_update_reload_and_abort(
+                            self._entry, data={**data, "printers": self._entry.data["printers"]},
+                            reload_even_if_entry_is_unchanged=True
+                        )
                     self._abort_if_unique_id_configured()
                     self._data = data
                     self._printers = {pid: str(row.get("name") or row.get("model") or "Printer")
@@ -144,7 +274,16 @@ class AnyPrintHubConfigFlow(CertificateStep, config_entries.ConfigFlow, domain=D
             fields[vol.Optional("email")] = str
             fields[vol.Optional("password")] = masked()
         fields[vol.Optional("access_token")] = masked()
+        fields[vol.Required("remember_access", default=False)] = bool
         return self.async_show_form(step_id="user", data_schema=vol.Schema(fields), errors=errors)
+
+    async def async_step_reconfigure(self, user_input=None):
+        entry = self._get_reconfigure_entry()
+        runtime = getattr(entry, "runtime_data", None)
+        if not runtime or runtime.cloud_status not in {"connected", "partial"}:
+            return self.async_abort(reason="cloud_unavailable")
+        self._printers = runtime.available_printers
+        return await self.async_step_printers(user_input)
 
     async def async_step_printers(self, user_input=None):
         if not self._printers:
@@ -153,23 +292,28 @@ class AnyPrintHubConfigFlow(CertificateStep, config_entries.ConfigFlow, domain=D
         if user_input is not None:
             selected = user_input.get("printers")
             if isinstance(selected, list) and selected and all(p in self._printers for p in selected):
+                if self.source == config_entries.SOURCE_RECONFIGURE:
+                    return self.async_update_reload_and_abort(
+                        self._get_reconfigure_entry(), data_updates={"printers": list(dict.fromkeys(selected))}
+                    )
                 self._data["printers"] = list(dict.fromkeys(selected))
                 return await self.async_step_mqtt()
             errors["base"] = "no_printers"
         choices = [{"value": key, "label": title} for key, title in self._printers.items()]
-        return self.async_show_form(
-            step_id="printers",
-            data_schema=vol.Schema({vol.Required("printers"): selector.SelectSelector(
-                selector.SelectSelectorConfig(options=choices, multiple=True)
-            )}), errors=errors,
-        )
+        field = vol.Required("printers")
+        if self.source == config_entries.SOURCE_RECONFIGURE:
+            previous = self._get_reconfigure_entry().data["printers"]
+            field = vol.Required("printers", default=[p for p in previous if p in self._printers])
+        return self.async_show_form(step_id="printers", data_schema=vol.Schema({
+            field: selector.SelectSelector(selector.SelectSelectorConfig(options=choices, multiple=True))
+        }), errors=errors)
 
     def _finish(self, consent):
         if not self._data.get("printers"):
             return self.async_abort(reason="no_printers")
         self._abort_if_unique_id_configured()
         return self.async_create_entry(
-            title="AnyPrintHub", data=self._data, options={"mqtt_consent": consent}
+            title="AnyPrintHub", data=self._data, options=self._mqtt_options(consent)
         )
 
 
@@ -178,4 +322,4 @@ class Options(CertificateStep, config_entries.OptionsFlowWithReload):
         return await self.async_step_mqtt()
 
     def _finish(self, consent):
-        return self.async_create_entry(data={**self.config_entry.options, "mqtt_consent": consent})
+        return self.async_create_entry(data=self._mqtt_options(consent, self.config_entry.options))

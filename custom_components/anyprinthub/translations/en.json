@@ -4,11 +4,12 @@
     "step": {
       "user": {
         "title": "Sign in to Anycubic",
-        "description": "Use either an access token or, if configured, email and password. HA stores only the cloud session and your selection. Signing in again may affect existing sessions.",
+        "description": "Use an access token or, if configured, email and password. HA stores the session and your selection. Optionally store the access token locally to renew the session. Protect your backups. The password is discarded. Signing in may replace another session.",
         "data": {
           "email": "Email",
           "password": "Password",
-          "access_token": "Access token"
+          "access_token": "Access token",
+          "remember_access": "Store access token to renew the cloud session automatically"
         }
       },
       "printers": {
@@ -19,46 +20,71 @@
       },
       "mqtt": {
         "title": "MQTT and certificate",
-        "description": "Optional live data. With permission, HA checks its local cache or retrieves the public CA over two TLS connections to the Anycubic broker. Anycubic sees your public IP address. HA verifies the fingerprint, chain and hostname before saving. Verification sends no account details. HA then signs in to the broker. Without consent only cloud polling runs.",
+        "description": "Leave all boxes clear for cloud polling only. HA reuses a verified cached CA.\n\nThe first option permits downloading the Slicer package over HTTPS if needed (up to 250 MiB). HA verifies the package and CA fingerprint and deletes the package without installing it.\n\nThe second option runs a TLS check without account data. If the CA is missing and no package download is allowed, HA requests it directly from the broker. HA enables MQTT only after validating the certificate chain and hostname. Anycubic sees your public IP address.",
         "data": {
-          "consent": "Allow certificate retrieval and enable MQTT"
+          "download_package": "Download the CA from the Slicer package if needed",
+          "consent": "Enable MQTT for live data",
+          "print_only": "Connect MQTT only while printing"
         }
       }
     },
     "error": {
-      "ca_failed": "CA verification failed. Try again or continue without MQTT.",
+      "tls_rejected": "The broker rejected TLS before MQTT sign-in. Any verified CA stays cached. Clear all boxes to continue with cloud polling. Retry MQTT later in options.",
+      "tls_failed": "The TLS connection to the MQTT broker failed. You can continue without MQTT.",
+      "mqtt_unreachable": "Cannot reach the MQTT broker. Check the network connection or continue without MQTT.",
+      "ca_failed": "Could not verify the CA, server certificate or hostname. You can continue without MQTT.",
       "choose_one": "Use one sign-in method.",
       "invalid_auth": "Sign-in rejected. Check your credentials.",
       "wrong_account": "Sign in to the original account.",
       "cannot_connect": "Cloud unreachable or invalid response.",
+      "exchange_failed": "No valid cloud session received. Check the application credentials and try again later.",
+      "profile_failed": "Could not verify the cloud account. Existing assignments are unchanged.",
+      "printers_failed": "Account verified, but the printer list could not be loaded.",
       "no_printers": "No printers selected or available.",
       "rate_limited": "Rate limited. Try again later.",
       "password_browser_required": "Additional browser verification required. Use the official login.",
       "password_login_unsupported": "Password sign-in unavailable.",
       "password_token_incompatible": "Access token does not match the application.",
-      "password_code_rejected": "Authorization code rejected."
+      "password_code_rejected": "Authorization code rejected.",
+      "package_failed": "Could not retrieve or verify the CA from the Slicer package. Check internet access and free space. Clear all boxes to continue with cloud polling.",
+      "mqtt_consent_required": "Enable MQTT to connect while printing."
     },
     "abort": {
       "already_configured": "Account already configured.",
       "unique_id_mismatch": "Wrong account.",
       "reauth_successful": "Signed in again.",
-      "application_missing": "Authorized application credentials missing. Check local application.json as described in the README.",
+      "application_missing": "Authorized application credentials missing or invalid. Check the ANYPRINTHUB environment variables or local application.json as described in the README.",
       "https_required": "Open Home Assistant over HTTPS.",
-      "no_printers": "No printers available."
+      "no_printers": "No printers available.",
+      "cloud_unavailable": "Printer selection requires an active cloud connection.",
+      "reconfigure_successful": "Printer selection updated."
+    },
+    "progress": {
+      "mqtt_ca_download": "Preparing the CA and testing TLS if MQTT is selected …"
     }
   },
   "options": {
     "step": {
       "mqtt": {
         "title": "MQTT and certificate",
-        "description": "Optional live data. With permission, HA checks its local cache or retrieves the public CA over two TLS connections to the Anycubic broker. Anycubic sees your public IP address. HA verifies the fingerprint, chain and hostname before saving. Verification sends no account details. HA then signs in to the broker. Without consent only cloud polling runs.",
+        "description": "Leave all boxes clear for cloud polling only. HA reuses a verified cached CA.\n\nThe first option permits downloading the Slicer package over HTTPS if needed (up to 250 MiB). HA verifies the package and CA fingerprint and deletes the package without installing it.\n\nThe second option runs a TLS check without account data. If the CA is missing and no package download is allowed, HA requests it directly from the broker. HA enables MQTT only after validating the certificate chain and hostname. Anycubic sees your public IP address.",
         "data": {
-          "consent": "Allow certificate retrieval and enable MQTT"
+          "download_package": "Download the CA from the Slicer package if needed",
+          "consent": "Enable MQTT for live data",
+          "print_only": "Connect MQTT only while printing"
         }
       }
     },
     "error": {
-      "ca_failed": "CA verification failed. Try again or continue without MQTT."
+      "tls_rejected": "The broker rejected TLS before MQTT sign-in. Any verified CA stays cached. Clear all boxes to continue with cloud polling. Retry MQTT later in options.",
+      "tls_failed": "The TLS connection to the MQTT broker failed. You can continue without MQTT.",
+      "mqtt_unreachable": "Cannot reach the MQTT broker. Check the network connection or continue without MQTT.",
+      "ca_failed": "Could not verify the CA, server certificate or hostname. You can continue without MQTT.",
+      "package_failed": "Could not retrieve or verify the CA from the Slicer package. Check internet access and free space. Clear all boxes to continue with cloud polling.",
+      "mqtt_consent_required": "Enable MQTT to connect while printing."
+    },
+    "progress": {
+      "mqtt_ca_download": "Preparing the CA and testing TLS if MQTT is selected …"
     }
   },
   "entity": {
@@ -69,6 +95,17 @@
           "online": "Online",
           "offline": "Offline"
         }
+      }
+    },
+    "button": {
+      "pause_print": {
+        "name": "Pause print"
+      },
+      "resume_print": {
+        "name": "Resume print"
+      },
+      "cancel_print": {
+        "name": "Cancel print"
       }
     }
   }

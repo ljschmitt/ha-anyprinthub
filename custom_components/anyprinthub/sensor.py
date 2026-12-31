@@ -20,6 +20,7 @@ class PrinterStatus(SensorEntity):
     def __init__(self, entry, pid):
         self._attr_options = ["online", "offline"]
         self._runtime = entry.runtime_data
+        self._attr_device_info = self._runtime.device_info(pid)
         self._pid = pid
         self._attr_unique_id = f"{entry.entry_id}_{pid}_printer_status"
         self._attr_name = f"AnyPrintHub {self._runtime.names[pid]}"
@@ -40,12 +41,7 @@ class PrinterStatus(SensorEntity):
         runtime = self._runtime
         status, values = project(runtime.current(self._pid))
         self._attr_native_value = status
-        values.update(
-            anyprinthub=True,
-            cloud_status=runtime.cloud_status,
-            mqtt_status=runtime.mqtt_status,
-            mqtt_ready=runtime.mqtt_status == "ready",
-        )
+        values.update(anyprinthub=True, **runtime.connection_details(self._pid))
         if runtime.mqtt_code is not None:
             values["mqtt_code"] = runtime.mqtt_code
         if runtime.last_http_status is not None:

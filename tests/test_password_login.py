@@ -223,6 +223,14 @@ class PasswordRequestTests(unittest.IsolatedAsyncioTestCase):
                     "cannot_connect",
                 )
 
+    async def test_metadata_cooldown_does_not_send_password(self):
+        session = self.session_for(200, {}, metadata={"msg": "Requests are too frequent"})
+        with self.assertRaisesRegex(login.PasswordLoginError, "rate_limited") as caught:
+            await login.async_password_login(session, "test-client", "test@example.invalid", "synthetic")
+        self.assertGreater(caught.exception.retry_at, 0)
+        session.get.assert_called_once()
+        session.post.assert_not_called()
+
     async def test_non_json_and_rate_limit_responses_still_log_status(self):
         for status, expected in ((502, "cannot_connect"), (429, "rate_limited")):
             self.logger.reset_mock()

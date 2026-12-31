@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING
 
 from aiohttp import ClientError, ClientTimeout
 
+from .cloud import retry_deadline
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -128,6 +130,9 @@ def _log_phase(phase: str, status: object, body: dict, reason: str | None = None
 
 
 async def _read_json(response) -> dict:
+    headers = getattr(response, "headers", {})
+    if deadline := retry_deadline(response.status, headers):
+        raise PasswordLoginError("rate_limited", deadline)
     raw = bytearray()
     async for chunk in response.content.iter_chunked(4096):
         raw.extend(chunk)
@@ -135,18 +140,21 @@ async def _read_json(response) -> dict:
             raise PasswordLoginError("cannot_connect")
     try:
         body = json.loads(raw)
-    except (ValueError, UnicodeError, TypeError):
+    except (ValueError, UnicodeError, TypeError, RecursionError):
         raise PasswordLoginError("rate_limited" if response.status == 429 else "cannot_connect") from None
     if not isinstance(body, dict):
         raise PasswordLoginError("rate_limited" if response.status == 429 else "cannot_connect")
+    if deadline := retry_deadline(response.status, headers, body):
+        raise PasswordLoginError("rate_limited", deadline)
     return body
 
 
 class PasswordLoginError(Exception):
     """Only a fixed translation key may escape the credential request."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, retry_at: float = 0) -> None:
         self.reason = reason
+        self.retry_at = retry_at
         super().__init__(reason)
 
 
@@ -205,7 +213,7 @@ def _token_claims(value: object) -> dict:
             return {}
         claims = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
         return claims if isinstance(claims, dict) else {}
-    except (ValueError, TypeError, UnicodeError):
+    except (ValueError, TypeError, UnicodeError, RecursionError):
         return {}
 
 

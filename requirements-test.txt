@@ -1,3 +1,5 @@
 pytest-homeassistant-custom-component==0.13.375
+# Core 2026.10.4 bluetooth/manifest.json. The HA fixture patches util.recover_adapter.
+habluetooth==7.1.2
 paho-mqtt==2.1.0
 home-assistant-frontend==20260930.5

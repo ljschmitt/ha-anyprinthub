@@ -1,6 +1,8 @@
 """Exercise the standalone provider using entirely synthetic data."""
 
 import json
+import os
+import ssl
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,10 +14,10 @@ import aiohttp
 from custom_components.anyprinthub.cloud import Application, Cloud, CloudError
 from custom_components.anyprinthub.mqtt import Broker, make_client, routes
 from custom_components.anyprinthub.snapshot import project
-from custom_components.anyprinthub.telemetry import readings, report
+from custom_components.anyprinthub.telemetry import job_readings, readings, report
 
 
-def response(payload, status=200):
+def response(payload, status=200, retry=None):
     class Response:
 
         async def __aenter__(self):
@@ -30,7 +32,7 @@ def response(payload, status=200):
     result = Response()
     result.content = result
     result.status = status
-    result.headers = {"Retry-After": "120"}
+    result.headers = {"Retry-After": retry} if retry else {}
     return result
 
 
@@ -38,6 +40,32 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.http = Mock()
         self.api = Cloud(self.http, Application("fixture", "dummy-value"))
+
+    async def test_project_selection_hardware_and_guarded_order(self):
+        self.api.token = "session"
+        self.http.request.side_effect = [
+            response({"code": 1, "data": [{"printer_id": 5, "id": 9}, {"printer_id": 6, "id": 8},
+                                           {"printer_id": 5, "id": 7}]}),
+            response({"code": 1, "data": {"hotbed_settings": {"value": {"material": 3}},
+                                            "other": {"value": "private"}}}),
+            response({"code": 1, "data": {"msgid": "ok"}}),
+            response({"code": 1, "data": None}),
+        ]
+        self.assertEqual(await self.api.projects({"5"}), {"5": {"printer_id": 5, "id": 9}})
+        self.assertEqual(await self.api.hardware("5"), {"hotbed_settings": {"material": 3}})
+        for action, pid, job in [("start", "5", "9"), ("pause_print", "-1", "9"), ("pause_print", "5", "")]:
+            with self.assertRaises(ValueError):
+                await self.api.control(action, pid, job)
+        await self.api.control("pause_print", "5", "9")
+        call = self.http.request.call_args
+        self.assertEqual(call.args[0], "POST")
+        self.assertTrue(call.args[1].endswith("/work/operation/sendOrder"))
+        self.assertFalse(call.kwargs["allow_redirects"])
+        self.assertEqual(call.kwargs["json"], {"order_id": 2, "printer_id": 5, "project_id": 9,
+                                               "data": None, "ams_info": None, "settings": None})
+        with self.assertRaises(CloudError):
+            await self.api.control("cancel_print", "5", "9")
+        self.assertEqual(self.http.request.call_count, 4)
 
     async def test_login_profile_printers(self):
         self.http.request.side_effect = [
@@ -53,6 +81,9 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
         first, *calls = self.http.request.call_args_list
         self.assertEqual(first.args[0], "POST")
         self.assertEqual(first.kwargs["json"]["device_type"], "pc")
+        self.assertEqual(first.kwargs["headers"]["Xx-Device-Type"], "pcf")
+        self.assertIn("AnyPrintHub/", first.kwargs["headers"]["User-Agent"])
+        self.assertNotIn("Origin", first.kwargs["headers"])
         self.assertNotIn("XX-Token", first.kwargs["headers"])
         for call in calls:
             self.assertEqual(call.args[0], "GET")
@@ -77,7 +108,7 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
             await self.api.identify("7")
 
     async def test_cooldown_does_not_repeat_request(self):
-        self.http.request.return_value = response({}, 429)
+        self.http.request.return_value = response({}, 429, "120")
         with patch("time.monotonic", return_value=99):
             for _ in range(2):
                 with self.assertRaisesRegex(CloudError, "rate_limited"):
@@ -95,6 +126,47 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(CloudError, "^cannot_connect$"):
                 await self.api.info("1")
 
+    async def test_throttle_in_success_body_and_unavailable_response(self):
+        for reply in (
+            response({"code": 0, "msg": "Requests are too frequent. private"}),
+            response({"code": "429"}), response({}, 503, "120"),
+        ):
+            self.http.request.reset_mock()
+            self.http.request.return_value = reply
+            api = Cloud(self.http, self.api.application, token="previous")
+            for _ in range(2):
+                with self.assertRaisesRegex(CloudError, "^rate_limited$") as caught:
+                    await api.login("replacement")
+                self.assertEqual(api.retry_at, caught.exception.retry_at)
+            self.assertEqual(api.token, "previous")
+            self.http.request.assert_called_once()
+
+    async def test_retry_after_date_and_malformed_delay(self):
+        for header, delay in (("Thu, 01 Jan 1970 00:04:00 GMT", 140), ("oops", 300), ("0", 30)):
+            reply = response({}, 429)
+            reply.headers = {"Retry-After": header}
+            self.http.request.return_value = reply
+            api = Cloud(self.http, self.api.application)
+            with patch("time.monotonic", return_value=99), patch("time.time", return_value=100):
+                with self.assertRaisesRegex(CloudError, "rate_limited"):
+                    await api.login("sample")
+                self.assertEqual(api.retry_at, 99 + delay)
+
+    async def test_malformed_exchange_is_not_a_credential_rejection(self):
+        for body in ({"code": 0, "msg": "Request error"}, {"code": 1, "data": {}}, {"code": False}, {"code": 1}):
+            self.http.request.return_value = response(body)
+            with self.assertRaisesRegex(CloudError, "cannot_connect"):
+                await self.api.login("fixture")
+
+    async def test_missing_profile_does_not_invalidate_session(self):
+        self.api.token = "session"
+        self.http.request.side_effect = [response({"code": 1}), response({"code": 1, "data": None})]
+        with self.assertRaisesRegex(CloudError, "cannot_connect"):
+            await self.api.identify()
+        with self.assertRaisesRegex(CloudError, "invalid_auth"):
+            await self.api.identify()
+
+    @patch.dict(os.environ, {}, clear=True)
     def test_application_data_is_external(self):
         with TemporaryDirectory() as work:
             folder = Path(work)
@@ -104,6 +176,14 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
                 "app_id": "test", "app_secret": "local-test-value"
             }))
             self.assertNotIn("local-test-value", repr(Application.load(folder)))
+            os.environ["ANYPRINTHUB_APP_ID"] = "other"
+            with self.assertRaisesRegex(CloudError, "application_missing"):
+                Application.load(folder)
+            os.environ["ANYPRINTHUB_APP_SECRET"] = "fixture-secret"
+            self.assertEqual(Application.load(folder), Application("other", "fixture-secret"))
+            os.environ["ANYPRINTHUB_CLIENT_ID"] = "test-client"
+            self.assertEqual(Application.load(folder).client_id, "test-client")
+            self.assertNotIn("fixture-secret", repr(Application.load(folder)))
 
 
 class BrokerTests(unittest.TestCase):
@@ -161,15 +241,79 @@ class BrokerTests(unittest.TestCase):
         self.emit.assert_called_with("refused", None, 135)
         client.connect.assert_called_once()
 
+    def test_tls_alert_is_not_a_bad_certificate_or_mqtt_login(self):
+        error = ssl.SSLError("private peer details")
+        error.reason = "SSLV3_ALERT_HANDSHAKE_FAILURE"
+        client = Mock()
+        client.connect.side_effect = error
+        with patch("custom_components.anyprinthub.mqtt.make_client", return_value=client), patch.object(
+            self.broker._stop, "wait", return_value=True
+        ) as wait:
+            self.broker._run()
+        self.assertEqual(self.emit.call_args.args[0], "tls_rejected")
+        self.assertNotIn("private peer details", str(self.emit.call_args_list))
+        wait.assert_called_once_with(30)
+        client.subscribe.assert_not_called()
+        client.publish.assert_not_called()
+
     def test_disconnect_uses_backoff(self):
         with patch("custom_components.anyprinthub.mqtt.make_client", side_effect=OSError), patch.object(
             self.broker._stop, "wait", side_effect=[False, True]
         ) as wait:
             self.broker._run()
         self.assertEqual([c.args[0] for c in wait.call_args_list], [30, 60])
+        self.assertEqual([c.args[0] for c in self.emit.call_args_list], ["disconnected"] * 2)
+        first, second = self.emit.call_args_list
+        self.assertGreaterEqual(second.args[2] - first.args[2], 30)
+
+    def test_missing_ack_timeout_and_late_callbacks(self):
+        client = Mock()
+        client.subscribe.return_value = 0, 5
+        ok = SimpleNamespace(is_failure=False)
+
+        def loop(timeout):
+            client.on_connect(client, None, {}, ok, None)
+            return 0
+
+        client.loop.side_effect = loop
+        with patch("custom_components.anyprinthub.mqtt.make_client", return_value=client), patch.object(
+            self.broker._stop, "wait", return_value=True
+        ), patch("time.monotonic", side_effect=[10, 41, 42]):
+            self.broker._run()
+        self.emit.assert_called_with("timeout", None, 72)
+        self.emit.reset_mock()
+        client.on_connect(client, None, {}, ok, None)
+        client.on_subscribe(client, None, 5, [ok, ok], None)
+        self.emit.assert_not_called()
+        client.subscribe.assert_called_once()
+        self.assertFalse(self.broker.session.ready)
 
 
 class ReadingTests(unittest.TestCase):
+    def test_v1_job_units_and_preparation(self):
+        data = {"print_time": "2601", "remain_time": 224, "progress": 0, "print_status": 19}
+        self.assertEqual(job_readings(data, "20029")["job_time_elapsed"].value, "43.35")
+        self.assertEqual(job_readings(data, "20029")["job_time_remaining"].value, "224.0")
+        self.assertNotIn("job_state", job_readings(data, "20029", busy=True))
+        self.assertNotIn("job_state", job_readings(data, "20030"))
+        self.assertEqual(job_readings(data, "20030", busy=True)["job_state"].value, "preheating")
+        for model in ("20021", "20023", "20024", "20030", "unknown"):
+            self.assertEqual(job_readings(data, model)["job_time_elapsed"].value, "2601.0")
+        for state, expected in (("auto_leveling", "preheating"), ("nozzle_purging", "preheating"),
+                                ("stoped", "cancelled"), ("finished", "finished")):
+            values = report({"type": "print", "state": state, "data": data}, "20030")
+            self.assertEqual(values["job_state"].value, expected)
+
+    def test_kobra_x_rack_is_not_an_ace(self):
+        data = readings({"device_status": 1, "multi_color_box": [
+            {"id": -1, "temp": 99}, {"id": 0, "model_id": 40001, "temp": 25},
+            {"id": 1, "model_id": 40002, "temp": 22, "humidity": 0},
+        ]}, "20030")
+        _, attrs = project(data)
+        self.assertEqual(attrs["ace_temperature"], 25)
+        self.assertEqual(attrs["secondary_ace_humidity"], 0)
+        self.assertNotIn("ace_humidity", attrs)
+
     def test_printer_list_and_details(self):
         data = readings({"device_status": 1, "print_count": 65, "parameter": {"curr_nozzle_temp": 22}}, "20030")
         data.update(readings({

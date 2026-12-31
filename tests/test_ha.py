@@ -1,16 +1,24 @@
 """Config flow and lifecycle inside isolated HA. Vendor traffic is mocked."""
 
+import asyncio
+import json
+import ssl
+import time
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant import config_entries
 from homeassistant.components import frontend
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.anyprinthub import DOMAIN, config_flow, runtime
+from custom_components.anyprinthub import DOMAIN, cloud, config_flow, runtime
 from custom_components.anyprinthub.ca_store import CONSENT_VERSION
 from custom_components.anyprinthub.cloud import Application, Cloud, CloudError
+from custom_components.anyprinthub.diagnostics import async_get_config_entry_diagnostics
+from custom_components.anyprinthub.snapshot import Reading
 
 pytest_plugins = ["pytest_homeassistant_custom_component"]
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
@@ -46,6 +54,7 @@ async def test_failed_then_valid_login_and_cloud_only(hass, app):
          patch.object(Cloud, "identify", new_callable=AsyncMock) as identify, \
          patch.object(Cloud, "printers", return_value=rows), \
          patch.object(Cloud, "info", return_value=details), \
+         patch.object(Cloud, "hardware", return_value={}), \
          patch.object(config_flow, "ensure_cache") as download, \
          patch.object(runtime, "Broker") as broker:
         form = await start(hass)
@@ -68,7 +77,10 @@ async def test_failed_then_valid_login_and_cloud_only(hass, app):
         assert entry.data["token"] == "synthetic"
         assert entry.options["mqtt_consent"] == 0
         registry = er.async_get(hass)
-        sensors = er.async_entries_for_config_entry(registry, entry.entry_id)
+        entities = er.async_entries_for_config_entry(registry, entry.entry_id)
+        sensors = [row for row in entities if row.domain == "sensor"]
+        buttons = [row for row in entities if row.domain == "button"]
+        assert len(buttons) == 6 and all(row.disabled for row in buttons)
         assert len(sensors) == 2
         states = {hass.states.get(row.entity_id).state: hass.states.get(row.entity_id) for row in sensors}
         assert states["online"].attributes["ace_humidity"] == 34
@@ -89,12 +101,96 @@ async def test_failed_then_valid_login_and_cloud_only(hass, app):
         download.assert_not_called()
 
 
+async def test_package_progress_retry_and_separate_mqtt_choice(hass, app):
+    rows = {"1": {"id": 1, "name": "Test", "device_status": 2, "machine_type": 20030}}
+    alert = ssl.SSLError("synthetic transport detail")
+    alert.reason = "TLSV1_ALERT_INSUFFICIENT_SECURITY"
+    with (
+        patch.object(config_flow, "authorize", return_value=({"account": "42", "token": "session"}, rows)),
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value=rows),
+        patch.object(config_flow, "ensure_cache", side_effect=[
+            ssl.SSLError("CDN failure"), {"source": "official_slicer_package"},
+            {"source": "cache"}, {"source": "cache"},
+        ]) as fetch,
+        patch.object(config_flow, "verify_cached_broker", side_effect=[alert, None]) as handshake,
+        patch.object(runtime, "valid_cache", return_value=b"synthetic"),
+        patch.object(runtime, "Broker") as broker,
+    ):
+        flow = hass.config_entries.flow
+        fid = (await start(hass))["flow_id"]
+        await flow.async_configure(fid, {"access_token": "fixture"})
+        form = await flow.async_configure(fid, {"printers": ["1"]})
+        assert form["data_schema"]({}) == {"download_package": False, "consent": False, "print_only": False}
+        denied = await flow.async_configure(fid, {"print_only": True})
+        assert denied["errors"] == {"base": "mqtt_consent_required"}
+        fetch.assert_not_called()
+
+        async def submit(manager, flow_id, mqtt):
+            progress = await manager.async_configure(flow_id, {"download_package": True, "consent": mqtt})
+            assert progress["type"] is FlowResultType.SHOW_PROGRESS
+            assert progress["progress_action"] == "mqtt_ca_download"
+            await hass.async_block_till_done()
+            assert fetch.call_args.kwargs["from_package"] is True
+            assert fetch.call_args.kwargs["consent"] is True
+            return await manager.async_configure(flow_id)
+
+        error = await submit(flow, fid, True)
+        assert error["errors"] == {"base": "package_failed"}
+        assert not any(error["data_schema"]({}).values())
+        handshake.assert_not_called()
+        rejected = await submit(flow, fid, True)
+        assert rejected["errors"] == {"base": "tls_rejected"}
+        assert not any(rejected["data_schema"]({}).values())
+        entry = (await submit(flow, fid, False))["result"]
+        await hass.async_block_till_done()
+        assert entry.options == {"mqtt_consent": 0}
+        handshake.assert_called_once()
+        broker.assert_not_called()
+        options = hass.config_entries.options
+        form = await options.async_init(entry.entry_id)
+        assert (await submit(options, form["flow_id"], True))["type"] is FlowResultType.CREATE_ENTRY
+        await hass.async_block_till_done()
+        assert entry.options == {"mqtt_consent": CONSENT_VERSION}
+        broker.return_value.start.assert_called_once()
+        assert fetch.call_count == 4 and handshake.call_count == 2
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_abort_package_signals_worker(hass, app):
+    started = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    rows = {"1": {"name": "Test"}}
+
+    def wait_for_abort(*args, cancel, progress, **kwargs):
+        progress(0.25)
+        loop.call_soon_threadsafe(started.set)
+        cancel.wait(5)
+        raise InterruptedError()
+
+    with (
+        patch.object(config_flow, "authorize", return_value=({"account": "42", "token": "session"}, rows)),
+        patch.object(config_flow, "ensure_cache", side_effect=wait_for_abort) as fetch,
+    ):
+        flow = hass.config_entries.flow
+        fid = (await start(hass))["flow_id"]
+        await flow.async_configure(fid, {"access_token": "fixture"})
+        await flow.async_configure(fid, {"printers": ["1"]})
+        await flow.async_configure(fid, {"download_package": True})
+        await asyncio.wait_for(started.wait(), timeout=3)
+        flow.async_abort(fid)
+        assert fetch.call_args.kwargs["cancel"].is_set()
+        await hass.async_block_till_done()
+        assert not hass.config_entries.async_entries(DOMAIN)
+
+
 async def test_consent_error_and_cached_mqtt(hass, app):
     rows = {"1": {"id": 1, "name": "Test", "device_status": 2, "machine_type": 20030}}
     with patch.object(config_flow, "authorize", return_value=({"account": "42", "token": "session"}, rows)), \
          patch.object(Cloud, "identify", new_callable=AsyncMock), \
          patch.object(Cloud, "printers", return_value=rows), \
-         patch.object(config_flow, "ensure_cache", side_effect=[ValueError(), {}]) as prepare, \
+         patch.object(config_flow, "ensure_cache", side_effect=[ValueError(), {"source": "cache"}]) as prepare, \
+         patch.object(config_flow, "verify_cached_broker") as handshake, \
          patch.object(runtime, "valid_cache", return_value=b"synthetic"), \
          patch.object(runtime, "Broker") as broker:
         form = await start(hass)
@@ -122,6 +218,43 @@ async def test_consent_error_and_cached_mqtt(hass, app):
         active._mqtt_event("ready")
         assert active.mqtt_status == "disconnected"
         assert prepare.call_count == 2
+        handshake.assert_called_once()
+
+async def test_broker_alert_and_certificate_failure_are_distinct(hass, app):
+    rows = {"1": {"name": "Fixture", "device_status": 2}}
+    alert = ssl.SSLError("synthetic transport detail")
+    alert.reason = "SSLV3_ALERT_HANDSHAKE_FAILURE"
+    with (
+        patch.object(config_flow, "authorize", return_value=({"account": "42", "token": "session"}, rows)) as auth,
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value=rows),
+        patch.object(config_flow, "ensure_cache", side_effect=[
+            alert, ssl.SSLCertVerificationError(), ssl.SSLError(), TimeoutError(), alert,
+        ]),
+        patch.object(runtime, "Broker") as broker,
+    ):
+        flow = (await start(hass))["flow_id"]
+        configure = hass.config_entries.flow.async_configure
+        await configure(flow, {"access_token": "fixture"})
+        await configure(flow, {"printers": ["1"]})
+        for expected in ("tls_rejected", "ca_failed", "tls_failed", "mqtt_unreachable"):
+            result = await configure(flow, {"consent": True})
+            assert result["errors"] == {"base": expected}
+            assert result["step_id"] == "mqtt"
+        result = await configure(flow, {"consent": False})
+        entry = result["result"]
+        await hass.async_block_till_done()
+        options = await hass.config_entries.options.async_init(entry.entry_id)
+        retry = await hass.config_entries.options.async_configure(options["flow_id"], {"consent": True})
+        assert retry["errors"] == {"base": "tls_rejected"}
+        hass.config_entries.options.async_abort(options["flow_id"])
+        assert entry.options["mqtt_consent"] == 0
+        assert entry.runtime_data.cloud_status == "connected"
+        assert entry.runtime_data.mqtt_status == "disabled"
+        auth.assert_awaited_once()
+        broker.assert_not_called()
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
 
 async def test_auth_retry_without_retaining_password(hass, app):
     rows = {"8": {"name": "Test"}}
@@ -164,7 +297,7 @@ async def test_ca_unavailable_does_not_break_cloud(hass, app):
         patch.object(config_flow, "authorize", return_value=({"account": "42", "token": "session"}, rows)),
         patch.object(Cloud, "identify", new_callable=AsyncMock),
         patch.object(Cloud, "printers", return_value=rows),
-        patch.object(config_flow, "ensure_cache", return_value={}) as fetch,
+        patch.object(config_flow, "ensure_cache", return_value={"source": "mqtt_broker"}) as fetch,
         patch.object(runtime, "valid_cache", side_effect=ValueError),
         patch.object(runtime, "Broker") as broker,
     ):
@@ -205,7 +338,7 @@ async def test_reauth_preserves_selection_and_options(hass, app):
         ]),
         patch.object(Cloud, "identify", new_callable=AsyncMock),
         patch.object(Cloud, "printers", return_value=rows),
-        patch.object(config_flow, "ensure_cache", return_value={}) as fetch,
+        patch.object(config_flow, "ensure_cache", return_value={"source": "mqtt_broker"}) as fetch,
         patch.object(runtime, "valid_cache", return_value=None),
     ):
         flow = (await start(hass))["flow_id"]
@@ -231,4 +364,331 @@ async def test_reauth_preserves_selection_and_options(hass, app):
         assert entry.data == {"account": "42", "token": "second", "printers": ["2"]}
         assert entry.options["mqtt_consent"] == CONSENT_VERSION
         fetch.assert_called_once()
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_cloud_only_setup_and_reload_exchange_once(hass, monkeypatch):
+    """Run real application loading, cloud parsing and HA setup. Stub only HTTP and HTTPS context."""
+    monkeypatch.setenv("ANYPRINTHUB_APP_ID", "fixture")
+    monkeypatch.setenv("ANYPRINTHUB_APP_SECRET", "synthetic-only")
+    monkeypatch.delenv("ANYPRINTHUB_CLIENT_ID", raising=False)
+    replies = {
+        cloud.LOGIN: {"token": "test-session"},
+        cloud.PROFILE: {"id": 42, "user_email": "sample@example.invalid"},
+        cloud.PRINTERS: [{"id": 12, "device_status": 1, "name": "Fixture"}],
+        cloud.INFO: {"id": 12, "curr_hotbed_temp": 33},
+    }
+
+    def request(method, url, **kwargs):
+        path = url.removeprefix(cloud.ROOT)
+        assert kwargs["allow_redirects"] is False
+        if path == cloud.LOGIN:
+            assert method == "POST" and kwargs["json"]["device_type"] == "pc"
+            assert "XX-Token" not in kwargs["headers"]
+        else:
+            assert method == "GET" and kwargs["headers"]["XX-Token"] == "test-session"
+
+        async def chunks(size):
+            yield json.dumps({"code": 1, "data": replies[path]}).encode()
+
+        response = AsyncMock(status=200, headers={})
+        response.__aenter__.return_value = response
+        response.content.iter_chunked = chunks
+        return response
+
+    with (
+        patch.object(config_flow, "secure_request", return_value=True),
+        patch("aiohttp.ClientSession.request", side_effect=request) as http,
+        patch.object(runtime, "Broker") as broker,
+    ):
+        flow = (await start(hass))["flow_id"]
+        for data in ({"access_token": "fixture"}, {"printers": ["12"]}, {"consent": False}):
+            result = await hass.config_entries.flow.async_configure(flow, data)
+        entry = result["result"]
+        await hass.async_block_till_done()
+        assert entry.data == {"account": "42", "token": "test-session", "printers": ["12"]}
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert entry.runtime_data.current("12")["curr_hotbed_temp"].value == "33.0"
+        assert sum(call.args[0] == "POST" for call in http.call_args_list) == 1
+        broker.assert_not_called()
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_signin_reports_failed_phase_and_stops_before_next_request(hass, app):
+    with (
+        patch.object(Cloud, "login", side_effect=[CloudError(), None, None]) as login,
+        patch.object(Cloud, "identify", side_effect=[CloudError(), None]) as profile,
+        patch.object(Cloud, "printers", side_effect=CloudError()) as printers,
+    ):
+        flow = (await start(hass))["flow_id"]
+        for expected in ("exchange_failed", "profile_failed", "printers_failed"):
+            result = await hass.config_entries.flow.async_configure(flow, {"access_token": "fixture"})
+            assert result["errors"]["base"] == expected
+        assert (login.await_count, profile.await_count, printers.await_count) == (3, 2, 1)
+        assert not hass.config_entries.async_entries(DOMAIN)
+        hass.config_entries.flow.async_abort(flow)
+
+
+async def test_login_limits_are_isolated_and_survive_new_flow(hass, app):
+    with patch.object(config_flow, "authorize", side_effect=[
+        CloudError("rate_limited", retry_at=time.monotonic() + 120),
+        ({"account": "42", "token": "session"}, {"1": {"name": "First"}}),
+    ]) as authorize:
+        for _ in range(2):
+            flow = (await start(hass))["flow_id"]
+            result = await hass.config_entries.flow.async_configure(flow, {"access_token": "temporary"})
+            assert result["errors"]["base"] == "rate_limited"
+            hass.config_entries.flow.async_abort(flow)
+        flow = (await start(hass))["flow_id"]
+        result = await hass.config_entries.flow.async_configure(flow, {"access_token": "unrelated"})
+        assert result["step_id"] == "printers"
+        assert authorize.await_count == 2
+        assert "temporary" not in repr(hass.data[DOMAIN]["cooldowns"])
+        hass.config_entries.flow.async_abort(flow)
+
+
+def fixture_entry(hass, account="42"):
+    entry = MockConfigEntry(
+        domain=DOMAIN, unique_id=account,
+        data={"account": account, "token": "private-token", "printers": ["991111", "992222"]},
+    )
+    entry.add_to_hass(hass)
+    return entry
+
+
+async def test_cloud_limit_survives_reload_and_does_not_block_second_account(hass, app):
+    one = fixture_entry(hass)
+    deadline = time.monotonic() + 120
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock) as identify,
+        patch.object(Cloud, "printers", side_effect=[
+            {}, CloudError("rate_limited", 429, retry_at=deadline), {},
+        ]) as printers,
+        patch.object(Cloud, "login", new_callable=AsyncMock) as login,
+    ):
+        assert await hass.config_entries.async_setup(one.entry_id)
+        active = one.runtime_data
+        active._last_poll = None
+        await active._tick(None)
+        assert active.cloud_status == "rate_limited"
+        active._mqtt_event("ready")
+        active._mqtt_event("disconnected", None, time.monotonic() + 30)
+        assert active._next_poll() == deadline
+        await active._tick(None)
+        assert printers.await_count == 2
+        assert active.cloud_status == "rate_limited"
+        assert one.data["token"] == "private-token"
+        await hass.config_entries.async_reload(one.entry_id)
+        await hass.async_block_till_done()
+        assert one.state is config_entries.ConfigEntryState.SETUP_RETRY
+        assert identify.await_count == 1
+        assert (await async_get_config_entry_diagnostics(hass, one))["cloud_status"] == "rate_limited"
+        two = fixture_entry(hass, "43")
+        assert await hass.config_entries.async_setup(two.entry_id)
+        assert two.runtime_data.cloud_status == "connected"
+        assert identify.await_count == 2 and printers.await_count == 3
+        login.assert_not_awaited()
+        assert await hass.config_entries.async_unload(one.entry_id)
+        assert await hass.config_entries.async_unload(two.entry_id)
+
+
+async def test_connection_diagnostics_per_printer_and_no_raw_data(hass, app):
+    entry = fixture_entry(hass)
+    rows = {
+        "991111": {"name": "private-name", "key": "private-key", "device_status": 1},
+        "992222": {"name": "other", "device_status": 2},
+    }
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value=rows),
+        patch.object(Cloud, "info", side_effect=CloudError("cannot_connect", 503)),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        active = entry.runtime_data
+        assert active.cloud_status == "partial"
+        active._mqtt_event("subscribing")
+        update = {"job_progress": Reading("45", "%")}
+        active._mqtt_event("report", "991111", update)
+        assert not active.last_mqtt_report
+        active._mqtt_event("ready")
+        active._mqtt_event("report", "991111", update)
+        active._mqtt_event("disconnected", None, time.monotonic() + 60)
+        active._mqtt_event("report", "992222", update)
+        assert set(active.last_mqtt_report) == {"991111"}
+        attributes = [s.attributes for s in hass.states.async_all("sensor") if s.attributes.get("anyprinthub")]
+        assert sum("last_mqtt_report" in a for a in attributes) == 1
+        assert all(a["mqtt_retry_at"] and not a["mqtt_ready"] for a in attributes)
+        active.last_server_code = 123456789
+        active.last_problem["unexpected"] = "private-details"
+        result = await async_get_config_entry_diagnostics(hass, entry)
+        assert result["last_error"] == "disconnected" and result["last_cloud_success"]
+        assert result["printers"][0]["last_mqtt_report"]
+        assert result["printers"][1]["last_mqtt_report"] is None
+        assert not any(word in json.dumps(result) for word in [
+            "private", "991111", "992222", "123456789", entry.entry_id, "unexpected", "dummy",
+        ])
+        active._mqtt_event("connecting")
+        assert "mqtt_retry_at" not in active.connection_details("991111")
+        active._mqtt_event("tls_rejected", None, time.monotonic() + 60)
+        result = await async_get_config_entry_diagnostics(hass, entry)
+        assert result["last_error"] == result["mqtt_status"] == "tls_rejected"
+        assert result["mqtt_retry_at"] and result["cloud_status"] == "partial"
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_expired_session_requests_reauth_only_once(hass, app):
+    entry = fixture_entry(hass)
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", side_effect=[{}, CloudError("invalid_auth", 401)]) as printers,
+        patch.object(type(entry), "async_start_reauth") as reauth,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        active = entry.runtime_data
+        active._last_poll = None
+        await active._tick(None)
+        await active._tick(None)
+        reauth.assert_called_once()
+        assert printers.await_count == 2
+        assert active.cloud_status == "invalid_auth"
+        assert "next_cloud_poll" not in active.connection_details("991111")
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_remember_access_reconfigures_without_new_login(hass, app):
+    rows = {"1": {"name": "First"}, "2": {"name": "Second"}}
+
+    async def identify(client, expected=None):
+        client.account = "42"
+
+    async def login(client, access):
+        client.token = "session"
+
+    with (
+        patch.object(Cloud, "identify", identify),
+        patch.object(Cloud, "login", autospec=True, side_effect=login) as exchange,
+        patch.object(Cloud, "printers", return_value=rows),
+    ):
+        flow = hass.config_entries.flow
+        fid = (await start(hass))["flow_id"]
+        await flow.async_configure(fid, {"access_token": "fixture", "remember_access": True})
+        await flow.async_configure(fid, {"printers": ["1"]})
+        entry = (await flow.async_configure(fid, {"consent": False}))["result"]
+        await hass.async_block_till_done()
+        assert entry.data["renewal_access"] == "fixture"
+        result = await flow.async_init(DOMAIN, context={
+            "source": config_entries.SOURCE_RECONFIGURE, "entry_id": entry.entry_id,
+        })
+        assert result["step_id"] == "printers"
+        result = await flow.async_configure(result["flow_id"], {"printers": ["2"]})
+        assert result["reason"] == "reconfigure_successful"
+        await hass.async_block_till_done()
+        assert entry.data["printers"] == ["2"]
+        assert exchange.await_count == 1
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize("wrong_account", [False, True])
+async def test_single_session_exchange_replaces_mqtt_only_for_same_account(hass, app, wrong_account):
+    entry = fixture_entry(hass)
+    hass.config_entries.async_update_entry(entry, data={**entry.data, "renewal_access": "synthetic-access"},
+                                           options={"mqtt_consent": CONSENT_VERSION})
+    rows = {"991111": {"machine_type": 20030, "key": "fixture", "device_status": 2}}
+
+    async def exchange(client, access):
+        assert access == "synthetic-access"
+        client.token = "renewed"
+
+    async def identify(client, expected):
+        assert expected == "42"
+        if client.token == "renewed" and wrong_account:
+            raise CloudError("wrong_account")
+        client.account = expected
+        client.email = "synthetic"
+
+    with (
+        patch.object(Cloud, "identify", identify),
+        patch.object(Cloud, "login", autospec=True, side_effect=exchange) as login,
+        patch.object(Cloud, "printers", side_effect=[rows, CloudError("invalid_auth"), rows]),
+        patch.object(runtime, "valid_cache", return_value=b"synthetic"),
+        patch.object(runtime, "Broker") as broker,
+        patch.object(type(entry), "async_start_reauth") as reauth,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        active = entry.runtime_data
+        stale = broker.call_args.args[-1]
+        active._last_poll = None
+        await asyncio.gather(active._tick(None), active._tick(None))
+        assert login.await_count == 1
+        broker.return_value.stop.assert_called_once()
+        stale("ready")
+        await hass.async_block_till_done()
+        assert active.mqtt_status != "ready"
+        if wrong_account:
+            assert entry.data["token"] == "private-token" and broker.call_count == 1
+            reauth.assert_called_once()
+        else:
+            assert entry.data["token"] == "renewed" and broker.call_count == 2
+            assert broker.call_args.args[2] == "renewed"
+            reauth.assert_not_called()
+        assert "synthetic-access" not in json.dumps(await async_get_config_entry_diagnostics(hass, entry))
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_mqtt_print_only_follows_selected_cloud_printers(hass, app):
+    entry = fixture_entry(hass)
+    hass.config_entries.async_update_entry(entry, options={"mqtt_consent": CONSENT_VERSION, "print_only": True})
+    row = {"device_status": 1, "machine_type": 20029, "key": "fixture", "is_printing": 1}
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value={"991111": row, "3": {**row, "is_printing": 2}}),
+        patch.object(Cloud, "info", return_value={}),
+        patch.object(Cloud, "projects", return_value={}),
+        patch.object(runtime, "valid_cache", return_value=b"synthetic"),
+        patch.object(runtime, "Broker") as broker,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        active = entry.runtime_data
+        assert active.mqtt_status == "idle"
+        broker.assert_not_called()
+        for printing in (2, 1):
+            row["is_printing"] = printing
+            active._last_poll = None
+            await active._tick(None)
+        broker.return_value.start.assert_called_once()
+        broker.return_value.stop.assert_called_once()
+        assert active.mqtt_status == "idle"
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_print_control_rechecks_job_and_never_replays_commands(hass, app):
+    entry = fixture_entry(hass)
+    pid = "991111"
+    rows = {pid: {"machine_type": 20029, "key": "fixture", "device_status": 1, "is_printing": 2}}
+    job = {"id": 7, "printer_id": pid, "print_status": 1, "pause": 0}
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value=rows),
+        patch.object(Cloud, "info", return_value={}),
+        patch.object(Cloud, "projects", return_value={pid: job}) as projects,
+        patch.object(Cloud, "control", new_callable=AsyncMock) as send,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        active = entry.runtime_data
+        assert active.can_control(pid, "pause_print")
+        assert not active.can_control(pid, "resume_print")
+        projects.return_value = {pid: {**job, "id": 8}}
+        with pytest.raises(HomeAssistantError):
+            await active.control(pid, "cancel_print")
+        send.assert_not_awaited()
+        await active.control(pid, "pause_print")
+        with pytest.raises(HomeAssistantError):
+            await active.control(pid, "pause_print")
+        send.assert_awaited_once_with("pause_print", pid, "8")
+        active._mqtt_event("ready")
+        active._mqtt_event("report", pid, {"job_state": Reading("finished")})
+        active._mqtt_event("report", pid, {"job_state": Reading("preheating")})
+        assert active.current(pid)["job_state"].value == "finished"
+        assert not active.can_control(pid, "cancel_print")
         assert await hass.config_entries.async_unload(entry.entry_id)

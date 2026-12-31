@@ -1,0 +1,57 @@
+"""Build and verify a local HA installation ZIP without reading deployment settings."""
+
+import argparse
+import io
+from pathlib import Path
+import re
+from zipfile import ZIP_DEFLATED, ZipFile
+
+ROOT = Path(__file__).resolve().parents[1]
+COMPONENT = Path("custom_components/anyprinthub")
+FILES = frozenset({
+    "__init__.py", "anyprinthub-card.js", "button.py", "ca_package.py", "ca_store.py", "cloud.py",
+    "config_flow.py", "connection.py", "diagnostics.py", "frontend.py",
+    "manifest.json", "mqtt.py", "password_login.py", "runtime.py", "sensor.py",
+    "snapshot.py", "strings.json", "telemetry.py", "translations/de.json",
+    "translations/en.json",
+})
+SENSITIVE = re.compile(
+    rb"-----BEGIN (?:[A-Z0-9 ]*PRIVATE KEY|CERTIFICATE)-----"
+    rb"|\b(?:AC_KNOWN_(?:AID|SEC)|(?:ANYPRINTHUB_)?(?:app_id|app_secret|client_id))"
+    rb"""['"]?\s*[:=]\s*(?:[rubf]{0,2}['"][^'"]|\d)""",
+    re.IGNORECASE,
+)
+
+
+def build(directory=ROOT / COMPONENT):
+    """Reject unreviewed component files, then check the actual archive contents."""
+    for path in (directory, *directory.rglob("*")):
+        if path.is_symlink() or path.is_junction():
+            raise ValueError("Links are not allowed in the component")
+        if path.is_dir() or (path.parent.name == "__pycache__" and path.suffix == ".pyc"):
+            continue
+        if path.relative_to(directory).as_posix() not in FILES or not path.is_file():
+            raise ValueError("Unexpected component file")
+    output = io.BytesIO()
+    with ZipFile(output, "w", ZIP_DEFLATED) as archive:
+        for name in sorted(FILES):
+            data = (directory / name).read_bytes()
+            if SENSITIVE.search(data):
+                raise ValueError(f"Possible embedded credentials in {name}")
+            archive.writestr((COMPONENT / name).as_posix(), data)
+    with ZipFile(output) as archive:
+        expected = sorted((COMPONENT / name).as_posix() for name in FILES)
+        if sorted(archive.namelist()) != expected or archive.testzip() is not None:
+            raise ValueError("Unexpected or corrupt ZIP content")
+    return output.getvalue()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, help="Optional new ZIP path. Default is verification only.")
+    args = parser.parse_args()
+    payload = build()
+    if args.output:
+        with args.output.open("xb") as target:
+            target.write(payload)
+    print(f"Verified {len(FILES)} installation files.")

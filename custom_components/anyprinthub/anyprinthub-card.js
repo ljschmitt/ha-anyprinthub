@@ -43,6 +43,7 @@ class AnyPrintHubCard extends HTMLElement {
   static getStubConfig(hass) { return { entity: sources(hass)[0]?.entity_id ?? "" }; }
   getCardSize() { return 4; }
   setConfig(config) {
+    if (this.config?.entity !== config.entity) this.shadowRoot?.querySelector("details")?.removeAttribute("open");
     this.config = config;
     this.last = null;
     this.draw();
@@ -78,8 +79,12 @@ class AnyPrintHubCard extends HTMLElement {
       dt { color:var(--secondary-text-color); font-size:.83rem; }
       dd { font-weight:500; margin:3px 0 0; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
       footer { border-top:1px solid var(--divider-color); padding-top:12px; margin-top:16px; }
+      details { margin-top:10px; font-size:.88rem; }
+      summary { cursor:pointer; padding:6px 0; color:var(--primary-color); }
+      details dl { margin-top:8px; grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr)); }
     `;
     const card = document.createElement("ha-card");
+    const expanded = root.querySelector("details")?.open === true;
     root.replaceChildren(style, card);
     const add = (parent, element, text = "") => {
       const node = document.createElement(element);
@@ -138,14 +143,52 @@ class AnyPrintHubCard extends HTMLElement {
     const connected = tr("verbunden", "connected");
     const issues = {
       disabled: tr("aus", "off"), connecting: tr("Verbindungsaufbau", "connecting"),
+      idle: tr("Warte auf Druckauftrag", "waiting for print"),
       subscribing: tr("Warte auf Bestätigung", "awaiting confirmation"),
       certificate_error: tr("CA prüfen", "check CA"), invalid_auth: tr("Neu anmelden", "sign in again"),
-      rate_limited: tr("Wartezeit", "rate limited"), refused: tr("Abgelehnt", "refused")
+      tls_rejected: tr("TLS-Verbindung abgelehnt", "TLS connection rejected"),
+      tls_failed: tr("TLS-Verbindung fehlgeschlagen", "TLS connection failed"),
+      rate_limited: tr("Wartezeit", "rate limited"), refused: tr("Abgelehnt", "refused"),
+      partial: tr("Druckerdetails fehlen", "missing printer details"),
+      cannot_connect: tr("Abfrage fehlgeschlagen", "request failed"),
+      wrong_account: tr("Falsches Konto", "wrong account"),
+      credentials_error: tr("Zugangsdaten prüfen", "check credentials"),
+      unavailable: tr("Nicht verfügbar", "unavailable"), timeout: tr("Zeitüberschreitung", "timeout"),
+      disconnected: tr("getrennt", "disconnected")
     };
     const missing = tr("getrennt", "disconnected");
     add(footer, "span", "Cloud · " + (a.cloud_status === "connected" ? connected : issues[a.cloud_status] || missing));
     add(footer, "span", "MQTT · " + (a.mqtt_ready === true && a.mqtt_status === "ready"
       ? connected : issues[a.mqtt_status] || missing));
+    const details = add(card, "details");
+    details.open = expanded;
+    add(details, "summary", tr("Verbindungsdiagnose", "Connection diagnostics"));
+    const grid = add(details, "dl");
+    const field = (name, value) => {
+      const row = add(grid, "div");
+      add(row, "dt", name);
+      add(row, "dd", value);
+    };
+    const date = new Intl.DateTimeFormat(german(this.source) ? "de" : "en", {
+      dateStyle: "short", timeStyle: "medium"
+    });
+    const when = value => {
+      const stamp = Date.parse(value);
+      return Number.isFinite(stamp) ? date.format(stamp) : "—";
+    };
+    field(tr("Letzte Druckerliste", "Last printer list"), when(a.last_cloud_success));
+    if (a.mqtt_status !== "disabled") {
+      field(tr("Letzter MQTT-Bericht", "Last MQTT report"), when(a.last_mqtt_report));
+    }
+    if (a.next_cloud_poll) field(tr("Cloud frühestens ab", "Cloud check due"), when(a.next_cloud_poll));
+    if (a.mqtt_retry_at) field(tr("MQTT-Neuversuch", "MQTT retry"), when(a.mqtt_retry_at));
+    if (a.last_error && Object.hasOwn(issues, a.last_error)) {
+      const source = a.last_error_source === "mqtt" ? "MQTT" : "Cloud";
+      field(tr("Letzter Fehler", "Last error"), source + " · " + issues[a.last_error]);
+      field(tr("Fehlerzeitpunkt", "Error time"), when(a.last_error_at));
+    }
+    if (Number.isInteger(a.http_status)) field("HTTP", a.http_status);
+    if (Number.isInteger(a.mqtt_code)) field(tr("MQTT-Code", "MQTT code"), a.mqtt_code);
   }
 }
 

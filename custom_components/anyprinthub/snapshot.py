@@ -21,6 +21,16 @@ METRICS = {
     "ace_current_temperature": "ace_temperature",
     "secondary_ace_current_temperature": "secondary_ace_temperature",
     "ace_humidity": "ace_humidity",
+    "secondary_ace_humidity": "secondary_ace_humidity",
+    "target_nozzle_temp": "target_nozzle_temperature",
+    "target_hotbed_temp": "target_bed_temperature",
+    "fan_speed_pct": "fan_speed_pct",
+    "aux_fan_speed_pct": "aux_fan_speed_pct",
+    "print_speed_pct": "print_speed_pct",
+    "job_time_elapsed": "job_time_elapsed",
+    "job_time_remaining": "job_time_remaining",
+    "job_current_layer": "job_current_layer",
+    "job_total_layers": "job_total_layers",
     "job_progress": "progress",
     "print_count": "print_count",
     "total_print_time": "total_print_time",
@@ -57,7 +67,7 @@ def project(readings: Mapping[str, Reading]) -> tuple[str | None, dict]:
             continue
         if not isfinite(number):
             continue
-        if key in {"job_progress", "ace_humidity"} and not 0 <= number <= 100:
+        if key in {"job_progress", "ace_humidity", "secondary_ace_humidity", "fan_speed_pct", "aux_fan_speed_pct"} and not 0 <= number <= 100:
             continue
         if key == "print_count" and (number < 0 or not number.is_integer()):
             continue

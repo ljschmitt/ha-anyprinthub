@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -10,11 +11,21 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 DOMAIN = "anyprinthub"
-PLATFORMS = ("sensor",)
+PLATFORMS = ("sensor", "button")
 
 
 def storage(hass: HomeAssistant) -> Path:
     return Path(hass.config.path(".storage", DOMAIN))
+
+
+def cooldowns(hass: HomeAssistant) -> dict:
+    """Keep only unexpired monotonic deadlines in HA memory across reloads."""
+    deadlines = hass.data.setdefault(DOMAIN, {}).setdefault("cooldowns", {})
+    now = time.monotonic()
+    for key in list(deadlines):
+        if deadlines[key] <= now:
+            del deadlines[key]
+    return deadlines
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
