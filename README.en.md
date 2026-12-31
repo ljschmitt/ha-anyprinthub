@@ -44,7 +44,7 @@ For a **package download**, HA retrieves the index and Linux package for [Anycub
 
 Anycubic sees your public IP address during retrieval. Neither CA retrieval nor the TLS test sends account data. Even with a cached CA, HA checks the broker certificate chain and hostname before saving the MQTT preference. The actual MQTT connection verifies both again. A verified CA remains cached if the broker rejects TLS.
 
-Startup only checks the local cache. Revisit options if it is missing or damaged. MQTT remains off when verification fails. No client certificate or private key is shipped. V2 keeps the default TLS security level, so older server certificates may be rejected.
+Startup only checks the local cache. Revisit options if it is missing or damaged. MQTT remains off when verification fails. No client certificate or private key is shipped. For the MQTT connection only, V2 accepts SHA-1-signed server certificates by lowering the OpenSSL level to 0. The CA fingerprint, validity, hostname and TLS 1.2 or newer remain mandatory. HTTPS is unaffected. [Background and remaining risk, in German](docs/TLS.md#sha-1-ausnahme-für-mqtt)
 
 **If the broker rejects the TLS handshake**, MQTT sign-in has not started yet. Leave all boxes clear and select **OK** to continue with cloud polling. Retry later in options. During the latest [TLS test](docs/TLS.md), the international broker rejected the connection before sending a certificate. MQTT has passed local broker tests. Live verification is outstanding.
 

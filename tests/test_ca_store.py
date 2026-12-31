@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.x509.oid import NameOID
 
 from custom_components.anyprinthub import ca_package, ca_store as store
@@ -36,6 +36,19 @@ def vendor_archive(pem):
 def vendor_index(deb, name="pool/test.deb"):
     return (f"Package: anycubicslicernext\nArchitecture: amd64\nFilename: {name}\n"
             f"Size: {len(deb)}\nSHA256: {hashlib.sha256(deb).hexdigest()}\n").encode()
+
+
+def sha1_signed(leaf, key):
+    """Re-sign a certificate with SHA-1, which cryptography's builder refuses.
+
+    The SHA-1 and SHA-256 RSA identifiers differ only in the final byte and the
+    signature is the final field, so all DER lengths stay valid.
+    """
+    old, new = (bytes.fromhex("06092a864886f70d0101" + end) for end in ("0b", "05"))
+    body = leaf.tbs_certificate_bytes.replace(old, new)
+    der = leaf.public_bytes(serialization.Encoding.DER).replace(old, new)
+    signature = key.sign(body, padding.PKCS1v15(), hashes.SHA1())
+    return ssl.DER_cert_to_PEM_cert(der[:-len(signature)] + signature).encode("ascii")
 
 
 class CertificateStoreTests(unittest.TestCase):
@@ -228,8 +241,10 @@ class CertificateStoreTests(unittest.TestCase):
 
     def test_broker_check_preserves_trust_and_requires_pinned_cache(self):
         context = store.mqtt_tls_context()
-        defaults = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        self.assertGreaterEqual(context.security_level, defaults.security_level)
+        self.assertEqual(context.security_level, 0)
+        for cipher in context.get_ciphers():
+            self.assertGreaterEqual(cipher["strength_bits"], 128)
+            self.assertNotIn(cipher["auth"], ("auth-null", "auth-psk", "auth-srp"))
         self.assertGreaterEqual(context.minimum_version, ssl.TLSVersion.TLSv1_2)
         self.assertTrue(context.check_hostname)
         self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
@@ -251,6 +266,69 @@ class CertificateStoreTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 store.verify_cached_broker(self.cache)
             handshake.assert_called_once_with(self.pem)
+
+    def sha1_server(self, *, trusted=True, expired=False):
+        """Mimic the documented vendor leaf: SHA-1, wildcard CN and no DNS SAN."""
+        now = datetime.now(UTC)
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        # The same issuer name with another key isolates the signature check.
+        leaf = (x509.CertificateBuilder()
+                .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "*.example.test")]))
+                .issuer_name(self.cert.subject).public_key(key.public_key()).serial_number(x509.random_serial_number())
+                .not_valid_before(now-timedelta(days=3)).not_valid_after(now+timedelta(days=-1 if expired else 1))
+                .sign(self.key if trusted else key, hashes.SHA256()))
+        certfile, keyfile = self.root / "sha1.pem", self.root / "sha1.key"
+        certfile.write_bytes(sha1_signed(leaf, self.key if trusted else key))
+        keyfile.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                              serialization.NoEncryption()))
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
+        ctx.load_cert_chain(certfile, keyfile)
+        return ctx
+
+    def connect(self, server, client, hostname="mqtt.example.test"):
+        client.load_verify_locations(cadata=self.pem.decode("ascii"))
+        left, right = socket.socketpair()
+        left.settimeout(5)
+        right.settimeout(5)
+
+        def serve():
+            try:
+                with right, server.wrap_socket(right, server_side=True) as conn:
+                    conn.sendall(b"verified")
+            except OSError:
+                pass  # The client asserts the outcome.
+
+        thread = Thread(target=serve, daemon=True)
+        thread.start()
+        try:
+            with left, client.wrap_socket(left, server_hostname=hostname) as conn:
+                return conn.recv(8)
+        finally:
+            left.close()
+            thread.join(6)
+
+    def test_sha1_broker_certificate_connects_only_with_mqtt_context(self):
+        server = self.sha1_server()
+        for version in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):
+            with self.subTest(version=version):
+                context = store.mqtt_tls_context()
+                context.maximum_version = version
+                context.minimum_version = version
+                self.assertEqual(self.connect(server, context), b"verified")
+        strict = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        strict.set_ciphers("DEFAULT:@SECLEVEL=1")
+        with self.assertRaises(ssl.SSLError):
+            self.connect(server, strict)
+
+    def test_sha1_compatibility_keeps_certificate_checks(self):
+        for label, options, hostname in (
+            ("hostname", {}, "mqtt.other.test"),
+            ("untrusted", {"trusted": False}, "mqtt.example.test"),
+            ("expired", {"expired": True}, "mqtt.example.test"),
+        ):
+            with self.subTest(label), self.assertRaises(ssl.SSLCertVerificationError):
+                self.connect(self.sha1_server(**options), store.mqtt_tls_context(), hostname)
 
     def test_cached_tls_probe_checks_hostname_without_mqtt(self):
         self.prepare()

@@ -27,8 +27,13 @@ def tls_rejected(error: ssl.SSLError) -> bool:
 
 
 def mqtt_tls_context() -> ssl.SSLContext:
-    """Start with no system roots. Only the pinned CA may be added."""
+    """Start with no system roots. Only the pinned CA may be added.
+
+    The vendor broker certificate is SHA-1-signed, which OpenSSL rejects from
+    security level 1. Lower the level for this broker only, never for HTTPS.
+    """
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.set_ciphers("DEFAULT:!aNULL:!eNULL:!PSK:!SRP:@SECLEVEL=0")
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.verify_mode = ssl.CERT_REQUIRED
     ctx.check_hostname = True
