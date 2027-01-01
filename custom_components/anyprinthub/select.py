@@ -24,6 +24,7 @@ class HardwareSelect(Monitor, SelectEntity):
         view = self._runtime.snapshot(self._pid)[1].get("hardware_control", {})
         item = view.get("items", {}).get(self._key, {})
         self._revision = view.get("revision")
+        self._attr_options = list(item.get("options", ()))
         self._attr_current_option = item.get("current")
         self._attr_available = bool(item) and not item.get("locked")
 

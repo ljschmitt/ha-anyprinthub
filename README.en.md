@@ -72,7 +72,7 @@ The status sensor exposes `dry_status_is_drying` as a boolean, `dry_status_targe
 
 The card shows the reported phase above the progress bar, even at 0%. MQTT reports can distinguish bed and nozzle heating, automatic leveling and Z offset calibration. When a heating target is available, the card shows current → target temperature. The `job_phase` attribute identifies the step while `job_state` keeps the broader state for automations. Without a matching report, brief phases between cloud checks may go unseen.
 
-HA checks the printer list again after 60 seconds per account, or 30 seconds during preparation and printing. Idle and paused printers normally need details once a minute. Offline printers skip the detail request. A print start, finish, cancellation or transition between idle and busy schedules a shared follow-up after about 5 seconds. MQTT reports update the card immediately. Connection diagnostics show the regular account interval and the next check. Regular cloud polling sends no printer commands. The optional light query runs separately.
+HA checks the printer list again after 60 seconds per account, or 30 seconds during preparation and printing. Idle and paused printers normally need details once a minute. Offline printers skip the detail request. A print start, finish, cancellation or transition between idle and busy schedules a shared follow-up after about 5 seconds. MQTT reports update the card immediately. Connection diagnostics show the regular account interval and the next check. Regular cloud polling sends no printer commands. Optional device status queries run separately.
 
 ### Printer view, print preview and history
 
@@ -85,7 +85,17 @@ HA checks the printer list again after 60 seconds per account, or 30 seconds dur
 - Only **Start live view** sends a camera command via Anycubic. The browser receives video over Agora or, on the Kobra 2 Max, also Kinesis. For the Kobra 3 and Kobra X, the card loads the video module before requesting the camera. If the cloud is busy, the card waits up to five seconds for it to become available. It never automatically repeats a camera order that has already been sent. **Start legacy mode** and **Reconnect** each issue a new camera command. Check HTTPS and browser WebRTC support if the stream fails. Use the top-right button to expand the view. Closing the view, switching printers or hiding the tab stops playback. The card requests no microphone or webcam access.
 - Optionally select an existing HA camera in the card editor under **Camera for live view**. **HA camera** or **Live view** opens it independently of the printer camera. Changing printers in the editor clears this assignment.
 
+### Device status and diagnostics
+
+The V5 overview supplements temperatures, print counts and device information after checking the printer, model and MQTT route. Existing cloud polling remains available when data is missing. **Device information** shows build volume and available profiles when reported. V2 checks hardware choices against the manufacturer's list. A reported choice alone does not grant write access.
+
+In **Options**, you can enable five additional status queries separately alongside MQTT. All are off by default. These send read-only orders to supported online FDM printers after MQTT subscription confirmation. Temperature and fan queries run roughly every two minutes while idle and every 30 seconds when active. Camera, USB and ACE detection runs about every three minutes. Calibration and extruder checks use the shorter interval when active. Connection issues and server cooldowns may delay queries.
+
+The card shows detected accessories, the last video event, calibration step, extruder status and filament presence when reported. The channel index follows the firmware. Checking the camera never starts a stream. Device faults include the manufacturer's description and Anycubic support links where available. Missing reports remain unknown. Diagnostics include query times and MQTT counters.
+
 ### Local print history
+
+Open **Print details** for layer data, dimensions, infill, temperatures and estimated print time. V2 backfills available V5 details in the background when idle. Jobs without a matching identifier remain unchanged. The printer's total count alone cannot provide individual records.
 
 After startup the integration imports available cloud projects for selected printers. It reconciles records after a print and every 15 minutes. Changing the printer selection or losing a cloud record does not erase stored jobs. Once the account has loaded, local history remains available during a cloud outage. After an HA restart, account setup must first succeed.
 

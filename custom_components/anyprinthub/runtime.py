@@ -105,7 +105,14 @@ class Runtime:
         self._hardware_views = {}
         self._camera_views = {}
         self._opening = set()
-        self._light_task = None
+        self._query_task = None
+        self._queried = {}
+        self._query_errors = set()
+        self._homes = {}
+        self._choices = {}
+        self._choices_due = {}
+        self._reasons = {}
+        self._reason_due = 0
         self._light_queried = set()
         self._light_retry_after = {}
         self._hardware_pending = {}
@@ -266,7 +273,7 @@ class Runtime:
             self.api = candidate
             await self._poll()
         await self._reconcile_mqtt(restart=previous != self._routes)
-        self._schedule_lights()
+        self._schedule_queries()
 
     async def _reconcile_mqtt(self, *, restart=False):
         if not self._mqtt_ca or self._closed:
@@ -314,9 +321,9 @@ class Runtime:
         if self._closed:
             return
         self._closed = True
-        if self._light_task and not self._light_task.done():
-            self._light_task.cancel()
-            await asyncio.gather(self._light_task, return_exceptions=True)
+        if self._query_task and not self._query_task.done():
+            self._query_task.cancel()
+            await asyncio.gather(self._query_task, return_exceptions=True)
         await self.files.close()
         await self.history.close()
         await self.rolls.close()
@@ -375,6 +382,9 @@ class Runtime:
             row = rows.get(pid)
             self.names.setdefault(pid, str((row or {}).get("name") or "Printer"))
             if not row:
+                self._homes.pop(pid, None)
+                self._choices.pop(pid, None)
+                self._choices_due.pop(pid, None)
                 self._forget_job(pid)
                 fresh[pid] = {}
                 continue
@@ -388,6 +398,9 @@ class Runtime:
                 self._hardware.pop(pid, None)
                 self._details.pop(pid, None)
             if changed:
+                self._homes.pop(pid, None)
+                self._choices.pop(pid, None)
+                self._choices_due.pop(pid, None)
                 self._forget_job(pid)
                 if pid in closing:
                     jobs.pop(pid, None)
@@ -412,6 +425,9 @@ class Runtime:
                             model = profile.model.codec
                             values = readings(row, model)
                         detail = readings(raw_detail, model)
+                        if (self.api.profile in ("slicer", "android") and profile.model.label
+                                and not profile.model.conflict and row.get("key")):
+                            await self._workbench(pid, row, detail, started)
                         self._details[pid] = (started, detail)
                         spools.merge_cloud(values, detail)
                     else:
@@ -580,7 +596,7 @@ class Runtime:
                     # "preheating" response, but never a new job or terminal state.
                     detail = (key == "job_phase" and item.value in PREPARATION
                               and cloud_state == "preheating")
-                    if (age > IDLE_INTERVAL or cloud_state in TERMINAL
+                    if (age > (180 if key in hardware.FANS and not new_id else IDLE_INTERVAL) or cloud_state in TERMINAL
                             or (key in values and not detail and not completed)):
                         del recent[key]
                         continue
@@ -588,8 +604,8 @@ class Runtime:
             elif key.startswith("light_"):
                 # Keep the last reading for display only while this MQTT session is alive.
                 values[key] = item
-            elif key.startswith("peripheral_"):
-                if age < 180:
+            elif key.startswith(("peripheral_", "wb_")):
+                if age < (360 if key.startswith("peripheral_") else 180):
                     values[key] = item
                 else:
                     del recent[key]
@@ -637,46 +653,140 @@ class Runtime:
     def _reset_lights(self):
         self._light_queried.clear()
         for pid in self.values:
+            for mapping in (self._recent.get(pid, {}), self.values[pid]):
+                for key in list(mapping):
+                    if key.startswith(("wb_", "peripheral_")):
+                        del mapping[key]
             self._clear_lights(pid)
         self._snapshots.clear()
 
-    def _light_targets(self):
-        if (self._closed or self.entry.options.get("query_lights") is not True
-                or self.mqtt_status != "ready" or not self.broker or not self.mqtt_enabled
+    async def _workbench(self, pid, row, detail, now):
+        """Supplement legacy snapshots without changing routing, job identity or control rights."""
+        try:
+            home = await self.api.overview(pid, row)
+        except CloudError as error:
+            if error.reason != "cannot_connect":
+                raise
+            home = {}
+        if not home:
+            self._homes.pop(pid, None)
+            return
+        self._homes[pid] = home
+        for key, value in readings(home, "").items():
+            if key.endswith("_temp") or key == "print_count":
+                detail[key] = value
+        if "minutes" in home:
+            detail.setdefault("total_print_time", Reading(str(home["minutes"] * 60), "s"))
+        for key, field in (("has_camera", "camera"), ("has_udisk", "usb"), ("has_multi_color_box", "ace")):
+            if key in home:
+                detail["peripheral_" + field] = Reading("on" if home[key] else "off")
+        if now >= self._choices_due.get(pid, 0):
+            self._choices_due[pid] = now + 3600
+            try:
+                self._choices[pid] = await self.api.profile_choices(pid)
+            except CloudError as error:
+                if error.reason != "cannot_connect":
+                    raise
+                self._choices_due[pid] = now + 300
+        if home.get("reason") and now >= self._reason_due:
+            self._reason_due = now + 3600
+            for lang in ("de", "en"):
+                try:
+                    self._reasons[lang] = await self.api.reasons(lang)
+                except CloudError as error:
+                    if error.reason != "cannot_connect":
+                        raise
+                    self._reason_due = now + 300
+
+    def _workbench_view(self, pid, current):
+        home = self._homes.get(pid, {})
+        view = {key: home[key] for key in ("features", "size_x", "size_y", "size_z", "update", "heads",
+                                          "part_skip", "curr_chamber_temp", "target_chamber_temp", "editable")
+                if key in home and home[key] is not None}
+        if home:
+            view["v5"] = True
+            if home.get("diameter"):
+                view["diameter"] = home["diameter"]
+            if reason := home.get("reason"):
+                view["issue"] = {"code": reason, **{lang: items[reason] for lang, items in self._reasons.items()
+                                                    if reason in items}}
+        if choices := self._choices.get(pid):
+            view["profiles"] = {key: len(options) for key, options in choices.items()}
+        for key, item in current.items():
+            if key.startswith("wb_"):
+                view[key[3:]] = item.value
+        return view
+
+    def _query_targets(self):
+        if (self._closed or self.mqtt_status != "ready" or not self.broker or not self.mqtt_enabled
                 or self.api.profile not in ("android", "slicer") or self.api.token != self.entry.data.get("token")):
-            return set()
-        targets = set()
+            return {}
+        targets = {}
         for pid in self.broker.routes.values():
             profile = self.profile(pid)
-            if (pid in self._routes and profile.model.label and not profile.model.conflict
-                    and _value(self.current(pid), "printer_online") == "on" and hardware.lights(profile, {})):
-                targets.add(pid)
-        return targets
+            values = self.current(pid)
+            if (pid not in self._routes or not profile.model.label or profile.model.conflict
+                    or _value(values, "printer_online") != "on"):
+                continue
+            if hardware.lights(profile, {}):
+                targets[pid, "lights"] = None
+            if profile.model.technology != "fdm":
+                continue
+            home = self._homes.get(pid, {})
+            if 22 in (profile.functions or ()):
+                targets[pid, "accessories"] = 150
+            if not home:
+                continue
+            active = pid in self._busy or _value(values, "work_state") == "busy"
+            targets[pid, "temperatures"] = 25 if active else 115
+            targets[pid, "fans"] = 25 if active else 115
+            if "calibration_support" in home.get("features", ()):
+                targets[pid, "calibration"] = 25 if _value(values, "wb_calibration") == "running" else 115
+            if home.get("heads") and home.get("editable") is not False:
+                targets[pid, "extruder"] = 25 if _value(values, "wb_extruder") in (
+                    "heating", "switching", "extruding") else 115
+        return {key: delay for key, delay in targets.items()
+                if self.entry.options.get("query_" + key[1]) is True}
 
-    def _schedule_lights(self):
-        """One opt-in read per online period, never on a card render or ordinary refresh."""
-        targets = self._light_targets()
-        self._light_queried.intersection_update(targets)
-        if (self.cloud_status != "connected" or not targets - self._light_queried
-                or (self._light_task and not self._light_task.done())):
+    def _schedule_queries(self):
+        """Coalesce reconnects and cloud ticks. Never send queries from a UI render."""
+        targets = self._query_targets()
+        self._light_queried.intersection_update(pid for pid, name in targets if name == "lights")
+        if (self.cloud_status != "connected" or not targets
+                or (self._query_task and not self._query_task.done())):
             return
-        self._light_task = self.hass.async_create_task(self._query_lights())
+        self._query_task = self.hass.async_create_task(self._query_status())
 
-    async def _query_lights(self):
+    def _next_query(self, now):
+        for (pid, name), interval in self._query_targets().items():
+            if name == "lights":
+                if pid not in self._light_queried and now >= self._light_retry_after.get(pid, 0):
+                    self._light_queried.add(pid)
+                    self._light_retry_after[pid] = now + 60
+                    return pid, name
+            elif now >= self._queried.get((pid, name), -1000) + interval:
+                self._queried[pid, name] = now
+                return pid, name
+        return None
+
+    async def _query_status(self):
         while not self._closed:
             async with self._lock:
                 now = time.monotonic()
                 if self.cloud_status != "connected" or cooldowns(self.hass).get(self.entry.entry_id, 0) > now:
                     return
-                candidates = self._light_targets() - self._light_queried
-                pid = next((p for p in sorted(candidates) if self._light_retry_after.get(p, 0) <= now), None)
-                if pid is None:
+                target = self._next_query(now)
+                if not target:
                     return
-                self._light_queried.add(pid)
-                self._light_retry_after[pid] = now + 60
+                pid, name = target
                 try:
-                    await self.api.query_lights(pid)
+                    if name == "lights":
+                        await self.api.query_lights(pid)
+                    else:
+                        await self.api.query_status(pid, name)
+                    self._query_errors.discard(target)
                 except CloudError as error:
+                    self._query_errors.add(target)
                     if error.reason in {"invalid_auth", "wrong_account", "rate_limited"}:
                         self._cloud_error(error)
                         if error.reason != "rate_limited" and not self._closed:
@@ -686,6 +796,8 @@ class Runtime:
                         return
                     self._problem("cloud", error.reason)
                     self._notify()
+            if name != "lights":
+                await asyncio.sleep(0.7)
 
     def camera_view(self, pid):
         profile, values = self.profile(pid), self.current(pid)
@@ -770,7 +882,10 @@ class Runtime:
             for key, value in (("nozzle_selection", head), ("build_plate_selection", plate)):
                 if value not in hardware.PROFILES[key]:
                     continue
-                item = {"current": value, "options": list(hardware.PROFILES[key])}
+                choices = self._choices.get(pid, {}).get(key, list(hardware.PROFILES[key]))
+                if value not in choices or self._homes.get(pid, {}).get("editable") is False:
+                    continue
+                item = {"current": value, "options": choices}
                 if not idle:
                     item["locked"] = "busy"
                 elif pid in self._ace_finish or (pid in self._ace_pending and self._ace_pending[pid][3] > now):
@@ -1048,7 +1163,8 @@ class Runtime:
             state = _value(values, "job_state")
             if _value(values, "printer_online") != "on" or state == "paused" or state in TERMINAL:
                 continue
-            if pid in self._busy or state in ACTIVE:
+            if (pid in self._busy or state in ACTIVE or _value(values, "wb_calibration") == "running"
+                    or _value(values, "wb_extruder") in ("heating", "switching", "extruding")):
                 return ACTIVE_INTERVAL
         return IDLE_INTERVAL
 
@@ -1104,6 +1220,10 @@ class Runtime:
             "last_mqtt_report_type": stats.report_type,
         }
         if breakdown:
+            details["status_queries"] = {
+                name: {"sent_at": _utc(stamp), "error": (target, name) in self._query_errors}
+                for (target, name), stamp in self._queried.items() if target == pid
+            }
             details["mqtt_types"] = {
                 kind: {"received": count, "processed": stats.processed[kind]}
                 for kind, count in sorted(stats.received.items())
@@ -1165,7 +1285,8 @@ class Runtime:
             if self.mqtt_status != "ready" or pid not in self._routes:
                 return
             stats = self._traffic.setdefault(pid, PrinterTraffic())
-            if event == "message" or (kind == "light" and _value(self.values[pid], "printer_online") != "on"):
+            live = kind in ("light", "peripherie", "video", "extrudeControl", "calibration", "fan", "tempature")
+            if event == "message" or (live and _value(self.values.get(pid, {}), "printer_online") != "on"):
                 stats.record(kind, False)
                 self._notify()
                 return
@@ -1218,6 +1339,10 @@ class Runtime:
                 self._ace_finish.pop(pid, None)
                 self._recent.pop(pid, None)
                 self._details.pop(pid, None)
+            if "wb_calibration" in update:
+                for key in ("wb_step", "wb_remaining"):
+                    self._recent.get(pid, {}).pop(key, None)
+                    self.values[pid].pop(key, None)
             if "light_list" in update:
                 self._clear_lights(pid)
             self._recent.setdefault(pid, {}).update({
@@ -1225,7 +1350,7 @@ class Runtime:
             })
             self.values[pid].update(update)
             if "printer_online" in update:
-                self._schedule_lights()
+                self._schedule_queries()
             if any(k.startswith(spools.PREFIX) for k in update):
                 self.rolls.schedule()
             if "job_state" in update and state and state.value in TERMINAL:
@@ -1242,7 +1367,7 @@ class Runtime:
             self.mqtt_code = update if event == "refused" and type(update) is int else None
             self.mqtt_status = event
             if event == "ready":
-                self._schedule_lights()
+                self._schedule_queries()
         self._notify()
 
     def snapshot(self, pid):
@@ -1259,6 +1384,8 @@ class Runtime:
                     camera["job"] = preview["key"]
                 attrs["native_camera"] = camera
             if status == "online":
+                if wb := self._workbench_view(pid, current):
+                    attrs["workbench"] = wb
                 if controls := self.ace_view(pid):
                     attrs["ace_control"] = controls
                 if controls := self.hardware_view(pid):

@@ -493,11 +493,18 @@ def main():
               items.fan_speed_pct={current:40,min:0,max:100};
               items.print_speed_mode={current:1,options:{"1":"Normal","4":"Fast"}};
             }
-            display(language,"online",{hardware_control:{revision,items,printing:busy}});
+            display(language,"online",{hardware_control:{revision,items,printing:busy},
+              workbench:{calibration:"running",step:"auto_leveling",remaining:"12",extruder:"extruding",channel:"0",
+                video:"initFailed",issue:{code:123,de:{text:"Kamera prüfen",url:"https://example.test/invalid"},
+                  en:{text:"Check camera",url:"https://wiki.anycubic.com/en/camera"}}}});
             card.source.callWS=async data => sent.push(data);
           };
           showHardware("one");
         }""")
+        assert "Nivellierung" in card.locator(".wbStrip").inner_text()
+        assert "Start fehlgeschlagen" in card.locator(".wbStrip").inner_text()
+        assert "Kamera prüfen" in card.locator(".wbIssue").inner_text()
+        assert not card.locator(".wbIssue a").count()
         controls = card.locator(".hardware")
         assert controls.locator("button").count() == 5 and "Status unbekannt" in controls.inner_text()
         assert "Zuletzt Aus" in controls.locator('[data-control="printhead_light"]').inner_text()
@@ -523,6 +530,8 @@ def main():
         assert page.evaluate("sent[1].value") is False
         page.keyboard.press("Escape")
         page.evaluate('showHardware("three","en",true)')
+        assert "Check camera" in card.locator(".wbIssue").inner_text()
+        assert card.locator(".wbIssue a").get_attribute("href") == "https://wiki.anycubic.com/en/camera"
         assert controls.locator('[data-control="build_plate_selection"]').is_disabled()
         assert controls.locator('[data-control="nozzle_selection"]').is_disabled()
         assert page.evaluate("document.documentElement.scrollWidth <= 320")
@@ -702,7 +711,8 @@ def main():
             source.states["camera.test"] = {entity_id:"camera.test",state:"idle",attributes:{friendly_name:"Test"}};
             source.callWS = async msg => {
               if (msg.entity_id !== "sensor.test" || msg.type !== "anyprinthub/history") throw Error();
-              return {jobs:[{name:"<img> test.gcode",result:"finished",minutes:91,amount:6,unit:"g",estimated:true}],
+              return {jobs:[{name:"<img> test.gcode",result:"finished",minutes:91,amount:6,unit:"g",estimated:true,
+                slicer:{layer_height:0.2,layer_count:10,fill_density:0,width:20,length:15,height:12}}],
                 more:msg.page===1};
             };
             attrs.job_image_entity = "image.test";
@@ -720,6 +730,9 @@ def main():
         page.keyboard.press("Escape")
         card.locator("button.history").click()
         assert "1 h 31 min" in modal.inner_text() and "≈ 6 g" in modal.inner_text()
+        modal.locator(".sliceInfo summary").click()
+        assert "0,2 mm" in modal.inner_text() and "15 × 20 × 12 mm" in modal.inner_text()
+        assert "Füllung · 0 %" in modal.inner_text()
         assert modal.locator("img").count() == 0
         modal.locator(".view button").click()
         assert modal.locator("li").count() == 2

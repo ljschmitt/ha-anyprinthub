@@ -74,7 +74,7 @@ Der Statussensor liefert `dry_status_is_drying` als Wahrheitswert, `dry_status_t
 
 Die Card zeigt die gemeldete Druckphase über dem Fortschritt, auch bei 0 %. Über MQTT kann sie beispielsweise zwischen dem Aufheizen von Bett und Düse, der automatischen Nivellierung und der Z-Offset-Kalibrierung unterscheiden. Bei verfügbarem Heizsollwert erscheint die Temperatur als Ist → Soll. Das Attribut `job_phase` enthält den einzelnen Schritt. `job_state` bleibt der übergeordnete Zustand für Automationen. Ohne passende Meldung sind kurze Phasen zwischen zwei Cloud-Abrufen möglicherweise nicht sichtbar.
 
-HA ruft die Druckerliste pro Konto nach 60 Sekunden erneut ab. Während Vorbereitung oder Druck verkürzt sich die Wartezeit auf 30 Sekunden. Pausierte und untätige Drucker benötigen regulär nur einmal pro Minute Details, für Offline-Geräte entfällt der Detailabruf. Bei Start, Ende, Abbruch oder einem Wechsel zwischen Leerlauf und Beschäftigung folgt nach etwa 5 Sekunden eine gemeinsame Kontrollabfrage. MQTT-Berichte erscheinen sofort. Die Verbindungsdiagnose zeigt das reguläre Konto-Intervall und den nächsten Abruf. Die regulären Cloud-Abfragen lösen keine Druckerbefehle aus. Die optionale Lichtabfrage ist davon unabhängig.
+HA ruft die Druckerliste pro Konto nach 60 Sekunden erneut ab. Während Vorbereitung oder Druck verkürzt sich die Wartezeit auf 30 Sekunden. Pausierte und untätige Drucker benötigen regulär nur einmal pro Minute Details, für Offline-Geräte entfällt der Detailabruf. Bei Start, Ende, Abbruch oder einem Wechsel zwischen Leerlauf und Beschäftigung folgt nach etwa 5 Sekunden eine gemeinsame Kontrollabfrage. MQTT-Berichte erscheinen sofort. Die Verbindungsdiagnose zeigt das reguläre Konto-Intervall und den nächsten Abruf. Die regulären Cloud-Abfragen lösen keine Druckerbefehle aus. Die optionalen Statusabfragen am Drucker sind davon unabhängig.
 
 ### Druckeransicht, Druckbild und Verlauf
 
@@ -87,7 +87,17 @@ HA ruft die Druckerliste pro Konto nach 60 Sekunden erneut ab. Während Vorberei
 - Erst **Livebild starten** sendet einen Kamerabefehl über Anycubic. Der Browser empfängt Video über Agora oder beim Kobra 2 Max auch über Kinesis. Beim Kobra 3 und Kobra X lädt die Card das Videomodul vor dem Kamerabefehl. Ist die Cloud gerade belegt, wartet die Card bis zu fünf Sekunden auf einen freien Zugang. Einen bereits gesendeten Start wiederholt sie nicht automatisch. **Älteren Modus starten** und **Erneut verbinden** lösen jeweils einen weiteren Kamerastart aus. Bei Verbindungsproblemen auch HTTPS und WebRTC im Browser prüfen. Das Symbol oben rechts vergrößert die Ansicht. Schließen, Druckerwechsel und Ausblenden des Tabs beenden die Wiedergabe. Die Card fordert keine Freigabe für dein Mikrofon oder deine Webcam an.
 - Wähle im Card-Editor unter **Kamera für Livebild** optional eine HA-Kamera. **HA-Kamera** bzw. **Livebild** öffnet diese unabhängig von der Druckerkamera. Beim Druckerwechsel im Editor wählst du die Kamera neu aus.
 
+### Gerätestatus und Diagnose
+
+Die V5-Übersicht ergänzt Temperaturen, Druckzähler und Geräteinformationen. Sie prüft Modell, Drucker und MQTT-Zuordnung. Bei fehlenden Daten bleiben die bisherigen Cloud-Abfragen verfügbar. Unter **Geräteinformationen** siehst du je nach Modell Bauraum und verfügbare Profile. V2 gleicht die Hardwareauswahl mit den vom Hersteller gemeldeten Werten ab. Eine gemeldete Option allein erlaubt keine Änderung.
+
+Unter **Optionen** kannst du mit MQTT fünf zusätzliche Statusabfragen einzeln einschalten. Alle sind standardmäßig aus. Sie senden ausschließlich Lesebefehle an unterstützte, verbundene FDM-Drucker. Bei bestätigten MQTT-Abonnements fragt V2 Temperatur und Lüfter im Leerlauf ungefähr alle zwei Minuten ab, bei Aktivität etwa alle 30 Sekunden. Kamera, USB und ACE werden etwa alle drei Minuten geprüft. Für Kalibrierung und Extruder gilt das kürzere Intervall bei gemeldeter Aktivität. Verbindungsfehler und Wartezeiten des Servers können Abfragen verzögern.
+
+Die Card zeigt erkannte Geräte, den letzten Videostatus, Kalibrierungsschritt, Extruderzustand und Filamentmeldung, soweit verfügbar. Der Kanalindex folgt der Firmware. Ein Kameracheck startet keinen Stream. Die Anzeige eines Gerätefehlers nutzt die Herstellerbeschreibung und verlinkt verfügbare Anycubic-Hilfe. Fehlende Meldungen bleiben unbekannt. Die Diagnosedatei enthält Abfragezeitpunkte und MQTT-Zähler.
+
 ### Lokaler Druckverlauf
+
+Öffne **Druckdetails** am jeweiligen Eintrag für Schichten, Abmessungen, Füllung, Temperaturen und geschätzte Druckzeit. V2 ergänzt verfügbare V5-Daten im Hintergrund im Leerlauf. Aufträge ohne passende Kennung bleiben unverändert. Ein Gesamtzähler allein liefert keine Einzelaufträge.
 
 Die Integration übernimmt nach dem Start verfügbare Cloud-Projekte für die ausgewählten Drucker automatisch. Ein Abgleich folgt nach Auftragsende und regulär alle 15 Minuten. Ein Druckerwechsel oder ein fehlender Cloud-Eintrag löscht keine gespeicherten Aufträge. Die laufende Integration zeigt den lokalen Verlauf auch bei unterbrochener Cloud-Verbindung. Nach einem HA-Neustart muss das Konto zunächst erfolgreich geladen werden.
 

@@ -4,7 +4,8 @@ import re
 from datetime import UTC, datetime, timedelta
 from math import isfinite
 
-from .capabilities import PERIPHERALS, RESIN
+from . import workbench
+from .capabilities import RESIN
 from .models import ACE_2_PRO, KOBRA_X, S1_MAX
 from .snapshot import Drying, Reading
 from .spools import SpoolValue, cloud_spools, mqtt_spools
@@ -231,6 +232,8 @@ def _light_report(data, model):
 
 
 def report(payload: dict, model: str) -> dict[str, Reading | Drying | SpoolValue]:
+    if payload.get("type") in ("video", "peripherie", "calibration", "extrudeControl"):
+        return workbench.report(payload)
     if payload.get("code", 200) not in (200, 1):
         return {}
     action, state = payload.get("action"), payload.get("state")
@@ -251,12 +254,6 @@ def report(payload: dict, model: str) -> dict[str, Reading | Drying | SpoolValue
     if payload.get("type") == "properties":
         if action not in ("write", "report") or state != "done" or payload.get("code", 200) != 200:
             return {}
-    if payload.get("type") == "peripherie":
-        if action != "query" or state != "done":
-            return {}
-        return {"peripheral_" + key: Reading("on" if data[source] in (True, 1, "1") else "off")
-                for source, key in PERIPHERALS.items()
-                if type(data.get(source)) in (bool, int, str) and data[source] in (0, 1, "0", "1")}
     drying_report = (payload.get("type") == "multiColorBox" and state == "success"
                      and action in ("getInfo", "autoUpdateDryStatus", "setDry"))
     values = readings(data, model, partial=True, allow_drying=drying_report)

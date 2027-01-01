@@ -110,7 +110,7 @@ def accepts(action, value, item):
     if action in LIGHTS:
         return type(value) is bool
     if action in PROFILES:
-        return isinstance(value, str) and value in PROFILES[action]
+        return isinstance(value, str) and value in PROFILES[action] and value in item.get("options", ())
     if type(value) is not int:
         return False
     if action == SPEED:

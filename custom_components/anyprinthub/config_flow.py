@@ -20,6 +20,7 @@ from . import DOMAIN, cooldowns, storage
 from .ca_store import CONSENT_VERSION, ensure_cache, tls_rejected, verify_cached_broker
 from .cloud import Application, Cloud, CloudError, valid_token
 from .password_login import PasswordLoginError, async_password_login
+from .workbench import QUERIES
 
 
 def secure_request():
@@ -134,13 +135,15 @@ class CertificateStep:
     _ca_enable_mqtt = False
     _print_only = False
     _query_lights = False
+    _queries = ()
 
     async def async_step_mqtt(self, user_input=None):
         errors = {}
         if user_input is not None:
             self._print_only = user_input.get("print_only") is True
             self._query_lights = user_input.get("query_lights") is True
-            if (self._print_only or self._query_lights) and user_input.get("consent") is not True:
+            self._queries = tuple(k for k in QUERIES if user_input.get("query_" + k) is True)
+            if (self._print_only or self._query_lights or self._queries) and user_input.get("consent") is not True:
                 return self._mqtt_form({"base": "mqtt_consent_required"})
             if user_input.get("download_package") is True:
                 self._ca_enable_mqtt = user_input.get("consent") is True
@@ -174,6 +177,11 @@ class CertificateStep:
             options["query_lights"] = True
         else:
             options.pop("query_lights", None)
+        for key in QUERIES:
+            if consent and key in self._queries:
+                options["query_" + key] = True
+            else:
+                options.pop("query_" + key, None)
         return options
 
     def _mqtt_form(self, errors):
@@ -184,6 +192,7 @@ class CertificateStep:
                 vol.Required("consent", default=False): bool,
                 vol.Required("print_only", default=False): bool,
                 vol.Required("query_lights", default=False): bool,
+                **{vol.Required("query_" + k, default=False): bool for k in QUERIES},
             }),
             errors=errors,
         )

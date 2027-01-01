@@ -37,6 +37,21 @@ def _database(path):
         yield db
 
 
+def missing_details(path, keys):
+    """Only backfill known projects. No clear-text cloud identifiers in the cache."""
+    with _database(path) as db:
+        return [(scope, job) for scope, job in keys if db.execute(
+            "SELECT 1 FROM prints WHERE scope=? AND job=? AND json_extract(details,'$.slicer') IS NULL",
+            (scope, job)).fetchone()]
+
+
+def add_details(path, scope, job, detail):
+    with _database(path) as db:
+        db.execute("""UPDATE prints SET details=json_set(details,'$.slicer',json(?))
+                      WHERE scope=? AND job=? AND json_extract(details,'$.slicer') IS NULL""",
+                   (json.dumps(detail, allow_nan=False), scope, job))
+
+
 def save(path, records, totals):
     """Merge a page atomically. Cloud URLs never enter SQLite."""
     missing = {}

@@ -612,12 +612,17 @@
       },
       "mqtt": {
         "title": "MQTT und Zertifikat",
-        "description": "Ohne Auswahl nutzt HA nur die Cloud. Eine geprüfte CA im Cache wird wiederverwendet.\n\nDas erste Häkchen erlaubt bei Bedarf den HTTPS-Download des Slicer-Pakets (bis zu 250 MiB). HA prüft Paket und CA-Fingerabdruck und löscht das Paket ohne Installation.\n\nDas zweite Häkchen startet den TLS-Test ohne Kontodaten. Fehlt die CA und ist kein Download erlaubt, fragt HA sie beim Broker ab. Erst nach erfolgreicher Prüfung von Zertifikatskette und Hostname aktiviert HA MQTT. Anycubic sieht deine öffentliche IP-Adresse.",
+        "description": "Ohne Auswahl nutzt HA nur die Cloud. Eine geprüfte CA im Cache wird wiederverwendet.\n\nDas erste Häkchen erlaubt bei Bedarf den HTTPS-Download des Slicer-Pakets (bis zu 250 MiB). HA prüft Paket und CA-Fingerabdruck und löscht das Paket ohne Installation.\n\nDas zweite Häkchen startet den TLS-Test ohne Kontodaten. Fehlt die CA und ist kein Download erlaubt, fragt HA sie beim Broker ab. Erst nach erfolgreicher Prüfung von Zertifikatskette und Hostname aktiviert HA MQTT. Anycubic sieht deine öffentliche IP-Adresse.\n\nDie optionalen Statusabfragen senden bei bestätigtem MQTT-Empfang Lesebefehle an unterstützte Drucker. Sie schalten oder starten nichts.",
         "data": {
           "download_package": "CA bei Bedarf aus dem Slicer-Paket laden",
           "consent": "MQTT für Live-Daten aktivieren",
           "print_only": "MQTT beim Druck verbinden (15 Minuten Nachlauf)",
-          "query_lights": "Lichtstatus beim Verbinden abfragen (sendet Druckerbefehl 1232, schaltet kein Licht)"
+          "query_lights": "Lichtstatus beim Verbinden abfragen (sendet Druckerbefehl 1232, schaltet kein Licht)",
+          "query_accessories": "Kamera, USB und ACE abfragen",
+          "query_temperatures": "Temperaturen je nach Druckphase abfragen",
+          "query_fans": "Lüfter je nach Druckphase abfragen",
+          "query_calibration": "Kalibrierungsstatus abfragen",
+          "query_extruder": "Extruder und Filamentsensor abfragen"
         }
       }
     },
@@ -640,7 +645,7 @@
       "password_token_incompatible": "Der Zugangstoken passt nicht zur Anwendung.",
       "password_code_rejected": "Anmeldecode abgelehnt.",
       "package_failed": "CA konnte nicht aus dem Slicer-Paket geladen oder geprüft werden. Prüfe Internetzugang und freien Speicher. Ohne Auswahl kannst du mit der Cloud fortfahren.",
-      "mqtt_consent_required": "Für Druckmodus oder Lichtabfrage auch MQTT aktivieren.",
+      "mqtt_consent_required": "Für Druckmodus oder Statusabfragen auch MQTT aktivieren.",
       "session_only": "Nutze deinen eigenen Sitzungstoken und deaktiviere die automatische Erneuerung.",
       "device_id_required": "Gib die zur Sitzung gehörende Android-Gerätekennung ein."
     },
@@ -662,12 +667,17 @@
     "step": {
       "mqtt": {
         "title": "MQTT und Zertifikat",
-        "description": "Ohne Auswahl nutzt HA nur die Cloud. Eine geprüfte CA im Cache wird wiederverwendet.\n\nDas erste Häkchen erlaubt bei Bedarf den HTTPS-Download des Slicer-Pakets (bis zu 250 MiB). HA prüft Paket und CA-Fingerabdruck und löscht das Paket ohne Installation.\n\nDas zweite Häkchen startet den TLS-Test ohne Kontodaten. Fehlt die CA und ist kein Download erlaubt, fragt HA sie beim Broker ab. Erst nach erfolgreicher Prüfung von Zertifikatskette und Hostname aktiviert HA MQTT. Anycubic sieht deine öffentliche IP-Adresse.",
+        "description": "Ohne Auswahl nutzt HA nur die Cloud. Eine geprüfte CA im Cache wird wiederverwendet.\n\nDas erste Häkchen erlaubt bei Bedarf den HTTPS-Download des Slicer-Pakets (bis zu 250 MiB). HA prüft Paket und CA-Fingerabdruck und löscht das Paket ohne Installation.\n\nDas zweite Häkchen startet den TLS-Test ohne Kontodaten. Fehlt die CA und ist kein Download erlaubt, fragt HA sie beim Broker ab. Erst nach erfolgreicher Prüfung von Zertifikatskette und Hostname aktiviert HA MQTT. Anycubic sieht deine öffentliche IP-Adresse.\n\nDie optionalen Statusabfragen senden bei bestätigtem MQTT-Empfang Lesebefehle an unterstützte Drucker. Sie schalten oder starten nichts.",
         "data": {
           "download_package": "CA bei Bedarf aus dem Slicer-Paket laden",
           "consent": "MQTT für Live-Daten aktivieren",
           "print_only": "MQTT beim Druck verbinden (15 Minuten Nachlauf)",
-          "query_lights": "Lichtstatus beim Verbinden abfragen (sendet Druckerbefehl 1232, schaltet kein Licht)"
+          "query_lights": "Lichtstatus beim Verbinden abfragen (sendet Druckerbefehl 1232, schaltet kein Licht)",
+          "query_accessories": "Kamera, USB und ACE abfragen",
+          "query_temperatures": "Temperaturen je nach Druckphase abfragen",
+          "query_fans": "Lüfter je nach Druckphase abfragen",
+          "query_calibration": "Kalibrierungsstatus abfragen",
+          "query_extruder": "Extruder und Filamentsensor abfragen"
         }
       }
     },
@@ -677,7 +687,7 @@
       "mqtt_unreachable": "Keine Verbindung zum MQTT-Broker. Prüfe den Netzwerkzugang oder fahre ohne MQTT fort.",
       "ca_failed": "CA, Serverzertifikat oder Hostname konnte nicht bestätigt werden. Du kannst ohne MQTT fortfahren.",
       "package_failed": "CA konnte nicht aus dem Slicer-Paket geladen oder geprüft werden. Prüfe Internetzugang und freien Speicher. Ohne Auswahl kannst du mit der Cloud fortfahren.",
-      "mqtt_consent_required": "Für Druckmodus oder Lichtabfrage auch MQTT aktivieren."
+      "mqtt_consent_required": "Für Druckmodus oder Statusabfragen auch MQTT aktivieren."
     },
     "progress": {
       "mqtt_ca_download": "CA vorbereiten und bei ausgewähltem MQTT die TLS-Verbindung prüfen …"

@@ -19,7 +19,7 @@ from yarl import URL
 
 import aiohttp
 
-from . import ace, files, hardware
+from . import ace, files, hardware, workbench
 from .capabilities import RESIN
 
 ROOT = "https://cloud-universe.anycubic.com/p/p/workbench/api"
@@ -158,10 +158,11 @@ class Cloud:
     device_id: str | None = None
     retry_at: float = field(default=0, init=False)
 
-    async def _request(self, path, *, access=None, printer_id=None, payload=None, page=1):
+    async def _request(self, path, *, access=None, printer_id=None, payload=None, page=1, language="US"):
         if time.monotonic() < self.retry_at:
             raise CloudError("rate_limited", retry_at=self.retry_at)
-        if path not in (LOGIN, PROFILE, PRINTERS, INFO, PROJECTS, PROJECT_INFO, PROPERTIES, ORDER, FILES, STORE, GCODE, *FILE_WRITES):
+        if path not in (LOGIN, PROFILE, PRINTERS, INFO, PROJECTS, PROJECT_INFO, PROPERTIES, ORDER, FILES, STORE, GCODE, workbench.REASONS,
+                        *workbench.PARAMS, *FILE_WRITES):
             raise ValueError("Unsupported operation")
         if path == LOGIN:
             if self.profile != "slicer" or not valid_token(access):
@@ -171,6 +172,10 @@ class Cloud:
             if not valid_token(self.token):
                 raise CloudError("invalid_auth")
             args = {"params": {"id": printer_id}} if path in (INFO, PROJECT_INFO, GCODE) else {}
+            if path in workbench.PARAMS:
+                if not hardware.identifier(str(printer_id)):
+                    raise ValueError("Invalid resource")
+                args = {"params": {workbench.PARAMS[path]: printer_id}}
             if path == PROJECTS:
                 args = {"params": {"page": str(page), "limit": "50"}}
             if path in (PROPERTIES, ORDER, FILES, STORE, *FILE_WRITES):
@@ -179,7 +184,8 @@ class Cloud:
             async with self.session.request(
                 "POST" if "json" in args else "GET",
                 ROOT + path,
-                headers=self.application.headers(None if path == LOGIN else self.token, self.profile, self.device_id),
+                headers={**self.application.headers(None if path == LOGIN else self.token, self.profile, self.device_id),
+                         **({"XX-LANGUAGE": language} if path == workbench.REASONS else {})},
                 allow_redirects=False,
                 timeout=aiohttp.ClientTimeout(total=20),
                 **args,
@@ -214,7 +220,7 @@ class Cloud:
                 and str(body.get("msg", "")).strip().casefold() != "request error"
             )
             raise CloudError("invalid_auth" if denied else "cannot_connect", status, code)
-        if path == ORDER and isinstance(payload, dict) and payload.get("order_id") in (1232, 1253):
+        if path == ORDER and isinstance(payload, dict) and payload.get("order_id") in (1232, 1253, *workbench.QUERIES.values()):
             return None  # Code 1 acknowledges receipt. Read actual values via MQTT or properties.
         if "data" not in body:
             raise CloudError("cannot_connect", status, code)
@@ -408,6 +414,33 @@ class Cloud:
         finally:
             await self._request(UNLOCK, payload={"id": reservation, "is_delete_cos": int(not claimed)})
         return claimed
+
+    async def overview(self, pid, row):
+        return workbench.overview(await self._request(workbench.HOME, printer_id=pid), pid, row)
+
+    async def profile_choices(self, pid):
+        return workbench.choices(await self._request(workbench.OPTIONS, printer_id=pid))
+
+    async def reasons(self, language):
+        rows = await self._request(workbench.REASONS, language="DE" if language == "de" else "US")
+        return workbench.reason_index(rows)
+
+    async def task_detail(self, row):
+        key = str(row.get("taskid") or row.get("id"))
+        if not hardware.identifier(key):
+            return {}
+        return workbench.task_detail(await self._request(workbench.DETAIL, printer_id=key), row)
+
+    async def query_status(self, printer, name):
+        if self.profile not in ("android", "slicer") or name not in workbench.QUERIES:
+            raise CloudError("unsupported_profile")
+        if not hardware.identifier(printer):
+            raise ValueError("Invalid printer")
+        payload = {"printer_id": int(printer), "order_id": workbench.QUERIES[name]}
+        if name == "calibration":
+            payload["data"] = {}
+        # A delivery acknowledgement is not proof of any device state.
+        await self._request(ORDER, payload=payload)
 
     async def query_lights(self, printer):
         """Slicer HTTP query. Only an MQTT response can confirm the actual state."""

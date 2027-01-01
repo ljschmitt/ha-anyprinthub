@@ -515,6 +515,77 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
             await self.api.ace_control("5", "stop", 0, {})
         self.assertEqual(self.http.request.call_count, 8)
 
+    async def test_workbench_status_orders_only_and_cloud_routes(self):
+        from custom_components.anyprinthub import workbench as wb
+        self.api.token = "session"
+        self.http.request.side_effect = [response({"code": 1}) for _ in wb.QUERIES] + [
+            response({"code": 1, "data": {}}) for _ in range(4)]
+        for key, order in (("temperatures", 1222), ("fans", 1241), ("accessories", 1231),
+                           ("extruder", 1262), ("calibration", 1260)):
+            await self.api.query_status("5", key)
+            expected = {"order_id": order, "printer_id": 5}
+            if key == "calibration":
+                expected["data"] = {}
+            self.assertEqual(self.http.request.call_args.kwargs["json"], expected)
+        for key in ("calibration_start", "light_control", 1259):
+            with self.assertRaises(CloudError):
+                await self.api.query_status("5", key)
+        await self.api.overview("5", {})
+        await self.api.profile_choices("5")
+        await self.api.task_detail({"id": 7, "taskid": 9, "printer_id": "5"})
+        await self.api.reasons("de")
+        for call, path, args in zip(self.http.request.call_args_list[5:],
+                                    (wb.HOME, wb.OPTIONS, wb.DETAIL, wb.REASONS),
+                                    ({"printer_id": "5"}, {"print_id": "5"}, {"task_id": "9"}, None), strict=True):
+            self.assertEqual(call.args[0], "GET")
+            self.assertTrue(call.args[1].endswith(path))
+            self.assertEqual(call.kwargs.get("params"), args)
+        self.assertEqual(self.http.request.call_args.kwargs["headers"]["XX-LANGUAGE"], "DE")
+
+    def test_scoped_workbench_projection_and_choices(self):
+        from custom_components.anyprinthub import workbench as wb
+        row = {"key": "fixture", "machine_type": 20030}
+        printer = {"key": "fixture", "id": 3, "model_id": 20030, "temperature": {"curr_nozzle_temp": 0},
+                   "name": "hidden", "features": [{"name": "calibration_support", "value": True}],
+                   "statistics": {"print_count": 0}, "type_function_ids": [48]}
+        home = wb.overview({"printer": printer}, "3", row)
+        self.assertEqual(home["curr_nozzle_temp"], 0)
+        self.assertTrue(home["part_skip"])
+        self.assertNotIn("hidden", str(home))
+        self.assertFalse(wb.overview({"printer": printer}, "4", row))
+        self.assertFalse(wb.overview({"printer": printer}, "3", dict(row, key="other")))
+        options = wb.choices({"hotbed_material": [{"value": 2}], "nozzle_material": [
+            {"value": 1, "children": [{"value": "0.4"}, {"value": "0.9"}]}]})
+        self.assertEqual(options, {"nozzle_selection": ["brass_04"], "build_plate_selection": ["smooth_transfer_plate"]})
+        self.assertFalse(hardware.accepts("nozzle_selection", "steel_04", {"options": ["brass_04"]}))
+        data = {"id": 7, "layer_count": 120, "print_params": {"fill_density": 0}, "file_name": "secret"}
+        ref = {"printer_id": 3, "id": 7, "start_time": 10}
+        self.assertEqual(wb.task_detail(data, ref), {"layer_count": 120, "fill_density": 0})
+        for bad in (dict(data, id=8), dict(data, printer_id=1), dict(data, start_time=20)):
+            self.assertFalse(wb.task_detail(bad, ref))
+        reasons = wb.reason_index([{"reason": 2, "desc": "Verify sensor", "help_url": "https://wiki.anycubic.com/en/test"},
+                                   {"reason": 3, "desc": "Test", "help_url": "https://wiki.anycubic.com.example.test/"},
+                                   {"reason": 4, "desc": "<img>"}])
+        self.assertIn("url", reasons[2])
+        self.assertNotIn("url", reasons[3])
+        self.assertNotIn(4, reasons)
+
+    def test_workbench_telemetry_filters(self):
+        def read(kind, data, state="done", action="getInfo"):
+            return {k: v.value for k, v in report({"type": kind, "action": action, "state": state,
+                                                    "data": data}, "20030").items()}
+        self.assertEqual(read("peripherie", {"camera": 1, "udisk": 0}, action="query"),
+                         {"peripheral_camera": "on", "peripheral_usb": "off"})
+        self.assertEqual(read("video", {}, "initFailed"), {"wb_video": "initFailed"})
+        self.assertFalse(read("video", {}, "unknown"))
+        self.assertEqual(read("calibration", {"status": "running", "current_item": "auto_leveling",
+                                             "remain_time_s": 0}),
+                         {"wb_calibration": "running", "wb_step": "auto_leveling", "wb_remaining": "0"})
+        self.assertEqual(read("extrudeControl", {"current_status": 2, "channel_index": 0, "has_filaments": False}),
+                         {"wb_extruder": "extruding", "wb_channel": "0", "wb_filament": "off"})
+        self.assertFalse(read("extrudeControl", {"index": -3, "current_status": 12}))
+        self.assertFalse(read("calibration", {"status": "running"}, "failed"))
+
     async def test_slicer_light_query_and_typed_list(self):
         self.api.token = "session"
         self.http.request.side_effect = [response({"code": 1, "data": {"msgid": "test"}})]

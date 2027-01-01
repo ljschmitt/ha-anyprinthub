@@ -33,6 +33,14 @@ async def start(hass):
 
 
 @pytest.fixture(autouse=True)
+def optional_workbench():
+    with (patch.object(Cloud, "overview", return_value={}),
+          patch.object(Cloud, "profile_choices", return_value={}),
+          patch.object(Cloud, "task_detail", return_value={})):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def local_history(tmp_path):
     with patch("custom_components.anyprinthub.archive.database_path",
                return_value=tmp_path / "anyprinthub" / "history.sqlite3"):
@@ -179,6 +187,7 @@ async def test_package_progress_retry_and_separate_mqtt_choice(hass, app):
         form = await flow.async_configure(fid, {"printers": ["1"]})
         assert form["data_schema"]({}) == {
             "download_package": False, "consent": False, "print_only": False, "query_lights": False,
+            **{"query_" + key: False for key in config_flow.QUERIES},
         }
         denied = await flow.async_configure(fid, {"query_lights": True})
         assert denied["errors"] == {"base": "mqtt_consent_required"}
@@ -1179,6 +1188,74 @@ async def test_slicer_light_queries_and_mqtt_lifetime(hass, app, enabled):
         if enabled:
             query.assert_awaited_with(pid)
         switch.assert_not_awaited()
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_workbench_status_gating_and_archive(hass, app):
+    entry = fixture_entry(hass)
+    pid, other = entry.data["printers"]
+    options = {"mqtt_consent": CONSENT_VERSION, **{"query_" + key: True for key in config_flow.QUERIES}}
+    hass.config_entries.async_update_entry(entry, options=options)
+    row = {"device_status": 1, "machine_type": 20030, "key": "fixture",
+           "is_printing": 1, "type_function_ids": [22]}
+    home = {"features": ["calibration_support"], "heads": 1, "curr_nozzle_temp": 19,
+            "print_count": 8, "reason": 55, "has_camera": True}
+    job = {"id": 8, "taskid": 8, "printer_id": pid, "print_status": 2, "print_time": 12}
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value={pid: row, other: dict(row, key="other", device_status=2)}),
+        patch.object(Cloud, "info", return_value={}),
+        patch.object(Cloud, "hardware", return_value={}),
+        patch.object(Cloud, "project_page", return_value=[job]),
+        patch.object(Cloud, "projects", return_value={}),
+        patch.object(Cloud, "overview", new=AsyncMock(return_value=home)),
+        patch.object(Cloud, "profile_choices", new=AsyncMock(return_value={"nozzle_selection": ["steel_04"]})),
+        patch.object(Cloud, "task_detail", new=AsyncMock(return_value={"layer_count": 14})) as detail,
+        patch.object(Cloud, "reasons", return_value={55: {"text": "Test"}}),
+        patch.object(Cloud, "query_status", new_callable=AsyncMock) as status,
+        patch.object(Cloud, "query_lights", new_callable=AsyncMock) as light,
+        patch.object(Cloud, "adjust", new_callable=AsyncMock) as switch,
+        patch.object(runtime, "valid_cache", return_value=b"synthetic"),
+        patch.object(runtime, "Broker") as broker,
+    ):
+        broker.return_value.routes = {("20030", "fixture"): pid, ("20030", "other"): other}
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        rt = entry.runtime_data
+        rt._mqtt_event("subscribing")
+        assert not rt._query_targets()
+        view = rt.snapshot(pid)[1]
+        assert view["workbench"]["issue"]["de"]["text"] == "Test"
+        assert view["nozzle_temperature"] == 19
+        assert view["device_profile"]["camera"] is True
+        assert "workbench" not in rt.snapshot(other)[1]
+        rt._mqtt_event("ready")
+        await hass.async_block_till_done()
+        assert {c.args for c in status.await_args_list} == {(pid, name) for name in config_flow.QUERIES}
+        assert status.await_count == 5
+        now = time.monotonic()
+        assert not rt._next_query(now + 35)
+        rt._busy.add(pid)
+        assert rt._next_query(now + 35) == (pid, "temperatures")
+        assert rt._next_query(now + 35) == (pid, "fans")
+        assert not rt._next_query(now + 35)
+        rt._busy.clear()
+        light.assert_not_awaited()
+        switch.assert_not_awaited()
+        rt._mqtt_event("report", pid, {"wb_calibration": Reading("running"), "wb_step": Reading("auto_leveling")},
+                       "calibration")
+        assert rt.snapshot(pid)[1]["workbench"]["step"] == "auto_leveling"
+        rt._mqtt_event("report", pid, {"wb_calibration": Reading("completed")}, "calibration")
+        assert "step" not in rt.snapshot(pid)[1]["workbench"]
+        await rt.history.sync()
+        await rt.history.enricher
+        data = await rt.history.read(pid, 1)
+        assert data["jobs"][0]["slicer"]["layer_count"] == 14
+        assert not (await rt.history.read(other, 1))["jobs"]
+        await rt.history.sync()
+        await hass.async_block_till_done()
+        detail.assert_awaited_once()
+        rt._mqtt_event("disconnected")
+        assert not rt._query_targets()
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 

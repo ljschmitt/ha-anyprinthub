@@ -26,7 +26,7 @@ MAX_DELAY = 300
 # Only fixed protocol labels may leave the worker. Never use payload text as a counter key.
 _TYPES = frozenset({
     "print", "status", "lastWill", "info", "multiColorBox", "extfilbox", "properties",
-    "tempature", "fan", "peripherie", "light", "file", "video", "ota", "calibration",
+    "tempature", "fan", "peripherie", "light", "file", "video", "ota", "calibration", "extrudeControl",
 })
 MESSAGE_KINDS = _TYPES | {"status/workReport", "onlineReport", "ack", "other", "invalid", "oversize"}
 
@@ -151,7 +151,7 @@ class Broker:
                 if listing := files.directory_report(body):
                     self._emit("files", pid, listing, kind)
                     return
-            if kind == "light" and getattr(message, "retain", False):
+            if kind in ("light", "peripherie", "fan", "tempature", "video", "calibration", "extrudeControl") and getattr(message, "retain", False):
                 self._emit("message", pid, None, kind)
                 return
             values = report(body, self._codecs[pid]) if isinstance(body, dict) else None

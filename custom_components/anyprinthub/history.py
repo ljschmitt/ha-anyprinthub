@@ -108,7 +108,8 @@ class History:
         self.scopes = {pid: archive.fingerprint(runtime.entry.data["account"], pid)
                        for pid in runtime.entry.data["printers"]}
         self.lock = asyncio.Lock()
-        self.timer = self.importer = self.downloader = None
+        self.timer = self.importer = self.downloader = self.enricher = None
+        self.details = {}
         self.writes = set()
         self.inflight = None
         self.pending = {}
@@ -137,11 +138,34 @@ class History:
         self.started = False
         if self.timer:
             self.timer.cancel()
-        tasks = [task for task in (self.importer, self.downloader) if task]
+        tasks = [task for task in (self.importer, self.downloader, self.enricher) if task]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, *self.writes, return_exceptions=True)
         self.pending.clear()
+        self.details.clear()
+
+    async def _enrich(self):
+        """One low-priority detail at a time. Never block the normal page import."""
+        rt = self.runtime
+        while self.details and not rt._closed:
+            await asyncio.sleep(2)
+            if rt._busy or rt._lock.locked() or rt.cloud_status != "connected":
+                return
+            scope, key = next(iter(self.details))
+            row = self.details.pop((scope, key))
+            try:
+                async with rt._lock:
+                    if rt._closed or str(row["printer_id"]) not in rt.available_printers:
+                        continue
+                    detail = await rt.api.task_detail(row)
+                if detail and not rt._closed:
+                    await self._db(archive.add_details, scope, key, detail)
+            except CloudError as error:
+                if error.reason != "cannot_connect":
+                    return
+            except (OSError, sqlite3.Error, ValueError):
+                return
 
     def _record(self, pid, row, item):
         from .image import allowed_image
@@ -267,14 +291,31 @@ class History:
                 if rt._closed:
                     return
                 records = []
+                detail_rows = {}
                 for pid in self.scopes:
                     if pid not in rt.available_printers:
                         continue
                     current = rt._tracked.get(pid) if pid in rt._busy and pid not in rt._last_result else None
                     for row, item in _records(rows, pid, rt.profile(pid).model.codec, current):
-                        records.append(self._record(pid, row, item))
+                        record = self._record(pid, row, item)
+                        records.append(record)
+                        if (rt.api.profile in ("slicer", "android") and pid in rt._homes
+                                and _identifier(row.get("taskid") or row.get("id"))):
+                            detail_rows[record[:2]] = {k: row[k] for k in (
+                                "printer_id", "id", "taskid", "start_time", "end_time") if k in row}
                 if records and not await self._save(records, {}):
                     return
+                if detail_rows and not rt._closed:
+                    try:
+                        missing = await self._db(archive.missing_details, list(detail_rows))
+                    except (OSError, sqlite3.Error):
+                        missing = []
+                    for key in missing:
+                        if len(self.details) >= 100:
+                            break
+                        self.details[key] = detail_rows[key]
+                    if self.details and not rt._closed and (not self.enricher or self.enricher.done()):
+                        self.enricher = rt.hass.async_create_background_task(self._enrich(), "AnyPrintHub details")
                 if len(rows) < 50:
                     self.status = "ready"
                     return

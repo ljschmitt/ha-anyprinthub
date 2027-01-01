@@ -612,12 +612,17 @@
       },
       "mqtt": {
         "title": "MQTT and certificate",
-        "description": "Leave all boxes clear for cloud polling only. HA reuses a verified cached CA.\n\nThe first option permits downloading the Slicer package over HTTPS if needed (up to 250 MiB). HA verifies the package and CA fingerprint and deletes the package without installing it.\n\nThe second option runs a TLS check without account data. If the CA is missing and no package download is allowed, HA requests it directly from the broker. HA enables MQTT only after validating the certificate chain and hostname. Anycubic sees your public IP address.",
+        "description": "Leave all boxes clear for cloud polling only. HA reuses a verified cached CA.\n\nThe first option permits downloading the Slicer package over HTTPS if needed (up to 250 MiB). HA verifies the package and CA fingerprint and deletes the package without installing it.\n\nThe second option runs a TLS check without account data. If the CA is missing and no package download is allowed, HA requests it directly from the broker. HA enables MQTT only after validating the certificate chain and hostname. Anycubic sees your public IP address.\n\nOptional status queries send read-only orders to supported printers after MQTT subscriptions are confirmed. They do not start or switch anything.",
         "data": {
           "download_package": "Download the CA from the Slicer package if needed",
           "consent": "Enable MQTT for live data",
           "print_only": "Connect MQTT while printing (15 minutes extra after printing)",
-          "query_lights": "Query light status on connection (printer order 1232, no switching)"
+          "query_lights": "Query light status on connection (printer order 1232, no switching)",
+          "query_accessories": "Check camera, USB and ACE",
+          "query_temperatures": "Query temperatures based on print activity",
+          "query_fans": "Query fans based on print activity",
+          "query_calibration": "Query calibration status",
+          "query_extruder": "Query extruder and filament sensor"
         }
       }
     },
@@ -640,7 +645,7 @@
       "password_token_incompatible": "Access token does not match the application.",
       "password_code_rejected": "Authorization code rejected.",
       "package_failed": "Could not retrieve or verify the CA from the Slicer package. Check internet access and free space. Clear all boxes to continue with cloud polling.",
-      "mqtt_consent_required": "Enable MQTT for print mode or light queries.",
+      "mqtt_consent_required": "Enable MQTT for print mode or status queries.",
       "session_only": "Use your own session token and turn off automatic renewal.",
       "device_id_required": "Enter the Android device ID for this session."
     },
@@ -662,12 +667,17 @@
     "step": {
       "mqtt": {
         "title": "MQTT and certificate",
-        "description": "Leave all boxes clear for cloud polling only. HA reuses a verified cached CA.\n\nThe first option permits downloading the Slicer package over HTTPS if needed (up to 250 MiB). HA verifies the package and CA fingerprint and deletes the package without installing it.\n\nThe second option runs a TLS check without account data. If the CA is missing and no package download is allowed, HA requests it directly from the broker. HA enables MQTT only after validating the certificate chain and hostname. Anycubic sees your public IP address.",
+        "description": "Leave all boxes clear for cloud polling only. HA reuses a verified cached CA.\n\nThe first option permits downloading the Slicer package over HTTPS if needed (up to 250 MiB). HA verifies the package and CA fingerprint and deletes the package without installing it.\n\nThe second option runs a TLS check without account data. If the CA is missing and no package download is allowed, HA requests it directly from the broker. HA enables MQTT only after validating the certificate chain and hostname. Anycubic sees your public IP address.\n\nOptional status queries send read-only orders to supported printers after MQTT subscriptions are confirmed. They do not start or switch anything.",
         "data": {
           "download_package": "Download the CA from the Slicer package if needed",
           "consent": "Enable MQTT for live data",
           "print_only": "Connect MQTT while printing (15 minutes extra after printing)",
-          "query_lights": "Query light status on connection (printer order 1232, no switching)"
+          "query_lights": "Query light status on connection (printer order 1232, no switching)",
+          "query_accessories": "Check camera, USB and ACE",
+          "query_temperatures": "Query temperatures based on print activity",
+          "query_fans": "Query fans based on print activity",
+          "query_calibration": "Query calibration status",
+          "query_extruder": "Query extruder and filament sensor"
         }
       }
     },
@@ -677,7 +687,7 @@
       "mqtt_unreachable": "Cannot reach the MQTT broker. Check the network connection or continue without MQTT.",
       "ca_failed": "Could not verify the CA, server certificate or hostname. You can continue without MQTT.",
       "package_failed": "Could not retrieve or verify the CA from the Slicer package. Check internet access and free space. Clear all boxes to continue with cloud polling.",
-      "mqtt_consent_required": "Enable MQTT for print mode or light queries."
+      "mqtt_consent_required": "Enable MQTT for print mode or status queries."
     },
     "progress": {
       "mqtt_ca_download": "Preparing the CA and testing TLS if MQTT is selected …"

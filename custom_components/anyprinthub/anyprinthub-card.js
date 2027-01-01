@@ -435,6 +435,62 @@ class AnyPrintHubCard extends HTMLElement {
     this.dismiss();
   }
 
+  workbenchSection(card,a,tr,active) {
+    const w=a.workbench || {};
+    const issue=w.issue;
+    if (issue?.code) {
+      const row=add(card,"section");
+      row.className="wbIssue";
+      row.setAttribute("role","status");
+      add(row,"b",tr("Gerätefehler ","Printer error ")+issue.code).prepend(icon("info"));
+      const description=(german(this.source)?issue.de:issue.en) || issue.en || issue.de;
+      add(row,"div",description?.text || tr("Bitte prüfe die Meldung am Drucker.","Check the printer display."));
+      if (/^https:\/\/(?:wiki|help)\.anycubic\.com\/[A-Za-z0-9_./%~-]+$/.test(description?.url)) {
+        const link=add(row,"a",tr("Hilfe von Anycubic","Anycubic help"));
+        link.href=description.url;
+        link.target="_blank";
+        link.rel="noopener noreferrer";
+      }
+    }
+    const items=[];
+    const chip=(symbol,label,value)=>items.push([symbol,label,value]);
+    const device=a.device_profile || {};
+    if (typeof device.camera==="boolean") chip("camera",tr("Kamera","Camera"),
+      device.camera?tr("Erkannt","Detected"):tr("Getrennt","Disconnected"));
+    if (typeof device.usb==="boolean") chip("usb","USB",device.usb?tr("Erkannt","Detected"):tr("Getrennt","Disconnected"));
+    if (!active) {
+      for (const k of ["fan_speed_pct","aux_fan_speed_pct","box_fan_level"]) {
+        if (Number.isFinite(a[k])) chip("fan",tr(...hardwareNames[k]),hardwareLabel(k,a[k],{},tr));
+      }
+    }
+    const video={initFailed:["Start fehlgeschlagen","Initialization failed"],pushFailed:["Streamfehler","Stream failed"],
+      connectError:["Verbindungsfehler","Connection failed"],pushStarted:["Stream gestartet","Stream started"],
+      pushStopped:["Stream beendet","Stream stopped"],initSuccess:["Bereit","Ready"]};
+    if (Object.hasOwn(video,w.video)) chip("live",tr("Letzte Videomeldung","Last video event"),tr(...video[w.video]));
+    const steps={pid_calibration:["PID-Abgleich","PID tuning"],shaper_calibration:["Resonanzausgleich","Resonance compensation"],
+      auto_leveling:["Nivellierung","Leveling"],active_noise_reduction:["Geräuschreduzierung","Noise reduction"]};
+    const states={running:["Läuft","Running"],idle:["Leerlauf","Idle"],pending:["Wartet","Pending"],
+      completed:["Abgeschlossen","Completed"],failed:["Fehlgeschlagen","Failed"],heating:["Aufheizen","Heating"],
+      extruding:["Fördert","Extruding"],switching:["Kanalwechsel","Switching channel"]};
+    if (Object.hasOwn(states,w.calibration)) {
+      const step=Object.hasOwn(steps,w.step)?steps[w.step]:states[w.calibration];
+      chip("level",tr("Kalibrierung","Calibration"),tr(...step)+(w.remaining!=null?" · "+w.remaining+" s":""));
+    }
+    if (Object.hasOwn(states,w.extruder)) chip("nozzle","Extruder",tr(...states[w.extruder]));
+    if (w.channel!=null) chip("reel",tr("Kanalindex","Channel index"),w.channel);
+    if (w.filament) chip("reel","Filament",w.filament==="on"?tr("Erkannt","Detected"):tr("Fehlt","Missing"));
+    if (!items.length) return;
+    const group=add(card,"section");
+    group.className="wbStrip";
+    for (const [symbol,label,value] of items) {
+      const part=add(group,"div");
+      part.append(icon(symbol));
+      const text=add(part,"span");
+      add(text,"small",label);
+      add(text,"b",value);
+    }
+  }
+
   hardwareSection(card,a,tr) {
     const view = a.hardware_control;
     if (!view?.items) return;
@@ -1913,6 +1969,28 @@ class AnyPrintHubCard extends HTMLElement {
         value.prepend(icon("reel"));
         if (job.estimated) value.title = tr("Slicer-Schätzung","Slicer estimate");
       }
+      const d=job.slicer;
+      if (d) {
+        const details=add(text,"details");
+        details.className="sliceInfo";
+        const title=add(details,"summary",tr("Druckdetails","Print details"));
+        title.prepend(icon("cube"));
+        title.append(icon("arrow"));
+        const cells=add(details,"div");
+        const fact=(key,label,unit="")=>{
+          if (Number.isFinite(d[key])) add(cells,"span",label+" · "+number.format(d[key])+unit);
+        };
+        fact("layer_count",tr("Schichten","Layers"));
+        fact("layer_height",tr("Schichthöhe","Layer height")," mm");
+        fact("fill_density",tr("Füllung","Infill")," %");
+        fact("nozzle_diameter",tr("Düse","Nozzle")," mm");
+        fact("nozzle_temperature",tr("Düsentemperatur","Nozzle temperature")," °C");
+        fact("bed_temperature",tr("Druckbett","Bed")," °C");
+        if ([d.length,d.width,d.height].every(Number.isFinite))
+          add(cells,"span",[d.length,d.width,d.height].map(n=>number.format(n)).join(" × ")+" mm");
+        if (d.estimated_time_s) add(cells,"span",tr("Geschätzt","Estimate")+" · "+Math.round(d.estimated_time_s/60)+" min");
+        fact("reason",tr("Fehlercode","Error code"));
+      }
     };
     const fetchPage = async page => {
       load.hidden = true;
@@ -2293,6 +2371,17 @@ class AnyPrintHubCard extends HTMLElement {
       dialog .view .enlarged .thumbnail { width:100%; height:160px; }
       .enlarged .thumbnail img { max-height:144px; }
       .placeholder svg { color:var(--secondary-text-color); width:25px; height:25px; }
+      .wbStrip { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(138px,100%),1fr)); gap:6px; margin:10px 0; }
+      .wbStrip>div { display:flex; align-items:center; gap:9px; padding:9px; border-radius:11px;
+        background:var(--secondary-background-color,#8881); min-width:0; overflow-wrap:anywhere; }
+      .wbStrip svg,.wbIssue svg { width:18px; height:18px; flex:none; color:var(--primary-color); }
+      .wbStrip b,.wbStrip small { display:block; font-size:.84rem; }
+      .wbStrip small { font-size:.75rem; color:var(--secondary-text-color); }
+      .wbIssue { border-left:3px solid var(--error-color,#b63b40); padding:10px; margin:10px 0;
+        background:var(--secondary-background-color,#8881); overflow-wrap:anywhere; }
+      .wbIssue b { display:flex; align-items:center; gap:6px; margin-bottom:5px; }
+      .wbIssue a { display:inline-block; padding:8px 0; color:var(--primary-color); }
+      .sliceInfo>div { display:grid; gap:4px; padding-top:6px; color:var(--secondary-text-color); overflow-wrap:anywhere; }
       .record { min-width:0; flex:1; }
       .record b, .record small { display:block; }
       .record small { color:var(--secondary-text-color); margin:2px 0 6px; }
@@ -2593,6 +2682,7 @@ class AnyPrintHubCard extends HTMLElement {
       if (summary.length) add(card, "section", summary.join(" · ")).className = "previous";
     }
     if (on) {
+      this.workbenchSection(card,a,tr,active);
       this.hardwareSection(card,a,tr);
       const boxSections = {};
       for (const [key, box] of [["material_rack_spools", 0], ["ace_spools", 1], ["secondary_ace_spools", 2]]) {
@@ -2809,6 +2899,19 @@ class AnyPrintHubCard extends HTMLElement {
       fact(tr("Druckverfahren", "Technology"), profile.technology === "fdm" ? "FDM" :
         profile.technology === "resin" ? "Resin / LCD" : unknown);
       fact("Firmware", profile.firmware);
+      const w=a.workbench;
+      if (on && w?.v5) {
+        if ([w.size_x,w.size_y,w.size_z].every(Number.isFinite))
+          fact(tr("Bauraum","Build volume"),[w.size_x,w.size_y,w.size_z].join(" × ")+" mm","cube");
+        if (w.update) fact("Firmware",tr("Update verfügbar","Update available"),"up");
+        if (w.diameter && !a.nozzle_diameter) fact(tr("Düsendurchmesser","Nozzle diameter"),
+          number.format(w.diameter)+" mm","nozzle");
+        if (Number.isFinite(w.curr_chamber_temp)) fact(tr("Bauraumtemperatur","Chamber temperature"),
+          number.format(w.curr_chamber_temp)+" °C","temperature");
+        if (w.part_skip) fact(tr("Objekte überspringen","Skip objects"),tr("Vom Modell gemeldet","Advertised"),"cube");
+        if (w.profiles?.nozzle_selection) fact(tr("Düsenprofile","Nozzle profiles"),String(w.profiles.nozzle_selection),"nozzle");
+        if (w.profiles?.build_plate_selection) fact(tr("Druckplatten","Build plates"),String(w.profiles.build_plate_selection),"bed");
+      }
       if (profile.conflict) {
         add(panel,"div",tr("Widersprüchliche Gerätedaten", "Conflicting device data")).className = "note";
       }
