@@ -123,6 +123,154 @@
           "online": "Online",
           "offline": "Offline"
         }
+      },
+      "curr_nozzle_temp": {
+        "name": "Nozzle temperature"
+      },
+      "curr_hotbed_temp": {
+        "name": "Bed temperature"
+      },
+      "target_nozzle_temp": {
+        "name": "Nozzle target"
+      },
+      "target_hotbed_temp": {
+        "name": "Bed target"
+      },
+      "fan_speed_pct": {
+        "name": "Part cooling fan"
+      },
+      "aux_fan_speed_pct": {
+        "name": "Auxiliary fan"
+      },
+      "box_fan_level": {
+        "name": "Chamber fan level"
+      },
+      "print_speed_pct": {
+        "name": "Print speed"
+      },
+      "job_speed_mode": {
+        "name": "Speed mode"
+      },
+      "job_name": {
+        "name": "Job name"
+      },
+      "job_progress": {
+        "name": "Print progress"
+      },
+      "job_state": {
+        "name": "Job state",
+        "state": {
+          "printing": "Printing",
+          "paused": "Paused",
+          "leveling": "Leveling",
+          "finished": "Finished",
+          "preheating": "Preheating",
+          "failed": "Failed",
+          "cancelled": "Cancelled",
+          "slicing": "Slicing model",
+          "downloading": "Downloading file",
+          "checking": "Checking print file",
+          "idle": "Idle"
+        }
+      },
+      "job_phase": {
+        "name": "Print phase",
+        "state": {
+          "printing": "Printing",
+          "paused": "Paused",
+          "pausing": "Pausing print",
+          "resuming": "Resuming print",
+          "stopping": "Cancelling print",
+          "leveling": "Leveling",
+          "finished": "Finished",
+          "preheating": "Preheating",
+          "failed": "Failed",
+          "cancelled": "Cancelled",
+          "slicing": "Slicing model",
+          "downloading": "Downloading file",
+          "checking": "Checking print file",
+          "hotbed_heating": "Heating bed",
+          "hotbed_cooling_off": "Cooling bed",
+          "nozzle_heating": "Heating nozzle",
+          "nozzle_cooling": "Cooling nozzle",
+          "nozzle_cooling_off": "Cooling nozzle",
+          "nozzle_wiping": "Wiping nozzle",
+          "nozzle_purging": "Purging nozzle",
+          "auto_leveling": "Automatic leveling",
+          "z_offset_calibrating": "Calibrating Z offset",
+          "frequency_sweeping": "Vibration calibration",
+          "filament_cutting": "Cutting filament",
+          "ace_filament_feeding": "Loading ACE filament",
+          "ace_filament_unfeeding": "Unloading ACE filament",
+          "extfilbox_filament_feeding": "Loading external filament",
+          "extfilbox_filament_unfeeding": "Unloading external filament",
+          "idle": "Idle"
+        }
+      },
+      "last_job_result": {
+        "name": "Last print result",
+        "state": {
+          "finished": "Finished",
+          "failed": "Failed",
+          "cancelled": "Cancelled"
+        }
+      },
+      "job_current_layer": {
+        "name": "Current layer"
+      },
+      "job_total_layers": {
+        "name": "Total layers"
+      },
+      "job_time_elapsed": {
+        "name": "Elapsed time"
+      },
+      "job_time_remaining": {
+        "name": "Time remaining"
+      },
+      "job_eta": {
+        "name": "Estimated finish"
+      },
+      "print_count": {
+        "name": "Print count"
+      },
+      "total_print_time": {
+        "name": "Total print time"
+      },
+      "total_material_used": {
+        "name": "Total material used"
+      },
+      "nozzle_diameter": {
+        "name": "Nozzle diameter"
+      },
+      "nozzle_material": {
+        "name": "Nozzle material"
+      },
+      "build_plate_type": {
+        "name": "Build plate type"
+      },
+      "ace_current_temperature": {
+        "name": "ACE 1 temperature"
+      },
+      "ace_humidity": {
+        "name": "ACE 1 humidity"
+      },
+      "dry_status_target_temperature": {
+        "name": "ACE 1 drying target"
+      },
+      "dry_status_remaining_time": {
+        "name": "ACE 1 drying remaining time"
+      },
+      "secondary_ace_current_temperature": {
+        "name": "ACE 2 temperature"
+      },
+      "secondary_ace_humidity": {
+        "name": "ACE 2 humidity"
+      },
+      "secondary_dry_status_target_temperature": {
+        "name": "ACE 2 drying target"
+      },
+      "secondary_dry_status_remaining_time": {
+        "name": "ACE 2 drying remaining time"
       }
     },
     "button": {
@@ -142,6 +290,41 @@
     "switch": {
       "manual_mqtt_connection_enabled": {
         "name": "Keep MQTT connected"
+      }
+    },
+    "binary_sensor": {
+      "printer_online": {
+        "name": "Printer online"
+      },
+      "mqtt_connection_active": {
+        "name": "MQTT connected"
+      },
+      "job_in_progress": {
+        "name": "Print in progress"
+      },
+      "job_complete": {
+        "name": "Print finished"
+      },
+      "job_is_paused": {
+        "name": "Print paused"
+      },
+      "job_failed": {
+        "name": "Print failed"
+      },
+      "job_cancelled": {
+        "name": "Print cancelled"
+      },
+      "is_busy": {
+        "name": "Busy"
+      },
+      "is_available": {
+        "name": "Available"
+      },
+      "dry_status_is_drying": {
+        "name": "ACE 1 drying"
+      },
+      "secondary_dry_status_is_drying": {
+        "name": "ACE 2 drying"
       }
     }
   }

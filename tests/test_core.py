@@ -63,13 +63,13 @@ class SnapshotTests(unittest.TestCase):
             "job_state": Reading("leveling"),
             "job_progress": Reading("0", "%"),
             "ace_humidity": Reading("unknown"),
-            "job_name": Reading("ignored"),
+            "job_name": Reading("cube.gcode"),
             "total_material_used": Reading("2.7", "kg"),
         })
         self.assertEqual(status, "online")
         self.assertEqual(values, {
             "ace_temperature": 22.7, "ace_temperature_unit": "°C",
-            "job_state": "leveling", "progress": 0, "progress_unit": "%",
+            "job_name": "cube.gcode", "job_state": "leveling", "progress": 0, "progress_unit": "%",
             "total_material_used": 2.7, "total_material_used_unit": "kg",
         })
 

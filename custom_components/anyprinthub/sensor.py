@@ -1,9 +1,13 @@
 """Printer summary and actual transport readiness for dashboard and diagnostics."""
 
+from datetime import datetime
+
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.core import callback
 
-from .snapshot import project
+from .monitor import Monitor, discover
+from .snapshot import METRICS
+from .telemetry import ACTIVE, PREPARATION, TERMINAL
 from .spools import SOURCES, inventory
 
 
@@ -13,6 +17,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
         entities.append(PrinterStatus(entry, pid))
         entities.extend(SpoolSensor(entry, pid, key) for key in SOURCES)
     async_add_entities(entities)
+    discover(hass, entry, async_add_entities, Measurement, SOURCES_BY_KEY, OPTIONAL)
 
 
 class PrinterEntity(SensorEntity):
@@ -58,7 +63,7 @@ class SpoolSensor(PrinterEntity):
 
 class PrinterStatus(PrinterEntity):
     _attr_options = ["online", "offline"]
-    _unrecorded_attributes = frozenset({"filament"})
+    _unrecorded_attributes = frozenset({"filament", "job_name"})
 
     def __init__(self, entry, pid):
         super().__init__(entry, pid, "printer_status")
@@ -66,7 +71,8 @@ class PrinterStatus(PrinterEntity):
 
     def _refresh(self):
         runtime = self._runtime
-        status, values = project(runtime.current(self._pid))
+        status, attrs = runtime.snapshot(self._pid)
+        values = attrs.copy()
         self._attr_native_value = status
         values.update(anyprinthub=True, **runtime.connection_details(self._pid))
         if runtime.mqtt_code is not None:
@@ -76,3 +82,61 @@ class PrinterStatus(PrinterEntity):
         if runtime.last_server_code is not None:
             values["server_code"] = runtime.last_server_code
         self._attr_extra_state_attributes = values
+
+
+STATES = ACTIVE | TERMINAL | {"paused", "idle"}
+PHASES = STATES | PREPARATION | {"pausing", "resuming", "stopping"}
+DRY = {prefix + "dry_status_" + field for prefix in ("", "secondary_")
+       for field in ("target_temperature", "remaining_time")}
+EXTRA = DRY | {"job_state", "job_phase", "job_eta", "job_name", "job_speed_mode", "last_job_result",
+               "nozzle_material", "build_plate_type"}
+SOURCES_BY_KEY = {**METRICS, **{key: key for key in EXTRA}}
+OPTIONAL = DRY | {"ace_current_temperature", "secondary_ace_current_temperature", "ace_humidity",
+                  "secondary_ace_humidity", "nozzle_material", "nozzle_diameter", "build_plate_type",
+                  "box_fan_level", "aux_fan_speed_pct"}
+OPTIONS = {"job_state": STATES, "job_phase": PHASES, "last_job_result": TERMINAL}
+UNITS = {
+    "job_time_elapsed": "min", "job_time_remaining": "min", "total_print_time": "s",
+    "total_material_used": "kg", "nozzle_diameter": "mm", "job_progress": "%",
+    "print_speed_pct": "%", "fan_speed_pct": "%", "aux_fan_speed_pct": "%",
+    "ace_humidity": "%", "secondary_ace_humidity": "%",
+}
+for key in SOURCES_BY_KEY:
+    if key.endswith(("_temp", "_temperature")):
+        UNITS[key] = "°C"
+    elif key.endswith("_remaining_time"):
+        UNITS[key] = "min"
+
+
+class Measurement(Monitor, SensorEntity):
+    """Independent sensors. Absent values stay unknown, real zeros are retained."""
+
+    def __init__(self, entry, pid, key):
+        super().__init__(entry, pid, key)
+        self._attr_native_unit_of_measurement = unit = UNITS.get(key)
+        self._attr_entity_registry_enabled_default = key not in {
+            "nozzle_diameter", "build_plate_type", "nozzle_material",
+        }
+        if key in OPTIONS:
+            self._attr_device_class = SensorDeviceClass.ENUM
+            self._attr_options = sorted(OPTIONS[key])
+        elif key == "job_eta":
+            self._attr_device_class = SensorDeviceClass.TIMESTAMP
+        elif unit == "°C":
+            self._attr_device_class = SensorDeviceClass.TEMPERATURE
+        elif unit in ("s", "min"):
+            self._attr_device_class = SensorDeviceClass.DURATION
+        elif key.endswith("_humidity"):
+            self._attr_device_class = SensorDeviceClass.HUMIDITY
+        self._refresh()
+
+    def _refresh(self):
+        status, attrs = self._runtime.snapshot(self._pid)
+        self._attr_available = status == "online"
+        key = self._key
+        value = attrs.get(SOURCES_BY_KEY[key])
+        if key in ("job_state", "job_phase") and not value and attrs.get("work_state") == "free":
+            value = "idle"
+        if key == "job_eta" and value:
+            value = datetime.fromisoformat(value)
+        self._attr_native_value = value

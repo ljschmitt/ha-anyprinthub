@@ -66,6 +66,27 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
             make_client("fixture", "test", b"", profile="web")
         self.http.request.assert_not_called()
 
+    async def test_filtered_project_details_and_mismatched_response(self):
+        self.api.token = "session"
+        row = {"id": 8, "printer_id": 5, "gcode_name": "demo/cube.gcode", "print_status": 1,
+               "settings": '{"curr_layer":0,"total_layers":18,"private":"excluded"}', "user_id": 123}
+        extra = {"id": 8, "print_speed_pct": 135, "fan_speed_pct": 0, "private": "excluded"}
+        self.http.request.side_effect = [
+            response({"code": 1, "data": [row]}), response({"code": 1, "data": extra}),
+            response({"code": 1, "data": [row]}), response({"code": 1, "data": dict(extra, id=7)}),
+        ]
+        data = (await self.api.projects({"5"}, details_for={"5"}))["5"]
+        self.assertNotIn("excluded", str(data))
+        self.assertNotIn("user_id", data)
+        values = job_readings(data, "20030")
+        self.assertEqual(values["job_name"].value, "cube.gcode")
+        self.assertEqual(values["job_current_layer"].value, "0.0")
+        self.assertEqual(values["job_total_layers"].value, "18.0")
+        self.assertEqual(values["print_speed_pct"].value, "135.0")
+        self.assertEqual(values["fan_speed_pct"].value, "0.0")
+        self.assertNotIn("fan_speed_pct", (await self.api.projects({"5"}, details_for={"5"}))["5"])
+        self.assertTrue(all(call.args[0] == "GET" for call in self.http.request.call_args_list))
+
     async def test_project_selection_hardware_and_guarded_order(self):
         self.api.token = "session"
         self.http.request.side_effect = [
@@ -472,6 +493,25 @@ class FilamentTests(unittest.TestCase):
 
 
 class ReadingTests(unittest.TestCase):
+    def test_monitor_reports_only_explicit_states_and_safe_values(self):
+        settings = {"print_speed_mode": 2, "print_speed_pct": 125, "fan_speed_pct": 70,
+                    "aux_fan_speed_pct": 0, "box_fan_level": 2, "curr_layer": 4}
+        msg = {"type": "print", "action": "start", "state": "printing",
+               "data": {"settings": settings, "filename": r"C:\folder\part.3mf", "remain_time": 30}}
+        values = report(msg, "20030")
+        self.assertEqual(values["job_name"].value, "part.3mf")
+        self.assertEqual(values["job_current_layer"].value, "4.0")
+        self.assertEqual(values["aux_fan_speed_pct"].value, "0.0")
+        self.assertEqual(values["box_fan_level"].value, "2")
+        self.assertIn("job_eta", values)
+        for name in ("https://example.invalid/x", "a?session=test", "<img>", "a\nb"):
+            self.assertNotIn("job_name", job_readings({"gcode_name": name}, "20030"))
+        for key in ("fan_speed_pct", "aux_fan_speed_pct"):
+            self.assertNotIn(key, readings({key: 101}, "20030"))
+        self.assertNotIn("job_state", report(dict(msg, action="control", state="failed"), "20030"))
+        self.assertEqual(report(dict(msg, state="failed"), "20030")["job_state"].value, "failed")
+        self.assertNotIn("job_state", job_readings({"progress": 100}, "20030"))
+
     def test_v1_job_units_and_preparation(self):
         data = {"print_time": "2601", "remain_time": 224, "progress": 0, "print_status": 19}
         self.assertEqual(job_readings(data, "20029")["job_time_elapsed"].value, "43.35")

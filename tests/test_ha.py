@@ -123,7 +123,7 @@ async def test_failed_then_valid_login_and_cloud_only(hass, app):
         sensors = [row for row in entities if row.domain == "sensor"]
         buttons = [row for row in entities if row.domain == "button"]
         assert len(buttons) == 6 and all(row.disabled for row in buttons)
-        assert len(sensors) == 8
+        assert len([r for r in sensors if r.unique_id.endswith("_spools")]) == 6
         sensors = [row for row in sensors if row.unique_id.endswith("_printer_status")]
         assert len(sensors) == 2
         states = {hass.states.get(row.entity_id).state: hass.states.get(row.entity_id) for row in sensors}
@@ -533,7 +533,7 @@ async def test_spool_sensors_follow_box_slot_and_printer(hass, app):
         def state(key, printer=pid):
             return hass.states.get(entity(key, printer).entity_id)
 
-        assert len(entities) == 8
+        assert len([uid for uid in entities if uid.endswith("_spools")]) == 6
         for key in ("material_rack_spools", "ace_spools", "secondary_ace_spools"):
             assert entity(key).device_id == entity("printer_status").device_id
             assert state(key).state == "active"
@@ -710,7 +710,7 @@ async def test_dynamic_polling_and_job_transitions(hass, app):
     with (
         patch.object(Cloud, "identify", new_callable=AsyncMock),
         patch.object(Cloud, "printers", return_value=rows) as printers,
-        patch.object(Cloud, "projects", side_effect=lambda _: {pid: job.copy()}) as projects,
+        patch.object(Cloud, "projects", side_effect=lambda _, **kwargs: {pid: job.copy()}) as projects,
         patch.object(Cloud, "info", return_value={"curr_nozzle_temp": 20}) as info,
         patch.object(Cloud, "control", new_callable=AsyncMock) as send,
         patch.object(runtime, "async_call_later") as timer,
@@ -1158,3 +1158,97 @@ async def test_print_control_rechecks_job_and_never_replays_commands(hass, app):
         assert active.current(pid)["job_state"].value == "finished"
         assert not active.can_control(pid, "cancel_print")
         assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_job_sensors_and_confirmed_outcome_without_final_mqtt(hass, app):
+    entry = fixture_entry(hass)
+    pid, other = entry.data["printers"]
+    rows = {pid: {"machine_type": 20030, "key": "fixture", "device_status": 1, "is_printing": 2},
+            other: {"machine_type": 20024, "device_status": 1, "is_printing": 1}}
+    job = {"id": 7, "printer_id": pid, "print_status": 1, "pause": 0, "progress": 0, "taskid": 77,
+           "gcode_name": "demo/cube.3mf", "remain_time": 30, "print_time": 0, "print_speed_pct": 120,
+           "print_speed_mode": 2, "print_speed_model_des": [{"print_speed_mode": 2, "title": "Fast"}],
+           "curr_layer": 0, "total_layers": 88}
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value=rows),
+        patch.object(Cloud, "projects", side_effect=lambda *a, **k: {pid: job.copy()}) as projects,
+        patch.object(Cloud, "info", return_value={"curr_nozzle_temp": 201}),
+        patch.object(Cloud, "hardware", return_value={}),
+        patch.object(Cloud, "control", new_callable=AsyncMock) as send,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        active = entry.runtime_data
+        active._mqtt_event("ready")
+
+        def state(key, printer=pid):
+            row = next(e for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+                       if e.unique_id == f"{entry.entry_id}_{printer}_{key}")
+            assert not row.disabled
+            return hass.states.get(row.entity_id).state
+
+        async def poll():
+            await active._sync_account()
+            active._notify()
+            await hass.async_block_till_done()
+
+        def emit(status, task=77):
+            active._mqtt_event("report", pid, report({"type": "print", "action": "start",
+                               "state": status, "data": {"taskid": task}}, "20030"))
+
+        assert state("printer_online") == state("job_in_progress") == "on"
+        assert state("job_name") == "cube.3mf" and state("job_name", other) == "unknown"
+        assert state("job_speed_mode") == "Fast" and state("print_speed_pct") == "120"
+        assert state("job_eta") != "unknown" and state("job_current_layer") == "0"
+        assert state("job_total_layers") == "88" and state("job_progress") == "0"
+        assert state("job_state", other) == "idle" and state("job_in_progress", other) == "off"
+        assert "cube" not in json.dumps(await async_get_config_entry_diagnostics(hass, entry))
+        emit("finished", 21)
+        assert state("job_state") == "printing"
+        active._mqtt_event("report", pid, report({"type": "print", "action": "update", "state": "updated",
+                           "data": {"taskid": 77, "settings": {"aux_fan_speed_pct": 0, "box_fan_level": 2}}},
+                           "20030"))
+        await hass.async_block_till_done()
+        assert state("aux_fan_speed_pct") == "0" and state("box_fan_level") == "2"
+        emit("paused")
+        assert state("job_is_paused") == "on" and state("job_eta") == "unknown"
+        emit("resumed")
+        assert state("job_state") == "printing"
+        active._mqtt_event("report", pid, report({"type": "multiColorBox", "action": "getInfo",
+            "state": "success", "data": {"multi_color_box": [{"id": 0, "temp": 33, "humidity": 0,
+            "model_id": 40002, "drying_status": {"status": 1, "remain_time": 30, "target_temp": 50}}]}}, "20030"))
+        await hass.async_block_till_done()
+        assert state("ace_humidity") == "0" and state("dry_status_is_drying") == "on"
+        assert float(state("dry_status_target_temperature")) == 50
+        active._mqtt_event("disconnected")
+        rows[pid]["is_printing"] = 1
+        await poll()
+        assert state("job_complete") != "on"
+        job["print_status"] = 2
+        await poll()
+        assert projects.await_args.kwargs["details_for"] == set()
+        assert state("job_complete") == "on" and state("job_in_progress") == "off"
+        assert state("last_job_result") == "finished"
+        count = projects.await_count
+        await poll()
+        assert projects.await_count == count and state("job_complete") == "on"
+        rows[pid]["is_printing"] = 2
+        job.update(id=8, taskid=88, print_status=1, gcode_name="second.3mf")
+        await poll()
+        assert state("job_name") == "second.3mf" and state("job_complete") == "off"
+        active._mqtt_event("ready")
+        emit("finished")
+        assert state("job_state") == "printing"
+        emit("failed", 88)
+        assert state("job_failed") == "on" and state("job_cancelled") == "off"
+        job.update(id=9, taskid=99)
+        await poll()
+        emit("stopped", 99)
+        assert state("job_cancelled") == "on" and state("job_failed") == "off"
+        active._mqtt_event("report", pid, {"printer_online": Reading("off")})
+        assert state("printer_online") == "off" and state("job_name") == "unavailable"
+        assert state("dry_status_is_drying") == "unavailable"
+        send.assert_not_awaited()
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert not active.listeners

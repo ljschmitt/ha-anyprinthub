@@ -9,7 +9,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 COMPONENT = Path("custom_components/anyprinthub")
 FILES = frozenset({
-    "__init__.py", "anyprinthub-card.js", "button.py", "ca_package.py", "ca_store.py", "cloud.py",
+    "__init__.py", "anyprinthub-card.js", "binary_sensor.py", "button.py", "monitor.py", "ca_package.py", "ca_store.py", "cloud.py",
     "config_flow.py", "connection.py", "diagnostics.py", "frontend.py",
     "manifest.json", "mqtt.py", "password_login.py", "runtime.py", "sensor.py",
     "snapshot.py", "spools.py", "strings.json", "switch.py", "telemetry.py", "translations/de.json",

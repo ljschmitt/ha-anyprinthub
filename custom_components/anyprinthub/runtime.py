@@ -25,8 +25,8 @@ from . import DOMAIN, cooldowns, spools, storage
 from .ca_store import CACHE_FILENAME, CONSENT_VERSION, valid_cache
 from .cloud import Application, Cloud, CloudError
 from .mqtt import MESSAGE_KINDS, Broker
-from .snapshot import DRYING_KEYS
-from .telemetry import ACTIVE, PREPARATION, TERMINAL, job_readings, readings
+from .snapshot import DRYING_KEYS, Reading, project
+from .telemetry import ACTIVE, PREPARATION, TERMINAL, job_readings, mode_title, readings
 
 ACTIVE_INTERVAL = 30
 IDLE_INTERVAL = 60
@@ -87,6 +87,10 @@ class Runtime:
         self._recent = {}
         self._routes = {}
         self.jobs = {}
+        self._tracked = {}
+        self._last_result = {}
+        self._closing = {}
+        self._snapshots = {}
         self._hardware = {}
         self._pending_commands = {}
         self._broker_generation = 0
@@ -291,9 +295,21 @@ class Runtime:
                 and str(rows[pid].get("device_status")) == "1"
                 and str(rows[pid].get("is_printing")) == "2"}
         jobs = {}
-        if busy:
+        # On the transition to idle the final MQTT report may have been lost.
+        # Only reconcile the exact project we saw running, never a historic print.
+        closing = {pid for pid in self._tracked if pid not in busy and pid not in self._last_result
+                   and str(rows.get(pid, {}).get("device_status")) == "1"
+                   and str(rows[pid].get("is_printing")) == "1" and self._closing.get(pid, 0) < 3}
+        if busy or closing:
+            for pid in closing:
+                self._closing[pid] = self._closing.get(pid, 0) + 1
             try:
-                jobs = await self.api.projects(busy)
+                jobs = await self.api.projects(busy | closing, details_for=busy)
+                for pid in closing:
+                    candidate = jobs.get(pid, {})
+                    if (str(candidate.get("id")) != self._tracked[pid]
+                            or str(candidate.get("print_status")) not in ("2", "3")):
+                        jobs.pop(pid, None)
             except CloudError as error:
                 if error.reason != "cannot_connect":
                     raise
@@ -304,15 +320,21 @@ class Runtime:
             row = rows.get(pid)
             self.names.setdefault(pid, str((row or {}).get("name") or "Printer"))
             if not row:
+                self._forget_job(pid)
                 fresh[pid] = {}
                 continue
             self.models[pid] = model = str(row.get("machine_type", ""))
             routes[pid] = {"machine_type": model, "key": row.get("key")}
             changed = self._routes.get(pid) != routes[pid]
             if changed:
+                self._forget_job(pid)
+                if pid in closing:
+                    jobs.pop(pid, None)
                 self._hardware.pop(pid, None)
                 self._details.pop(pid, None)
             values = readings(row, model)
+            if str(row.get("is_printing")) in ("1", "2"):
+                values["work_state"] = Reading("busy" if pid in busy else "free")
             if str(row.get("device_status")) == "1":
                 try:
                     # The list is shared. Only fetch idle/paused details once a minute
@@ -350,7 +372,13 @@ class Runtime:
                         raise
                     partial = True
                 if pid in jobs:
-                    values.update(job_readings(jobs[pid], model, busy=True))
+                    job_values = job_readings(jobs[pid], model, busy=pid in busy)
+                    # A busy printer can still have yesterday's job first in its list.
+                    if (_value(job_values, "job_state") in TERMINAL
+                            and str(jobs[pid].get("id")) != self._tracked.get(pid)):
+                        jobs.pop(pid)
+                    else:
+                        values.update(job_values)
             else:
                 self._details.pop(pid, None)
             fresh[pid] = values
@@ -370,13 +398,30 @@ class Runtime:
                 if _value(values, "printer_online") == "off":
                     fresh[pid] = {"printer_online": values["printer_online"]}
                 continue
-            old_id = self.jobs.get(pid, {}).get("id")
-            new_id = jobs.get(pid, {}).get("id")
+            old_id = self._tracked.get(pid)
+            new_id = str(jobs[pid]["id"]) if jobs.get(pid, {}).get("id") else None
             if self._last_poll is not None and pid not in checking and (
                 (pid in busy) != (pid in self._busy) or (old_id and new_id and old_id != new_id)
             ):
                 self._confirm(pid)
             self._merge_reports(pid, values, started, old_id, new_id)
+        for pid, values in fresh.items():
+            if _value(values, "printer_online") != "on":
+                continue
+            job = jobs.get(pid, {})
+            if pid in busy:
+                self._closing.pop(pid, None)
+                if job.get("id") and str(job["id"]) != self._tracked.get(pid):
+                    self._tracked[pid] = str(job["id"])
+                    self._last_result.pop(pid, None)
+            state = _value(values, "job_state")
+            if state in TERMINAL:
+                self._last_result.setdefault(pid, state)
+            # Do not let an outdated cloud snapshot resurrect a finished print.
+            if pid in self._last_result and state:
+                final = Reading(self._last_result[pid])
+                values.update(job_state=final, job_phase=final)
+        self._snapshots.clear()
         self._routes = routes
         self._busy = busy
         self.jobs = jobs
@@ -388,6 +433,11 @@ class Runtime:
             self._problem("cloud", "partial")
         self.last_http_status = self.last_server_code = None
 
+    def _forget_job(self, pid):
+        self._tracked.pop(pid, None)
+        self._closing.pop(pid, None)
+        self._last_result.pop(pid, None)
+
     def _merge_reports(self, pid, values, started, old_id, new_id):
         recent = self._recent.get(pid, {})
         current = time.monotonic()
@@ -396,11 +446,14 @@ class Runtime:
         # A completed project disappears from the active cloud list. Keep the
         # final MQTT report briefly, but never carry it to the next project.
         completed = previous in TERMINAL and "job_state" in recent
-        replaced = new_id is not None and old_id != new_id and (old_id is not None or completed)
-        removed = old_id is not None and new_id is None and not completed
+        replaced = new_id is not None and old_id != new_id and old_id is not None
+        removed = (old_id is not None and new_id is None and not completed
+                   and _value(values, "work_state") == "free")
         for key, (stamp, item) in list(recent.items()):
             age = current - stamp
-            if key.startswith("job_"):
+            if key.startswith("job_") or key in (
+                "print_speed_mode", "print_speed_pct", "fan_speed_pct", "aux_fan_speed_pct", "box_fan_level",
+            ):
                 if replaced or (removed and stamp < started):
                     del recent[key]
                     continue
@@ -624,6 +677,16 @@ class Runtime:
                 stats.record(kind, False)
                 self._notify()
                 return
+            if "_task" in update:
+                update = dict(update)
+                task = update.pop("_task").value
+                job = self.jobs.get(pid, {})
+                known = {str(job.get("taskid")), str(job.get("id")), self._tracked.get(pid)}
+                if self._tracked.get(pid) and task not in known:
+                    self._confirm(pid)
+                    stats.record(kind, False)
+                    self._notify()
+                    return
             state = update.get("job_state")
             previous = self.values[pid].get("job_state")
             work = _value(update, "work_state")
@@ -634,8 +697,13 @@ class Runtime:
                            and pid not in self._busy)
                           or (state.value in TERMINAL and (not previous or previous.value not in TERMINAL))):
                 self._confirm(pid)
-            if previous and previous.value in TERMINAL and (not state or state.value not in TERMINAL):
+            if pid in self._last_result or (previous and previous.value in TERMINAL):
+                # Wait for a new cloud project before accepting late print data.
+                if state and state.value in ACTIVE:
+                    self._confirm(pid)
                 update = {k: v for k, v in update.items() if not k.startswith("job_")}
+            elif state and state.value in TERMINAL:
+                self._last_result[pid] = state.value
             elif previous and state and state.value == "preheating" and previous.value in {"printing", "paused"}:
                 update = {k: v for k, v in update.items() if k != "job_state"}
                 if previous.value == "paused" or _value(update, "job_phase") not in PREPARATION:
@@ -666,6 +734,25 @@ class Runtime:
             self.mqtt_code = update if event == "refused" and type(update) is int else None
             self.mqtt_status = event
         self._notify()
+
+    def snapshot(self, pid):
+        """One filtered data set per device and notification for all HA entities."""
+        if pid not in self._snapshots:
+            current = self.current(pid)
+            status, attrs = project(current)
+            if status == "online":
+                state = attrs.get("job_state")
+                if pid in self._last_result:
+                    attrs["last_job_result"] = self._last_result[pid]
+                if state in ACTIVE or state == "paused":
+                    if mode := _value(current, "print_speed_mode"):
+                        attrs["job_speed_mode"] = mode_title(mode, self.jobs.get(pid, {}).get("print_speed_model_des"))
+                    if state == "paused" or not attrs.get("job_time_remaining"):
+                        attrs.pop("job_eta", None)
+                else:
+                    attrs.pop("job_eta", None)
+            self._snapshots[pid] = status, attrs
+        return self._snapshots[pid]
 
     def current(self, pid):
         if self.cloud_status not in {"connected", "partial"} and time.monotonic() - self._updates.get(pid, -1000) > 180:
@@ -714,5 +801,6 @@ class Runtime:
         if not self._closed:
             self._schedule_poll()
             self._schedule_drying()
+            self._snapshots.clear()
             for listener in tuple(self.listeners):
                 listener()

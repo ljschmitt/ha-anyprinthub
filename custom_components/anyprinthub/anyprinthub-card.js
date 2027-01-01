@@ -73,7 +73,15 @@ class AnyPrintHubCard extends HTMLElement {
         margin-right:6px; border-radius:50%; background:currentColor; }
       .online::before { background:var(--success-color, #279565); }
       section { margin-top:16px; line-height:1.45; overflow-wrap:anywhere; }
+      .run { border-radius:14px; padding:14px; background:var(--secondary-background-color,#8881);
+        background:color-mix(in srgb,var(--primary-color,#1688ab) 7%,transparent); }
+      .run h3 { margin:0 0 8px; font-size:1.04rem; font-weight:600; line-height:1.3; }
+      .run dl { grid-template-columns:repeat(auto-fit,minmax(min(99px,100%),1fr)); gap:10px; }
+      .run .motion { border-top:1px solid var(--divider-color,#8884); padding-top:10px; }
       .phase { font-weight:600; }
+      .run .phase { color:var(--primary-text-color); }
+      .run progress { height:10px; margin-top:8px; }
+      .previous { font-size:.86rem; color:var(--secondary-text-color); }
       .job { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 12px; }
       .job b { margin-left:auto; font-variant-numeric:tabular-nums; }
       progress { display:block; width:100%; height:9px; margin-top:6px; accent-color:var(--primary-color); }
@@ -170,8 +178,12 @@ class AnyPrintHubCard extends HTMLElement {
     };
     const phase = Object.hasOwn(states, a.job_phase) ? states[a.job_phase] :
       Object.hasOwn(states, a.job_state) ? states[a.job_state] : null;
-    if (on && (phase || Number.isFinite(a.progress))) {
+    const terminal = ["finished","cancelled","failed"].includes(a.job_state);
+    const active = !terminal && (phase || Number.isFinite(a.progress));
+    if (on && active) {
       const row = add(card, "section");
+      row.className = "run";
+      if (a.job_name) add(row, "h3", a.job_name).dir = "auto";
       const job = add(row, "div");
       job.className = "job";
       add(job, "span", phase || tr("Fortschritt", "Progress")).className = "phase";
@@ -182,8 +194,58 @@ class AnyPrintHubCard extends HTMLElement {
         bar.value = a.progress;
         bar.setAttribute("aria-label", tr("Druckfortschritt", "Print progress"));
       }
-    } else if (on && (a.work_state === "free" || a.work_state === "busy")) {
-      add(card, "section", a.work_state === "free" ? tr("Leerlauf", "Idle") : tr("Beschäftigt", "Busy"));
+      const show = (pairs, cls) => {
+        if (!pairs.length) return;
+        const dl = add(row, "dl");
+        dl.className = cls;
+        for (const [label, value] of pairs) {
+          const cell = add(dl, "div");
+          add(cell, "dt", label);
+          add(cell, "dd", value);
+        }
+      };
+      const timing = [], motion = [];
+      const valid = value => Number.isFinite(value) && value >= 0;
+      const duration = minutes => {
+        const n = Math.round(minutes);
+        return Math.floor(n / 60).toString().padStart(2, "0") + ":" + String(n % 60).padStart(2, "0") + " h";
+      };
+      if (valid(a.job_current_layer) || valid(a.job_total_layers)) {
+        const layer = n => valid(n) ? number.format(n) : "—";
+        timing.push([tr("Schicht", "Layer"), layer(a.job_current_layer) + " / " + layer(a.job_total_layers)]);
+      }
+      if (valid(a.job_time_elapsed)) timing.push([tr("Verstrichen", "Elapsed"), duration(a.job_time_elapsed)]);
+      if (valid(a.job_time_remaining)) timing.push([tr("Verbleibend", "Remaining"), duration(a.job_time_remaining)]);
+      if (a.job_state !== "paused" && a.job_eta && Number.isFinite(Date.parse(a.job_eta))) {
+        const eta = new Date(a.job_eta);
+        const locale = german(this.source) ? "de-DE" : "en-US";
+        const opts = {timeZone:this.source.config?.time_zone};
+        const day = new Intl.DateTimeFormat(locale, {...opts, day:"numeric",month:"short",year:"numeric"});
+        const otherDay = day.format(eta) !== day.format(new Date());
+        const fmt = new Intl.DateTimeFormat(locale, {...opts, hour:"2-digit", minute:"2-digit",
+          ...(otherDay ? {day:"numeric", month:"short"} : {})});
+        timing.push([tr("Fertig um", "Est. finish"), fmt.format(eta)]);
+      }
+      show(timing, "timing");
+      const speed = [];
+      if (valid(a.print_speed_pct)) speed.push(number.format(a.print_speed_pct) + " %");
+      if (a.job_speed_mode) speed.push(/^\d+$/.test(a.job_speed_mode)
+        ? tr("Modus ", "Mode ") + a.job_speed_mode : a.job_speed_mode);
+      if (speed.length) motion.push([tr("Geschwindigkeit", "Speed"), speed.join(" · ")]);
+      for (const [key, de, en] of [["fan_speed_pct","Bauteillüfter","Part fan"],
+          ["aux_fan_speed_pct","Zusatzlüfter","Auxiliary fan"],["box_fan_level","Gehäuselüfter","Chamber fan"]]) {
+        if (valid(a[key])) motion.push([tr(de,en), key === "box_fan_level"
+          ? tr("Stufe ", "Level ") + number.format(a[key]) : number.format(a[key]) + " %"]);
+      }
+      show(motion, "motion");
+    } else if (on) {
+      const last = terminal ? a.job_state : a.last_job_result;
+      if (a.work_state === "free" || a.work_state === "busy") {
+        add(card, "section", a.work_state === "free" ? tr("Leerlauf", "Idle") : tr("Beschäftigt", "Busy"));
+      }
+      if (Object.hasOwn(states, last)) {
+        add(card, "div", tr("Letzter Druck · ", "Last print · ") + states[last]).className = "previous";
+      }
     }
     const groups = on ? a.filament : null;
     if (on) {
@@ -196,6 +258,7 @@ class AnyPrintHubCard extends HTMLElement {
         ["print_count", "Drucke", "Prints"], ["total_print_time", "Druckzeit", "Print time"],
         ["total_material_used", "Material", "Material"], ["nozzle_diameter", "Durchmesser", "Diameter"]
       ].filter(([key]) => Number.isFinite(a[key])
+        && (active || a.work_state !== "free" || !["print_count","total_print_time","total_material_used"].includes(key))
         && !(key.startsWith("ace_") && groups?.ace_spools)
         && !(key.startsWith("secondary_ace_") && groups?.secondary_ace_spools));
       if (metrics.length) {
@@ -213,6 +276,15 @@ class AnyPrintHubCard extends HTMLElement {
           add(metric, "dd", (formatted + " " + unit).trim());
         }
       }
+    }
+    if (on && !active && a.work_state === "free") {
+      const summary = [];
+      if (Number.isFinite(a.print_count)) summary.push(number.format(a.print_count) + tr(" Drucke", " prints"));
+      if (Number.isFinite(a.total_print_time) && a.total_print_time_unit === "s")
+        summary.push(number.format(a.total_print_time / 3600) + " h");
+      if (Number.isFinite(a.total_material_used) && a.total_material_used_unit === "kg")
+        summary.push(number.format(a.total_material_used) + " kg");
+      if (summary.length) add(card, "section", summary.join(" · ")).className = "previous";
     }
     if (on) {
       const boxSections = {};

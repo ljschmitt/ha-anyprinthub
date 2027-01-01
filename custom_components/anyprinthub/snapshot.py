@@ -45,6 +45,7 @@ METRICS = {
     "target_hotbed_temp": "target_bed_temperature",
     "fan_speed_pct": "fan_speed_pct",
     "aux_fan_speed_pct": "aux_fan_speed_pct",
+    "box_fan_level": "box_fan_level",
     "print_speed_pct": "print_speed_pct",
     "job_time_elapsed": "job_time_elapsed",
     "job_time_remaining": "job_time_remaining",
@@ -83,6 +84,9 @@ def project(readings: Mapping[str, Reading | Drying | SpoolValue]) -> tuple[str 
         if not dry.active or dry.remaining is not None:
             attributes[f"{key}_remaining_time"] = dry.remaining if dry.active else 0
             attributes[f"{key}_remaining_time_unit"] = "min"
+    for key in ("job_name", "job_eta"):
+        if (item := readings.get(key)) and item.value and len(item.value) <= 160 and item.value.isprintable():
+            attributes[key] = item.value
     work = readings.get("work_state")
     if work and work.value in ("free", "busy"):
         attributes["work_state"] = work.value

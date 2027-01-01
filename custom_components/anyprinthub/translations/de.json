@@ -123,6 +123,154 @@
           "online": "Online",
           "offline": "Offline"
         }
+      },
+      "curr_nozzle_temp": {
+        "name": "Düsentemperatur"
+      },
+      "curr_hotbed_temp": {
+        "name": "Druckbetttemperatur"
+      },
+      "target_nozzle_temp": {
+        "name": "Düse Solltemperatur"
+      },
+      "target_hotbed_temp": {
+        "name": "Druckbett Solltemperatur"
+      },
+      "fan_speed_pct": {
+        "name": "Bauteillüfter"
+      },
+      "aux_fan_speed_pct": {
+        "name": "Zusatzlüfter"
+      },
+      "box_fan_level": {
+        "name": "Gehäuselüfter Stufe"
+      },
+      "print_speed_pct": {
+        "name": "Druckgeschwindigkeit"
+      },
+      "job_speed_mode": {
+        "name": "Geschwindigkeitsmodus"
+      },
+      "job_name": {
+        "name": "Auftragsname"
+      },
+      "job_progress": {
+        "name": "Druckfortschritt"
+      },
+      "job_state": {
+        "name": "Auftragsstatus",
+        "state": {
+          "printing": "Druckt",
+          "paused": "Pausiert",
+          "leveling": "Nivellierung",
+          "finished": "Fertig",
+          "preheating": "Vorheizen",
+          "failed": "Fehlgeschlagen",
+          "cancelled": "Abgebrochen",
+          "slicing": "Modell slicen",
+          "downloading": "Datei herunterladen",
+          "checking": "Druckdatei prüfen",
+          "idle": "Leerlauf"
+        }
+      },
+      "job_phase": {
+        "name": "Druckphase",
+        "state": {
+          "printing": "Druckt",
+          "paused": "Pausiert",
+          "pausing": "Druck wird pausiert",
+          "resuming": "Druck wird fortgesetzt",
+          "stopping": "Druck wird abgebrochen",
+          "leveling": "Nivellierung",
+          "finished": "Fertig",
+          "preheating": "Vorheizen",
+          "failed": "Fehlgeschlagen",
+          "cancelled": "Abgebrochen",
+          "slicing": "Modell slicen",
+          "downloading": "Datei herunterladen",
+          "checking": "Druckdatei prüfen",
+          "hotbed_heating": "Druckbett aufheizen",
+          "hotbed_cooling_off": "Druckbett abkühlen",
+          "nozzle_heating": "Düse aufheizen",
+          "nozzle_cooling": "Düse abkühlen",
+          "nozzle_cooling_off": "Düse abkühlen",
+          "nozzle_wiping": "Düse reinigen",
+          "nozzle_purging": "Düse spülen",
+          "auto_leveling": "Automatische Nivellierung",
+          "z_offset_calibrating": "Z-Offset kalibrieren",
+          "frequency_sweeping": "Vibrationskalibrierung",
+          "filament_cutting": "Filament schneiden",
+          "ace_filament_feeding": "ACE-Filament zuführen",
+          "ace_filament_unfeeding": "ACE-Filament zurückziehen",
+          "extfilbox_filament_feeding": "Externes Filament zuführen",
+          "extfilbox_filament_unfeeding": "Externes Filament zurückziehen",
+          "idle": "Leerlauf"
+        }
+      },
+      "last_job_result": {
+        "name": "Letztes Druckergebnis",
+        "state": {
+          "finished": "Fertig",
+          "failed": "Fehlgeschlagen",
+          "cancelled": "Abgebrochen"
+        }
+      },
+      "job_current_layer": {
+        "name": "Aktuelle Schicht"
+      },
+      "job_total_layers": {
+        "name": "Schichten gesamt"
+      },
+      "job_time_elapsed": {
+        "name": "Druckzeit verstrichen"
+      },
+      "job_time_remaining": {
+        "name": "Druckzeit verbleibend"
+      },
+      "job_eta": {
+        "name": "Voraussichtliches Druckende"
+      },
+      "print_count": {
+        "name": "Druckanzahl"
+      },
+      "total_print_time": {
+        "name": "Druckzeit gesamt"
+      },
+      "total_material_used": {
+        "name": "Materialverbrauch gesamt"
+      },
+      "nozzle_diameter": {
+        "name": "Düsendurchmesser"
+      },
+      "nozzle_material": {
+        "name": "Düsenmaterial"
+      },
+      "build_plate_type": {
+        "name": "Druckplattentyp"
+      },
+      "ace_current_temperature": {
+        "name": "ACE 1 Temperatur"
+      },
+      "ace_humidity": {
+        "name": "ACE 1 Luftfeuchtigkeit"
+      },
+      "dry_status_target_temperature": {
+        "name": "ACE 1 Trocknung Solltemperatur"
+      },
+      "dry_status_remaining_time": {
+        "name": "ACE 1 Trocknung Restzeit"
+      },
+      "secondary_ace_current_temperature": {
+        "name": "ACE 2 Temperatur"
+      },
+      "secondary_ace_humidity": {
+        "name": "ACE 2 Luftfeuchtigkeit"
+      },
+      "secondary_dry_status_target_temperature": {
+        "name": "ACE 2 Trocknung Solltemperatur"
+      },
+      "secondary_dry_status_remaining_time": {
+        "name": "ACE 2 Trocknung Restzeit"
       }
     },
     "button": {
@@ -142,6 +290,41 @@
     "switch": {
       "manual_mqtt_connection_enabled": {
         "name": "Keep MQTT connected"
+      }
+    },
+    "binary_sensor": {
+      "printer_online": {
+        "name": "Drucker online"
+      },
+      "mqtt_connection_active": {
+        "name": "MQTT verbunden"
+      },
+      "job_in_progress": {
+        "name": "Druck läuft"
+      },
+      "job_complete": {
+        "name": "Druck abgeschlossen"
+      },
+      "job_is_paused": {
+        "name": "Druck pausiert"
+      },
+      "job_failed": {
+        "name": "Druck fehlgeschlagen"
+      },
+      "job_cancelled": {
+        "name": "Druck abgebrochen"
+      },
+      "is_busy": {
+        "name": "Beschäftigt"
+      },
+      "is_available": {
+        "name": "Verfügbar"
+      },
+      "dry_status_is_drying": {
+        "name": "ACE 1 Trocknung aktiv"
+      },
+      "secondary_dry_status_is_drying": {
+        "name": "ACE 2 Trocknung aktiv"
       }
     }
   }

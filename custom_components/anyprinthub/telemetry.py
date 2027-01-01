@@ -1,6 +1,7 @@
 """Translate only recognised Cloud and MQTT fields into the same readings."""
 
 import re
+from datetime import UTC, datetime, timedelta
 from math import isfinite
 
 from .snapshot import Drying, Reading
@@ -93,8 +94,7 @@ def readings(row: dict, model: str, *, partial=False, allow_drying=True) -> dict
         result["printer_online"] = Reading("on" if online == 1 else "off")
     for key in ("curr_hotbed_temp", "curr_nozzle_temp", "target_hotbed_temp", "target_nozzle_temp"):
         add(key, _mapping(row.get("parameter")).get(key, row.get(key)), "°C")
-    for key in ("fan_speed_pct", "aux_fan_speed_pct", "print_speed_pct"):
-        add(key, row.get(key), "%")
+    result.update(motion(row))
     base = _mapping(row.get("base"))
     add("print_count", row.get("print_count"))
     add("total_print_time", _seconds(base.get("print_totaltime", row.get("print_totaltime"))), "s")
@@ -122,15 +122,59 @@ def readings(row: dict, model: str, *, partial=False, allow_drying=True) -> dict
     return result
 
 
+def motion(data):
+    settings = _mapping(data.get("settings"))
+    params = _mapping(data.get("parameter"))
+    result = {}
+    for key in ("fan_speed_pct", "aux_fan_speed_pct", "print_speed_pct", "box_fan_level", "print_speed_mode"):
+        value = _number(settings.get(key, data.get(key, params.get(key))))
+        if value is None or value < 0:
+            continue
+        if key in ("box_fan_level", "print_speed_mode"):
+            if value.is_integer() and value <= 255:
+                result[key] = Reading(str(int(value)))
+        elif value <= (1000 if key == "print_speed_pct" else 100):
+            result[key] = Reading(str(value), "%")
+    return result
+
+
+def mode_title(mode, options):
+    """Use only the description for the reported mode. Codes vary by model."""
+    if isinstance(options, list):
+        for option in options[:32]:
+            item = _mapping(option)
+            title = item.get("title")
+            if (_number(item.get("print_speed_mode")) == int(mode)
+                    and isinstance(title, str) and re.fullmatch(r"[\w .%+()-]{1,32}", title.strip())):
+                return title.strip()
+    return mode
+
+
 def job_readings(data: dict, model: str, state=None, *, busy=False) -> dict[str, Reading]:
-    values = {}
+    values = motion(data)
+    settings = _mapping(data.get("settings"))
+    for key in ("target_hotbed_temp", "target_nozzle_temp"):
+        if (target := _number(settings.get(key, data.get(key)))) is not None:
+            values[key] = Reading(str(target), "°C")
+    name = data.get("gcode_name") or data.get("display_filename") or data.get("filename")
+    if isinstance(name, str) and "://" not in name:
+        name = re.split(r"[/\\]", name)[-1].strip()
+        if (name and name not in (".", "..") and name.isprintable()
+                and not any(c in name for c in "?#<>:")):
+            values["job_name"] = Reading(name[:160])
     progress = _number(data.get("progress"))
     if progress is not None and 0 <= progress <= 100:
         values["job_progress"] = Reading(str(progress), "%")
     for source, target in (("print_time", "job_time_elapsed"), ("remain_time", "job_time_remaining"),
                            ("curr_layer", "job_current_layer"), ("total_layers", "job_total_layers")):
-        if (value := _number(data.get(source))) is None or value < 0:
+        value = _number(data.get(source, settings.get(source)))
+        if value is None or not 0 <= value <= 10**7:
             continue
+        if source.endswith("layer") and not value.is_integer():
+            continue
+        if source == "remain_time" and value > 0:
+            eta = datetime.now(UTC) + timedelta(minutes=value)
+            values["job_eta"] = Reading(eta.isoformat(timespec="seconds"))
         if source == "print_time" and model == "20029":
             value /= 60
         values[target] = Reading(str(value), "min" if source.endswith("time") else None)
@@ -142,7 +186,7 @@ def job_readings(data: dict, model: str, state=None, *, busy=False) -> dict[str,
                 state = "preheating"
             elif code in (19, 26) and progress is not None and 0 < progress < 100:
                 state = "printing"
-    if state == "printing" and _number(data.get("pause")) == 1:
+    if state in ACTIVE and _number(data.get("pause")) == 1:
         state = "paused"
     if state in (*PRINT_STATES.values(), "paused", "failed"):
         values["job_state"] = Reading(state)
@@ -165,6 +209,8 @@ def report(payload: dict, model: str) -> dict[str, Reading | Drying | SpoolValue
     values = readings(data, model, partial=True, allow_drying=drying_report)
     values.update(mqtt_spools(payload.get("type"), action, state, data, model))
     if payload.get("type") == "print":
+        if not isinstance(state, str) or (state == "failed" and action not in (None, "start", "stop")):
+            return values
         # Keep the existing job state stable for automations and command checks.
         phase = state if isinstance(state, str) and state in PREPARATION else None
         if phase:
@@ -185,8 +231,7 @@ def report(payload: dict, model: str) -> dict[str, Reading | Drying | SpoolValue
         values.update(job_readings(data, model, state))
         if phase:
             values["job_phase"] = Reading(phase)
-        settings = _mapping(data.get("settings"))
-        for key in ("target_hotbed_temp", "target_nozzle_temp"):
-            if key not in values and (target := _number(settings.get(key))) is not None:
-                values[key] = Reading(str(target), "°C")
+        task = str(data.get("taskid", ""))
+        if values and task.isascii() and task.isdigit() and len(task) <= 20 and int(task):
+            values["_task"] = Reading(task)
     return values

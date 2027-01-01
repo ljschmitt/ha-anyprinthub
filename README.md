@@ -66,6 +66,14 @@ Die Card zeigt die gemeldete Druckphase über dem Fortschritt, auch bei 0 %. Üb
 
 HA ruft die Druckerliste pro Konto nach 60 Sekunden erneut ab. Während Vorbereitung oder Druck verkürzt sich die Wartezeit auf 30 Sekunden. Pausierte und untätige Drucker benötigen regulär nur einmal pro Minute Details, für Offline-Geräte entfällt der Detailabruf. Bei Start, Ende, Abbruch oder einem Wechsel zwischen Leerlauf und Beschäftigung folgt nach etwa 5 Sekunden eine gemeinsame Kontrollabfrage. MQTT-Berichte erscheinen sofort. Die Verbindungsdiagnose zeigt das reguläre Konto-Intervall und den nächsten Abruf. Alle automatischen Abfragen lesen Cloud-Daten und lösen keine Druckerbefehle aus.
 
+### Drucküberwachung und Automationen
+
+Die kompakte Ansicht zeigt im Leerlauf Messwerte und das letzte bestätigte Ergebnis. Bei einem Druck zeigt die Card zusätzlich Auftragsname, Schichten, Laufzeit, Restzeit und voraussichtliches Ende in der HA-Zeitzone. Während einer Pause entfällt die Prognose. Geschwindigkeit, Geschwindigkeitsmodus, Bauteil- und Zusatzlüfter sowie Gehäuselüfterstufe erscheinen bei vorhandenen Daten. Die Integration liest dazu Projektdetails über HTTPS. Bei unbekannten Modi bleibt die Nummer sichtbar.
+
+Auf der Geräteseite stehen separate Sensoren für den Auftrag, Temperaturen, Statistik, Geschwindigkeit und ACE zur Verfügung. Der aktivierte Sensor **Auftragsname** übernimmt den Dateinamen ohne Verzeichnispfad. Je nach Recorder-Einstellungen ist dieser Name im HA-Verlauf und in Sicherungen sichtbar. Der Diagnoseexport der Integration enthält keine Dateinamen. Zusätzliche ACE- und Lüfterentitäten entstehen beim ersten passenden Messwert. Drei Hardware-Details zu Platte und Düse sind zunächst deaktiviert.
+
+Für Benachrichtigungen auf den Wechsel von **Aus** zu **Ein** bei Druck abgeschlossen, Druck abgebrochen oder Druck fehlgeschlagen reagieren. Ein pausierter Auftrag bleibt in Bearbeitung. Ein beschäftigtes Gerät allein belegt keinen Druck. Fehlt die letzte MQTT-Meldung, prüft HA nach dem Wechsel in den Leerlauf bei bis zu drei regulären Abfragen das zuvor beobachtete Projekt. Ohne Bestätigung gibt es keine Erfolgsmeldung. Das Ergebnis bleibt bis zum nächsten erkannten Auftrag im Arbeitsspeicher. Ein Neuladen oder Neustart beendet diese Zuordnung.
+
 ### Filamentspulen
 
 Die Card gruppiert Spulen nach Halter und ACE. Jede Spule zeigt Slotnummer, gemeldete Farbe und Material. **Eingezogen** markiert das von der jeweiligen Box gemeldete Fach. Ob dieses Filament gerade gedruckt wird, lässt sich daraus allein nicht ablesen. Ein gestrichelter Kreis mit **Leer** steht für ein leeres Fach, **Unbekannt** für fehlende oder unklare Daten.

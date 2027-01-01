@@ -116,6 +116,22 @@ def main():
         assert "Vorheizen" not in content and page.evaluate("document.documentElement.scrollWidth <= 320")
         page.evaluate('display("en","online",{job_state:"preheating",job_phase:"hotbed_heating"})')
         assert "Heating bed" in card.inner_text() and "Preheating" not in card.inner_text()
+        page.evaluate("""display("de","online",{job_state:"printing",job_name:"Testteil.3mf",progress:42,
+            job_time_elapsed:84,job_time_remaining:116,job_eta:"2031-02-14T18:42:00Z",
+            job_current_layer:126,job_total_layers:300,print_speed_pct:110,job_speed_mode:"Standard",
+            fan_speed_pct:80,aux_fan_speed_pct:0,box_fan_level:2})""")
+        content = card.locator(".run").inner_text()
+        assert all(t in content for t in ("Testteil.3mf", "126 / 300", "01:24 h", "01:56 h", "Fertig um",
+                                          "110 % · Standard", "80 %", "0 %", "Stufe 2"))
+        assert page.evaluate("document.documentElement.scrollWidth <= 320")
+        page.evaluate("""display("en","online",{job_state:"paused",job_name:"<img>",job_speed_mode:"3",
+            job_eta:"2031-02-14T18:42:00Z",job_time_remaining:0})""")
+        assert "Mode 3" in card.inner_text() and "Paused" in card.inner_text()
+        assert "Est. finish" not in card.inner_text() and page.locator("img").count() == 0
+        page.evaluate("""display("de","online",{work_state:"free",job_state:"finished",
+            job_name:"Testteil.3mf",progress:100,job_time_elapsed:200})""")
+        assert not card.locator(".run").count() and "Letzter Druck · Fertig" in card.inner_text()
+        assert "Testteil" not in card.inner_text()
         page.evaluate('display("de","online",{job_phase:"nozzle_heating"})')
         assert "Düse aufheizen" in card.inner_text()
         page.evaluate("""display("de", "offline", {

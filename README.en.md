@@ -64,6 +64,14 @@ The card shows the reported phase above the progress bar, even at 0%. MQTT repor
 
 HA checks the printer list again after 60 seconds per account, or 30 seconds during preparation and printing. Idle and paused printers normally need details once a minute. Offline printers skip the detail request. A print start, finish, cancellation or transition between idle and busy schedules a shared follow-up after about 5 seconds. MQTT reports update the card immediately. Connection diagnostics show the regular account interval and the next check. Automatic checks read cloud data without sending printer commands.
 
+### Print monitoring and automations
+
+The compact idle view includes key readings and the last confirmed outcome. During a job the card adds the file name, layers, elapsed and remaining time, and estimated finish in the HA time zone. The estimate is hidden while paused. Speed, mode, part and auxiliary fan percentages, and chamber fan level appear when reported. The integration reads project details via HTTPS. Unknown modes retain their numeric codes.
+
+The device page includes individual sensors for jobs, temperatures, statistics, speed and ACE. The enabled **Job name** sensor uses the file name without its directory. Depending on Recorder settings, names may appear in HA history and backups. Integration diagnostics exclude file names. Optional ACE and fan entities appear after the first matching reading. Three plate and nozzle hardware details are disabled by default.
+
+For notifications, trigger on an off-to-on transition of Print finished, Print cancelled or Print failed. A paused print is still in progress. A busy printer alone does not confirm a job. If the last MQTT report is missing, HA checks the previously observed project during up to three regular refreshes after the printer goes idle. Only confirmed success is reported. The outcome stays in memory until a new job, reload or restart.
+
 ### Filament spools
 
 The card groups spools by holder and ACE. Each spool shows its slot number, reported color and material. **Fed** marks the bay reported by the individual unit. This alone cannot confirm which filament the printer is using. A dashed circle labeled **Empty** indicates an empty bay. **Unknown** indicates missing or ambiguous data.

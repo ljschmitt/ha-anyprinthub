@@ -20,6 +20,7 @@ LOGIN = "/v3/public/loginWithAccessToken"
 PROFILE = "/user/profile/userInfo"
 PRINTERS = "/work/printer/getPrinters"
 INFO = "/v2/printer/info"
+PROJECT_INFO = "/v2/project/info"
 PROJECTS = "/work/project/getProjects"
 PROPERTIES = "/v5/printer/properties/query"
 ORDER = "/work/operation/sendOrder"
@@ -145,7 +146,7 @@ class Cloud:
     async def _request(self, path, *, access=None, printer_id=None, payload=None):
         if time.monotonic() < self.retry_at:
             raise CloudError("rate_limited", retry_at=self.retry_at)
-        if path not in (LOGIN, PROFILE, PRINTERS, INFO, PROJECTS, PROPERTIES, ORDER):
+        if path not in (LOGIN, PROFILE, PRINTERS, INFO, PROJECTS, PROJECT_INFO, PROPERTIES, ORDER):
             raise ValueError("Unsupported operation")
         if path == LOGIN:
             if self.profile != "slicer" or not valid_token(access):
@@ -154,7 +155,7 @@ class Cloud:
         else:
             if not valid_token(self.token):
                 raise CloudError("invalid_auth")
-            args = {"params": {"id": printer_id}} if path == INFO else {}
+            args = {"params": {"id": printer_id}} if path in (INFO, PROJECT_INFO) else {}
             if path == PROJECTS:
                 args = {"params": {"page": "1", "limit": "50"}}
             if path in (PROPERTIES, ORDER):
@@ -241,7 +242,7 @@ class Cloud:
             raise CloudError()
         return row
 
-    async def projects(self, selected: set[str]) -> dict[str, dict]:
+    async def projects(self, selected: set[str], *, details_for=()) -> dict[str, dict]:
         """Return the newest listed job per selected printer, as in V1."""
         rows = await self._request(PROJECTS)
         if rows is None:
@@ -256,8 +257,39 @@ class Cloud:
             if pid in selected and pid not in result:
                 result[pid] = {key: row[key] for key in (
                     "printer_id", "id", "print_status", "pause", "print_time", "remain_time",
-                    "progress", "curr_layer", "total_layers",
+                    "progress", "curr_layer", "total_layers", "gcode_name", "taskid",
+                    "print_speed_pct", "fan_speed_pct", "aux_fan_speed_pct", "box_fan_level", "print_speed_mode",
                 ) if key in row}
+                job = result[pid]
+                settings = row.get("settings")
+                if isinstance(settings, str) and len(settings) <= 65536:
+                    try:
+                        settings = json.loads(settings)
+                    except (ValueError, RecursionError):
+                        settings = None
+                if isinstance(settings, dict):
+                    for key in ("curr_layer", "total_layers", "target_nozzle_temp", "target_hotbed_temp",
+                                "print_speed_pct", "fan_speed_pct", "aux_fan_speed_pct", "box_fan_level"):
+                        if job.get(key) is None and key in settings:
+                            job[key] = settings[key]
+        for pid, job in result.items():
+            project = str(job.get("id"))
+            if (pid not in details_for or str(job.get("print_status")) in ("2", "3")
+                    or not project.isascii() or not project.isdigit() or len(project) > 20 or not int(project)):
+                continue
+            try:
+                extra = await self._request(PROJECT_INFO, printer_id=project)
+            except CloudError as error:
+                if error.reason != "cannot_connect":
+                    raise
+                continue  # Preserve the independently validated list when optional details fail.
+            if (not isinstance(extra, dict) or str(extra.get("id", project)) != project
+                    or str(extra.get("printer_id", pid)) != pid):
+                continue
+            for key in ("print_speed_mode", "print_speed_pct", "fan_speed_pct", "aux_fan_speed_pct",
+                        "box_fan_level", "print_speed_model_des"):
+                if extra.get(key) is not None:
+                    job[key] = extra[key]
         return result
 
     async def hardware(self, key: str) -> dict:

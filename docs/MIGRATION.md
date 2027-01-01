@@ -30,21 +30,21 @@ Alle V1-Schlüssel sind unten einzeln nachschlagbar. `Teilweise` bei Messwerten 
 
 | V1-Plattform | Schlüssel | Stand und V2-Ziel |
 |---|---|---|
-| binary_sensor | `printer_online`, `mqtt_connection_active` | Teilweise · Status bzw. bestätigte Abos |
-| binary_sensor | `job_in_progress`, `job_complete`, `job_failed`, `job_is_paused`, `is_busy`, `is_available` | Teilweise · Druckphasen und Onlinezustand. Binärzustände und Grenzen je Modell prüfen. |
-| binary_sensor | `dry_status_is_drying`, `secondary_dry_status_is_drying` | Teilweise · getrennte Wahrheitswerte im Statussensor, Aktiv/Aus in der Card. Ohne gültigen Status keine Anzeige. Nach HA-Neustart wurde der Zustand Aus im Statussensor und in der Browserprüfung mit gefilterten HA-Werten bestätigt. Aktive Trocknung, zweite Box und Einzelentitäten noch offen. |
-| sensor | `current_status`, `print_count`, `total_print_time`, `total_material_used` | Teilweise · Verfügbarkeit, Anzahl, Sekunden und Kilogramm |
-| sensor | `build_plate_type`, `nozzle_diameter`, `nozzle_material` | Teilweise · Kobra X, Eigenschaften abfragen und null von unbekannt unterscheiden |
-| sensor | `curr_nozzle_temp`, `curr_hotbed_temp`, `target_nozzle_temp`, `target_hotbed_temp` | Teilweise · Temperaturmeldungen und Sollwerte |
-| sensor | `print_speed_pct`, `fan_speed_pct`, `aux_fan_speed_pct` | Teilweise · Prozentwerte. Firmwarevarianten prüfen. |
-| sensor | `box_fan_level`, `job_speed_mode` | Offen · Stufen und Modi je Modell |
-| sensor | `job_progress`, `job_state`, `job_time_elapsed`, `job_time_remaining`, `job_current_layer`, `job_total_layers` | Teilweise · aktive Projekte und MQTT, Zeitnormalisierung, separates Attribut `job_phase` für Vorbereitung, Nivellieren, Filamentwechsel und Endzustand. `test_transport.py` und `card_browser.py` prüfen Phasen, Sollwerte und Offline-Anzeige. |
-| sensor | `job_name`, `job_eta` | Offen · korrekte Auftragsidentität und Ortszeit |
+| binary_sensor | `printer_online`, `mqtt_connection_active` | Teilweise · Separate Binärsensoren für Drucker und bestätigte MQTT-Abos pro Gerät. |
+| binary_sensor | `job_in_progress`, `job_complete`, `job_failed`, `job_is_paused`, `is_busy`, `is_available` | Teilweise · Binärsensoren plus job_cancelled, job_phase und last_job_result. Abbruch und expliziter Fehler getrennt. Bis zu drei Abgleiche für dieselbe Projekt-ID im Leerlauf. |
+| binary_sensor | `dry_status_is_drying`, `secondary_dry_status_is_drying` | Teilweise · Binärsensor je gemeldeter Box. Aktive Trocknung und zweite Box simuliert. |
+| sensor | `current_status`, `print_count`, `total_print_time`, `total_material_used` | Teilweise · Statussensor plus Einzelwerte für Druckanzahl, Sekunden und Kilogramm. |
+| sensor | `build_plate_type`, `nozzle_diameter`, `nozzle_material` | Teilweise · Attribut und optionale Einzelentitäten beim ersten Messwert. Standardmäßig deaktiviert. |
+| sensor | `curr_nozzle_temp`, `curr_hotbed_temp`, `target_nozzle_temp`, `target_hotbed_temp` | Teilweise · Einzelentitäten für Ist- und Sollwerte, Card mit Heizsollwerten. |
+| sensor | `print_speed_pct`, `fan_speed_pct`, `aux_fan_speed_pct` | Teilweise · Einzelentitäten und Card aus Projektdetails und MQTT-Einstellungen. Zusatzlüfter nach Meldung. |
+| sensor | `box_fan_level`, `job_speed_mode` | Teilweise · Stufe und gemeldeter Modus als Sensor und in der Card, Titel aus passender Modusliste. |
+| sensor | `job_progress`, `job_state`, `job_time_elapsed`, `job_time_remaining`, `job_current_layer`, `job_total_layers` | Teilweise · Einzelentitäten und Card mit Schicht, Zeit, Phase und Fortschritt. S1-Max-Zeiteinheiten normalisiert. |
+| sensor | `job_name`, `job_eta` | Teilweise · Namenssensor mit Dateiname ohne Pfad und Zeitstempelsensor aus Restzeit. Card mit HA-Zeitzone. Kein Prognosewert bei Pause. |
 | sensor | `job_z_thick`, `job_model_height`, `job_anti_alias_count`, `job_on_time`, `job_off_time`, `job_bottom_time`, `job_bottom_layers`, `job_z_up_height`, `job_z_up_speed`, `job_z_down_speed` | Offen · Resin-Parameter und Einheiten |
 | sensor | `file_list_local`, `file_list_udisk`, `file_list_cloud` | Offen · Pfade, leere Ordner, einmaliger Abruf nach Timeout, keine Dateiliste im Verlauf |
 | sensor | `ace_spools`, `secondary_ace_spools`, `material_rack_spools` | Teilweise · eigene Sensoren und Card mit Farbe, Material, eingezogenem Fach, ACE-2-Pro-Füllstand, externem Halter und reservierter Zuleitung. `spools.py` ordnet per Box-ID und Fachindex zu. Eine einzelne Box in der Detailantwort ergänzt die Druckerliste desselben Abrufs. Zuordnung, Farben, reservierter Zulauf und ausgeblendete Standardfüllstände im Praxistest bestätigt. `test_transport.py`, `test_ha.py` und `card_browser.py` prüfen Kobra X mit 0–2 ACE, Standardmodelle, Cloud/MQTT, Offline und Anzeige. Physischer Spulenwechsel, zweite ACE und Druckstart offen. |
-| sensor | `ace_current_temperature`, `ace_humidity`, `secondary_ace_current_temperature`, `secondary_ace_humidity` | Teilweise · Box-ID 0 und 1, interne Halterung ausgenommen. MQTT-Teilberichte je Messwert 120 Sekunden bevorzugen. Nur bei Cloud-Daten ohne IDs gilt die Reihenfolge von bis zu zwei Boxen. `test_transport.py`, `test_ha.py` und `card_browser.py` prüfen Zuordnung, ACE-2-Pro-Feuchte einschließlich 0, Ablauf und Offline-Anzeige. Einzelentitäten und Hardwareabnahme offen. |
-| sensor | `dry_status_target_temperature`, `dry_status_total_duration`, `dry_status_remaining_time`, `secondary_dry_status_target_temperature`, `secondary_dry_status_total_duration`, `secondary_dry_status_remaining_time` | Teilweise · Solltemperatur und Restzeit pro Box. Kobra X zählt positive MQTT-Restzeiten lokal herunter und überbrückt veraltete Cloud-Daten. `test_transport.py`, `test_ha.py` und `card_browser.py` prüfen getrennte Berichte, Ablauf, Stopp, Offline und DE/EN. Gesamtdauer mit firmwareabhängigen Einheiten und Einzelentitäten offen. |
+| sensor | `ace_current_temperature`, `ace_humidity`, `secondary_ace_current_temperature`, `secondary_ace_humidity` | Teilweise · Einzelentitäten nach Meldung je Box, Feuchte nur bei ACE 2 Pro. Priorität für MQTT-Messwerte für 120 Sekunden. |
+| sensor | `dry_status_target_temperature`, `dry_status_total_duration`, `dry_status_remaining_time`, `secondary_dry_status_target_temperature`, `secondary_dry_status_total_duration`, `secondary_dry_status_remaining_time` | Teilweise · Solltemperatur und Restzeit pro Box als Sensor und in der Card, Kobra-X-Countdown. Gesamtdauer mit firmwareabhängigen Einheiten offen. |
 | button | `pause_print`, `resume_print`, `cancel_print` | Teilweise · deaktivierte Tasten, aktuelle Auftrags- und Geräteprüfung, keine automatische Wiederholung. Live-Abnahme nur beaufsichtigt. |
 | button | `request_file_list_local`, `request_file_list_udisk`, `request_file_list_cloud` | Offen · Listen getrennt abrufen |
 | button | `refresh_mqtt_connection` | Geprüft · neue Verbindung mit bestehenden Anmeldedaten, Abrufbegrenzung |
@@ -93,11 +93,15 @@ V1-Rückmeldungen sind keine V2-Geräteabnahme. Die allgemeine Erkennung muss au
 | Anycubic M7 Pro | V1-Basis, Resin-Fähigkeiten getrennt prüfen |
 | Weitere Geräte, Firmwarevarianten, externe Halter und ACE 2 Pro | Eigenschaften aus Berichten ableiten. Unbekannte IDs, fehlende optionale Felder, echte Nullwerte und Offline-Zustand getrennt prüfen. |
 
+## Prüfung der Drucküberwachung
+
+Die neuen Einzelentitäten und die Zuordnung zum Drucker prüft `test_ha.py` mit zwei simulierten Druckern, später erkannten ACE-Werten, Pause, Abschluss ohne MQTT, veralteter Task-ID, Fehler, Abbruch und Offline-Zustand. `test_transport.py` prüft das Lesen der Projektdetails, eingebettete Einstellungen und Namen. `card_browser.py` prüft den Wechsel zwischen Druck und Leerlauf bei 320 Pixeln. Beim passiven Praxistest nach dem HA-Neustart waren beide Drucker online. Der regelmäßige Cloud-Abruf und verarbeitete MQTT-Berichte waren je Gerät nachweisbar. Die aktivierten Namenssensoren meldeten im Leerlauf keinen Auftrag. Die gefilterten Live-Werte stimmten mit den Einzelentitäten und der kompakten Card im Browser überein. Ein laufender Druck, die Prognose und der tatsächliche Druckabschluss sowie weitere Firmwarevarianten und die Migration bestehender Automationen bleiben offen.
+
 ## Querschnitt und Bedienung
 
 | Bereich | Status und Ziel |
 |---|---|
-| Cloud-Projekte | Teilweise · aktuellste gelistete Aufträge aktiver Geräte, Status und Zeiten. Weitere Seiten, Projektdetails, Historie, Monitor, G-Code- und Speicherinformationen fehlen. |
+| Cloud-Projekte | Teilweise · aktuellste gelistete Aufträge aktiver Geräte, Status und Zeiten. GET auf Projektdetails für Tempo und Lüfter. Weitere Seiten, Historie, Monitor, G-Code- und Speicherinformationen fehlen. |
 | Druckstart | Offen · Upload, Cloud-Datei und G-Code-ID, lokal und USB. Erneut Gerätezuordnung prüfen. Auto-Leveling, KI-Erkennung, Flusskalibrierung, Vibrationskompensation und Zeitraffer übernehmen. Ereignis `print_cloud_start` abbilden. |
 | Kamera und WebSockets | Offen · Dateivorschau nur bei exaktem Geräte- und Dateitreffer. Kamerasitzung nur beim Öffnen, Agora und Kinesis trennen, lokale HA-Kamera je Drucker einschließlich Rinkhals/Moonraker zuordnen. Ablauf, Abbruch, Browserwechsel und Entladen testen. |
 | Geräteverwaltung | Teilweise · pro Konto getrennte HA-Geräte und erneute Auswahl. Umbenennung, Erkennung von Fähigkeiten, Druckerwechsel und Bereinigung nicht mehr gewählter Einträge prüfen. |
