@@ -159,6 +159,16 @@ Pro ACE gibt es zusätzlich vier Vorgabetasten, eine Stopptaste und einen Nachf�
 
 Start ist auf bekannte FDM-Modelle und druckfertige G-Code-Formate begrenzt. Gerätebefehle sind bisher nur simuliert getestet. Verwende sie ausschließlich unter Aufsicht.
 
+### G-Code hochladen oder direkt drucken
+
+Öffne **Dateien → Cloud** und wähle eine Datei aus oder ziehe sie in die Ablagefläche. Die Card überträgt eine druckfertige `.gcode` oder `.gcode.gz` (maximal 100 MiB, entpackt maximal 256 MiB) zunächst nur an HA. Pro Konto kann eine Datei gleichzeitig vorbereitet werden. HA liest Slicer-Kommentare und eingebettete Vorschaubilder lokal. Fehlende Angaben bleiben offen. Diese Prüfung bewertet weder die Sicherheit aller Druckbefehle noch die Eignung des gewählten Profils. Prüfe beides vor dem Start.
+
+- **In Cloud speichern** verlangt eine Bestätigung und speichert die Originaldatei dauerhaft bei Anycubic. Der Drucker erhält dadurch keinen Startauftrag. Prüfe die Datei vor der Übertragung auch auf persönliche Angaben im G-Code.
+- **Direktdruck** nutzt die temporäre Ablage von Anycubic. Erst **Druck jetzt starten** überträgt die Datei dorthin und fordert mit dem Druckauftrag die automatische Löschung an. Die tatsächliche Entfernung durch den Anbieter ist noch nicht bestätigt.
+- Die Fortschrittsanzeige unterscheidet den Transfer an HA und den Cloud-Upload. **Abbrechen** ist während des Transfers möglich. Bereits abgeschlossene Vorgänge lassen sich dadurch nicht rückgängig machen. Prüfe bei Abbrüchen und unklaren Antworten Cloud und Druckstatus, bevor du es erneut versuchst.
+- **Materialbedarf** zeigt je Slot Farbmuster, ungefähren Farbnamen, Material und erwartete Restmenge. Mehrere Farben derselben Rolle werden zusammengezählt. Bekannte Unterdeckung sperrt den Start. Fehlende Bestände selbst prüfen. Die Kostenschätzung berücksichtigt Filamentpreise in €/kg, soweit Gewicht und Preis für alle Rollen vorliegen.
+- **Datei löschen** betrifft eine einzelne Datei. Prüfe Speicherort und Namen und bestätige ausdrücklich. Bei Drucker und USB umfasst die Bestätigung eine erneute Ordnerabfrage und bei Übereinstimmung den Löschbefehl. Ohne passende MQTT-Quittung bleibt das Ergebnis offen. Die Cloud-Bibliothek ist kontoweit.
+
 ### Drucksteuerung in der Alpha
 
 Pro Drucker gibt es drei **standardmäßig deaktivierte** HA-Tasten für Pause, Fortsetzen und Abbrechen. Nach dem Aktivieren kann ein Tastendruck einen realen Auftrag verändern oder abbrechen. Nur in einer beaufsichtigten Testumgebung verwenden. V2 gleicht Gerät, Auftrag und Zustand vor jedem Befehl erneut ab. Bei einem Fehler wird der Befehl nicht wiederholt. Prüfe den tatsächlichen Zustand am Drucker. Getestet wurden simulierte Cloud-Antworten. Native Kamerasitzungen und ein separates Panel bleiben Entwicklungsziele.

@@ -313,6 +313,36 @@ class Inventory:
         return dict(remaining_g=roll["remaining"], capacity_g=roll["capacity"],
                     low=roll["remaining"] <= roll["threshold"], estimated=roll["estimated"])
 
+    def estimate(self, pid, item, chosen):
+        """Aggregate repeated spool selections. Unknown costs are never treated as zero."""
+        slots = slot_data(self.rt.current(pid))
+        scope = self.rt.history.scopes[pid]
+        colors = item["paints"]
+        if not chosen:
+            chosen = [n for n, s in slots.items() if s["source"] == "external" and s["loaded"]]
+        amounts = {}
+        for i, n in enumerate(chosen):
+            grams = colors[i]["grams"] if i < len(colors) else None
+            if len(chosen) == 1 and grams is None:
+                grams = item.get("grams")
+            previous = amounts.get(n, 0)
+            amounts[n] = None if grams is None or previous is None else round(previous + grams, 3)
+        rows, evidence = [], []
+        for n, grams in amounts.items():
+            slot = slots.get(n)
+            rid = locate(self.rolls, scope, slot) if slot and not self.error else None
+            roll = self.rolls.get(rid, {})
+            remaining, price = roll.get("remaining"), roll.get("price")
+            after = round(remaining - grams, 3) if None not in (remaining, grams) else None
+            cost = price * grams / 1000 if None not in (price, grams) else None
+            rows.append(dict(slot=n, material=slot["material"] if slot else None, color=slot["color"] if slot else None,
+                             grams=grams, remaining=remaining, after=after, cost=cost,
+                             low=after is not None and after <= roll["threshold"]))
+            evidence.append((rid, price, remaining, roll.get("threshold")))
+        total = sum(r["cost"] for r in rows) if rows and all(r["cost"] is not None for r in rows) else None
+        return dict(rows=rows, cost=total, grams=item.get("grams"),
+                    shortage=any(r["after"] is not None and r["after"] < 0 for r in rows)), archive.fingerprint(evidence)
+
     def decorate(self, pid, attrs):
         if self.error:
             return

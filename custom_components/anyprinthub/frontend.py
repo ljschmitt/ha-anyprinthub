@@ -13,6 +13,7 @@ from homeassistant.helpers import config_validation as cv, entity_registry as er
 
 from . import DOMAIN, ace, hardware, rolls
 from .cloud import CloudError
+from .transfer import UploadView
 
 URL = "/anyprinthub-static/anyprinthub-card.js"
 HARDWARE_IMAGE = "/anyprinthub-static/hardware.webp"
@@ -28,6 +29,7 @@ async def register_card(hass):
             StaticPathConfig(URL, str(path), cache_headers=False),
             StaticPathConfig(HARDWARE_IMAGE, str(path.with_name("hardware.webp")), cache_headers=False),
         ])
+        hass.http.register_view(UploadView())
         frontend.add_extra_js_url(hass, URL)
         websocket_api.async_register_command(hass, websocket_history)
         websocket_api.async_register_command(hass, websocket_files)
@@ -103,7 +105,10 @@ async def websocket_spools(hass, connection, msg):
 @websocket_api.websocket_command({
     vol.Required("type"): "anyprinthub/files",
     vol.Required("entity_id"): cv.entity_id,
-    vol.Required("action"): vol.In(("cloud", "more", "directory", "preview", "detail", "review", "start")),
+    vol.Required("action"): vol.In(("cloud", "more", "directory", "preview", "detail", "review", "start",
+                                    "begin", "inspect", "save", "progress", "abort", "delete_review", "delete")),
+    vol.Optional("name"): vol.All(str, vol.Length(min=1, max=255)),
+    vol.Optional("size"): int,
     vol.Optional("source"): vol.In(("local", "usb")),
     vol.Optional("key"): vol.All(str, vol.Length(max=48)),
     vol.Optional("small"): bool,
@@ -117,7 +122,7 @@ async def websocket_files(hass, connection, msg):
     if not connection.user.is_admin:
         connection.send_error(msg["id"], "unauthorized", "Administrator required")
         return
-    target = _control_target(hass, connection, msg, reading=msg["action"] not in ("directory", "start"))
+    target = _control_target(hass, connection, msg, reading=msg["action"] not in ("directory", "start", "save", "delete"))
     if not target:
         return
     _, runtime, pid, authorize = target
@@ -125,8 +130,9 @@ async def websocket_files(hass, connection, msg):
         result = await runtime.files.request((connection.user.id, id(connection)), pid, msg, authorize)
         if not authorize() or not connection.user.is_admin:
             raise ValueError
-    except (CloudError, KeyError, ValueError, TimeoutError, HomeAssistantError):
-        connection.send_error(msg["id"], "unconfirmed", "File action unavailable or unconfirmed")
+    except (CloudError, KeyError, ValueError, OSError, TimeoutError, HomeAssistantError) as error:
+        code = "no_space" if isinstance(error, CloudError) and error.reason == "no_space" else "unconfirmed"
+        connection.send_error(msg["id"], code, "File action unavailable or unconfirmed")
         return
     connection.send_result(msg["id"], result)
 

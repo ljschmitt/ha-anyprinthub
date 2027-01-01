@@ -306,7 +306,7 @@ class Runtime:
         if self._closed:
             return
         self._closed = True
-        self.files.close()
+        await self.files.close()
         await self.history.close()
         await self.rolls.close()
         if self._cancel_poll:
@@ -1014,6 +1014,10 @@ class Runtime:
     @callback
     def _mqtt_event(self, event, pid=None, update=None, kind="other"):
         if self._closed:
+            return
+        if event == "deleted":
+            if self.mqtt_status == "ready" and pid in self._routes:
+                self.files.deleted(pid, update)
             return
         if event == "files":
             if self.mqtt_status == "ready" and pid in self._routes:

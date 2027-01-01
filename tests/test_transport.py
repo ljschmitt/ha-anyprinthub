@@ -140,6 +140,80 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(stats["all"]["grams"], 15)
             self.assertEqual(state["last"]["a"], "manual")
 
+    def test_local_gcode_metadata_and_bounds(self):
+        import gzip
+        from io import BytesIO
+        from custom_components.anyprinthub import gcode
+        from custom_components.anyprinthub.models import Model
+
+        model = Model("20030", "Kobra X", "fdm")
+        data = (b"; estimated printing time (normal mode) = 1h 2m 9s\n"
+                b"; printer_model = Anycubic Kobra X\n; filament_type = PLA;PETG\n"
+                b"; filament used [g] = 8.5, 14\n; filament used [mm] = 1200, 2300\n"
+                b"; filament_colour = #ff0011;#213141\nG1 X10 Y10 E0.2\n")
+        for raw, name in ((data, "demo.gcode"), (gzip.compress(data), "demo.gcode.gz")):
+            item = gcode.analyze(BytesIO(raw), name, len(raw), model)
+            self.assertEqual(item["seconds"], 3729)
+            self.assertEqual(item["grams"], 22.5)
+            self.assertEqual(item["meters"], 3.5)
+            self.assertEqual(item["paints"][1]["material"], "PETG")
+            self.assertEqual(item["paints"][0]["color"], [255, 0, 17])
+            self.assertIsNone(item["reason"])
+            wrong = gcode.analyze(BytesIO(raw), name, len(raw), Model(label="Kobra 3"))
+            self.assertEqual(wrong["reason"], "model")
+        for blob, name in ((b"G28\n", "a.gcode"), (data, "../a.gcode"), (data, "a.stl"),
+                           (b"broken", "a.gcode.gz"), (data+b"\0", "a.gcode")):
+            with self.assertRaises(ValueError):
+                gcode.analyze(BytesIO(blob), name, len(blob), model)
+        with patch.object(gcode, "MAX_DECODED", 10), self.assertRaises(ValueError):
+            gcode.analyze(BytesIO(gzip.compress(data)), "a.gcode.gz", 100, model)
+
+    async def test_upload_lock_claim_and_failure_cleanup(self):
+        from custom_components.anyprinthub.cloud import LOCK, UNLOCK, CLAIM, DELETE
+        self.api.token = "session"
+        tx = SimpleNamespace(size=10, name="demo.gcode", sent=10, check=Mock(), chunks=Mock(), put=lambda operation: operation)
+        target = "https://example.s3.us-east-2.amazonaws.com/demo?test=1"
+        locked = {"code": 1, "data": {"id": 18, "preSignUrl": target}}
+        empty = {"code": 1, "data": ""}
+        self.http.request.side_effect = [
+            response(locked), response({"code": 1, "data": {"id": 23}}), response(empty), response(empty),
+            response(locked), response(empty), response({"code": 1, "data": {"used_bytes": 6, "total_bytes": 10}}),
+        ]
+        self.http.put.side_effect = [response(None), response(None, status=403)]
+        self.assertEqual(await self.api.upload(tx, True), 23)
+        lock, claim, release = self.http.request.call_args_list
+        self.assertTrue(lock.args[1].endswith(LOCK) and claim.args[1].endswith(CLAIM))
+        self.assertEqual(lock.kwargs["json"], {"name": "demo.gcode", "size": 10, "is_temp_file": 1})
+        self.assertEqual(claim.kwargs["json"], {"user_lock_space_id": 18})
+        self.assertTrue(release.args[1].endswith(UNLOCK))
+        self.assertEqual(release.kwargs["json"], {"id": 18, "is_delete_cos": 0})
+        self.assertFalse(self.http.put.call_args.kwargs["allow_redirects"])
+        self.assertEqual(self.http.put.call_args.kwargs["headers"], {"Content-Length": "10"})
+        await self.api.remove_file(23)
+        self.assertTrue(self.http.request.call_args.args[1].endswith(DELETE))
+        self.assertEqual(self.http.request.call_args.kwargs["json"], {"idArr":[23]})
+        with self.assertRaises(CloudError):
+            await self.api.upload(tx, True)
+        self.assertEqual(self.http.request.call_args.kwargs["json"], {"id":18, "is_delete_cos":1})
+        with self.assertRaisesRegex(CloudError, "no_space"):
+            await self.api.upload(tx, False)
+        with self.assertRaises(CloudError):
+            await self.api._put_file("https://example.invalid/a?test=1", tx)
+        self.assertEqual(self.http.put.call_count, 2)
+
+    def test_file_delete_orders_and_acks(self):
+        from custom_components.anyprinthub import files
+        for source, code, action in (("usb", 102, "deleteUdisk"), ("local", 104, "deleteLocal")):
+            item = dict(name="part.gcode", folder=False)
+            order = files.delete_order("1", source, "/folder", item)
+            self.assertEqual(order["order_id"], code)
+            self.assertEqual(order["data"], {"filename":"part.gcode","filetype":-1,"path":"/folder"})
+            with self.assertRaises(ValueError):
+                files.delete_order("1", source, "/folder", dict(item, folder=True))
+            msg = dict(type="file", action=action, state="success", msgid="ack")
+            self.assertEqual(files.delete_report(msg), (source,"ack"))
+            self.assertIsNone(files.delete_report(dict(msg, code=500)))
+
     async def test_file_library_paths_and_identity(self):
         self.api.token = "session"
         self.http.request.side_effect = [

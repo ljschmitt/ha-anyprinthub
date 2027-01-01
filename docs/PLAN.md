@@ -48,7 +48,7 @@ Beim erneuten Test mit dem internationalen Broker war die erste vom TLS-Client b
 
 ## Dateien und Druckvorbereitung
 
-Die Card lädt Konto, Dateien und Vorschauen bei Bedarf. Ordnerbefehle erfordern eine Bestätigung, Druckstarts eine separate, einmalige Freigabe mit erneuter Zustandsprüfung. Browser-, Transport- und HA-Tests verwenden simulierte Antworten. Die reale Abnahme der Gerätebefehle je Modell, Uploads, Löschvorgänge und die V1-Automationsschnittstellen bleiben offen.
+Die Card lädt Konto, Dateien und Vorschauen bei Bedarf. Ordnerbefehle erfordern eine Bestätigung, Druckstarts eine separate, einmalige Freigabe mit erneuter Zustandsprüfung. Browser-, Transport- und HA-Tests verwenden simulierte Antworten. Lokale G-Code-Prüfung, Cloud- und Direktupload, Abbruch, Einzeldateilöschung und Materialkosten sind implementiert. Die Geräteabnahme je Modell, reale Schreibvorgänge beim Anbieter, automatische Entfernung temporärer Dateien und V1-Automationsschnittstellen bleiben offen.
 
 ## Lokale Spulenverwaltung
 

@@ -157,6 +157,16 @@ Open **Files** on the target printer's card as an HA administrator. Cloud storag
 
 Starting is limited to known FDM models and print-ready G-code formats. Device commands have only been tested in simulations. Use under supervision only.
 
+### Upload G-code or print directly
+
+Open **Files → Cloud** and select or drop a print-ready `.gcode` or `.gcode.gz` file (up to 100 MiB, 256 MiB decompressed). The card first transfers it only to HA. One file can be staged per account. HA reads slicer comments and embedded thumbnails locally. Missing details stay unknown. Check the commands and printer profile yourself before starting.
+
+- **Save to cloud** requires confirmation and saves the original file permanently with Anycubic without starting a print. Review the file for personal information before sending it.
+- **Direct print** uses temporary Anycubic storage. Only **Start print now** uploads the file and requests automatic deletion with the print order. Actual removal by the provider remains unverified.
+- Progress distinguishes the HA transfer from the cloud upload. **Cancel** is available during transfer. Completed actions cannot be undone. If cancelled or unconfirmed, check cloud storage and printer status before trying again.
+- **Material needed** shows a swatch, approximate color name, material and projected remainder for each slot. Multiple colors using one spool are combined. Known shortages block the start. Verify unknown balances manually. Filament costs use €/kg when every selected spool has weight and pricing.
+- **Delete file** acts on one file. Confirm its name and location. For printer storage and USB this authorizes a fresh listing and one delete order if the file still matches. Without the matching MQTT acknowledgment the result stays unconfirmed. Cloud deletion affects the whole account.
+
 ### Alpha print controls
 
 Three HA buttons per printer provide pause, resume and cancel. They are **disabled by default**. Once enabled, pressing one can change or cancel a real print. Use only in a supervised test environment. V2 checks printer identity, project and state again before sending an order. Failed orders are never retried automatically. Check the actual state on the printer. Tests use simulated cloud responses. Native camera sessions and a separate panel remain planned.

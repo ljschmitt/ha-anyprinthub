@@ -68,9 +68,9 @@ Die folgenden 34 Dienstnamen sind Migrationsziele. Es gibt noch keine gleichnami
 | Licht | `debug_set_light_status` | Typ und Zustand abgleichen, keine fremden Geräte |
 | Slot-Presets | `multi_color_box_set_slot_pla`, `multi_color_box_set_slot_petg`, `multi_color_box_set_slot_abs`, `multi_color_box_set_slot_pacf`, `multi_color_box_set_slot_pc`, `multi_color_box_set_slot_asa`, `multi_color_box_set_slot_hips`, `multi_color_box_set_slot_pa`, `multi_color_box_set_slot_pla_se` | Card und validierte Cloud-Aufträge simuliert. V1-Dienstnamen und Gerätetest offen. |
 | Material | `multi_color_box_filament_extrude`, `multi_color_box_filament_retract` | Einziehen, expliziter Abschluss und Rückzug in der Card simuliert. Abbruch, HA-Dienste und Gerätetest offen. |
-| Upload | `print_and_upload_save_in_cloud`, `print_and_upload_no_cloud_save` | Speicher reservieren und freigeben, Übertragung, Auftragsverfolgung, temporäre Datei aufräumen |
+| Upload | `print_and_upload_save_in_cloud`, `print_and_upload_no_cloud_save` | Card mit lokaler Vorprüfung, Fortschritt, Abbruch, Reservierung, signiertem PUT, Übernahme und Freigabe simuliert. HA-Dienste, Anbieterabnahme und temporäre Löschung offen. |
 | Start | `print_file_local`, `print_file_udisk` | Drucker, Datei, Vorschau, Spulenreihenfolge und Startoptionen vor Versand prüfen |
-| Entfernen | `delete_file_local`, `delete_file_udisk`, `delete_file_cloud` | Eindeutige Datei, Berechtigung und Bestätigung. Keine destruktiven Tests am Gerät. |
+| Entfernen | `delete_file_local`, `delete_file_udisk`, `delete_file_cloud` | Einmalige Bestätigung, erneuter Dateiabgleich und Antwortprüfung simuliert. HA-Dienste und reale Abnahme offen. |
 | Listen | `request_file_list_local`, `request_file_list_udisk` | Antworten je Speicher und Pfad zuordnen |
 | Migration | `migrate_entity_ids` | Vorschau, Konflikte, stabile englische IDs und Rückweg |
 | FDM | `change_print_speed_mode`, `change_print_target_nozzle_temperature`, `change_print_target_hotbed_temperature`, `change_print_fan_speed`, `change_print_aux_fan_speed`, `change_print_box_fan_speed` | Card mit gemeldeten Modi, Temperaturgrenzen und vorhandenen Lüftern simuliert. HA-Dienstnamen und Gerätetest offen. |
@@ -146,13 +146,19 @@ Nach dem HA-Neustart wurden Kobra X und Kobra 3 passiv geprüft. Beide meldeten 
 |---|---|
 | Cloud-Projekte | Teilweise · aktuellste gelistete Aufträge aktiver Geräte, Status und Zeiten. GET auf Projektdetails für Tempo und Lüfter. Der Import liest die Projektseiten automatisch und behält ältere lokale Einträge. G-Code- und Speicherinformationen bei Bedarf. Monitor offen. |
 | Spulenbestand | V2-Erweiterung · lokale Rollen-ID, Slotwechsel, Korrektur, Schwelle, Kosten, Tages-, Monats- und Gesamtbilanz. SKU ist keine Rollen-ID. Keine belastbare Chip-ID in den passiv geprüften Slotdaten. Chipwechsel und Mehrfachmeldungen simuliert. Aktiver Druck und reale Chip-Erkennung offen. |
-| Druckstart | Teilweise · Cloud, lokal und USB mit fünf modellabhängigen Optionen, Spulenzuordnung und einmaliger Freigabe. Auftrag, Sperren, leere Ordner und Kobra-X-Indizes simuliert. Reale Geräteabnahme, Resin, Upload und Ereignis `print_cloud_start` offen. |
+| Druckstart | Teilweise · Cloud, lokal und USB mit fünf modellabhängigen Optionen, Spulenzuordnung und einmaliger Freigabe. Auftrag, Sperren, leere Ordner und Kobra-X-Indizes simuliert. Upload und Direktdruck simuliert. Material und Rollenpreise je Slot geprüft. Reale Geräteabnahme, Resin und Ereignis `print_cloud_start` offen. |
 | Kamera und WebSockets | Teilweise · HA-Kamera pro Card und WebSocket für Druckverlauf. Dateivorschau per Cloud oder lokalem Verlauf bei exaktem Geräte- und Dateitreffer. V1-Kameradienste offen. Kamerasitzung nur beim Öffnen, Agora und Kinesis trennen, lokale HA-Kamera je Drucker einschließlich Rinkhals/Moonraker zuordnen. Ablauf, Abbruch, Browserwechsel und Entladen testen. |
 | Geräteverwaltung | Teilweise · pro Konto getrennte HA-Geräte und erneute Auswahl. Modell, Firmware und dynamische Fähigkeiten aus Cloud und vorhandenen MQTT-Berichten. Umbenennung, Druckerwechsel und Bereinigung nicht mehr gewählter Einträge prüfen. |
 | Firmwareberichte | Teilweise · Temperaturen, Lüfter und Auftragsphasen. Einzelne Kalibrierungs- und Filamentschritte werden angezeigt. Detaillierte Kalibrierwerte, OTA, Materialwege, Licht, Eigenschaften und Datei-Quittungen getrennt verarbeiten. Keine erfundenen Zustände bei unbekannten Codes. |
 | Optionen | Teilweise · MQTT und Geräteauswahl. Vier Trocknungsvorgaben in der Card. Diagnoseaufnahme, Debug-Optionen und Card-Konfiguration fehlen. |
 | Dashboard | Teilweise · eingebaute Card, Editor, Status, Offline-Anzeige, Verbindungsdiagnose, Deutsch und Englisch. Dateimanager und Materialzuordnung in der Card. Panel, Einzelgeräteansicht und Nebenansicht fehlen. Die Card bietet bereits Modellvergrößerung, Druckbild, Verlauf und eine vergrößerbare HA-Kameraansicht. |
 | Installation und Ablösung | Teilweise · ein Paket, Versionsabgleich und Installation ohne V1. Marketplace-Validierung, Upgrade, Übersetzungen, bestehende Automationen und Dashboard-Zuordnung mit Rückweg testen. Keine Freigabe zur automatischen Änderung von V1. |
+
+### Upload und Dateiverwaltung
+
+Die Card sendet begrenzte Binärblöcke authentifiziert an HA. Sie benötigt Adminrechte und Rechte für die Druckerentität. Der temporäre Dateihandle gehört einer Sitzung. G-Code und signierte URLs bleiben außerhalb von Entitäten und SQLite. Dateiauswahl und Analyse lösen keinen Anbieter-Upload aus. Das Objektziel ist auf HTTPS bei S3 begrenzt. Die Integration folgt keinen Weiterleitungen und sendet dorthin keine Cloud-Anmeldeheader. Bei Übertragungsfehlern versucht sie, die Reservierung freizugeben. Ohne eindeutige Quittung keine automatische Wiederholung.
+
+Die Auswahl unterstützt G-Code und gzip-komprimierten G-Code. Vorschauen benötigen ein eingebettetes Bild. Modellcontainer und Resin-Dateien benötigen eigene Formatprüfungen. Auf Geräten ohne korrelierbare Löschquittung bleibt der Ausgang offen. Prüfe die Liste dort bei Bedarf erneut über die bestätigte Ordnerabfrage. WebSocket-, HTTP-, Transport- und Browser-Tests verwenden synthetische Dateien und simulierte Cloud- und Geräteantworten.
 
 ## Tests und Werkzeuge der Referenz
 

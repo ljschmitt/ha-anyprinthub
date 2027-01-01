@@ -433,7 +433,7 @@ def main():
         modal.locator(".fileRow").first.wait_for()
         assert modal.locator(".fileRow").count() == 2
         modal.locator("select").select_option("size")
-        modal.locator("input").fill("getriebe")
+        modal.locator("input[type=search]").fill("getriebe")
         assert modal.locator(".fileRow").count() == 1
         modal.locator(".fileTabs button").last.click()
         assert page.evaluate("orders.every(m=>['cloud','preview'].includes(m.action))")
@@ -455,6 +455,63 @@ def main():
         modal.locator("button.primary").click()
         assert page.evaluate("orders.filter(m=>m.action==='start' && m.confirmed && m.key==='test').length===1")
         page.keyboard.press("Escape")
+        page.evaluate("""() => {
+          const original=card.source.callWS;
+          card.source.fetchWithAuth=async(path,init)=>{
+            if(path!=="/api/anyprinthub/transfer"||init.headers["X-Transfer"]!=="upload") throw Error();
+            return {ok:true,json:async()=>({received:Number(init.headers["X-Offset"])+init.body.size})};
+          };
+          card.source.callWS=async m=>{
+            if(m.action==="begin"||m.action==="inspect"){
+              orders.push(m);
+              return {key:"upload",size:3520896,name:"Planetengetriebe.gcode",grams:26.3};
+            }
+            if(m.action==="delete_review"){
+              orders.push(m);
+              return {name:"Test.gcode",source:"cloud",ticket:"remove"};
+            }
+            if(m.action==="review"&&m.key==="upload"){
+              orders.push(m);
+              return {name:"Planetengetriebe.gcode",source:"upload",model:"Kobra X",ticket:"print",
+                options:m.options,slots:m.slots,estimate:{grams:26.3,cost:0.526,rows:[{slot:1,color:[25,178,180],material:"PLA",grams:26.3,remaining:625,after:598.7,cost:0.526}]}};
+            }
+            return original(m);
+          };
+          orders.length=0;
+        }""")
+        card.locator("button.files").click()
+        modal.locator(".fileDrop").wait_for()
+        assert modal.locator(".view").evaluate("el=>el.scrollWidth<=el.clientWidth")
+        modal.locator(".fileRow").last.click()
+        modal.get_by_text("Datei löschen", exact=True).click()
+        modal.locator("button.danger").wait_for()
+        assert modal.locator("button.danger").is_disabled()
+        modal.get_by_text("Abbrechen",exact=True).click()
+        modal.locator("input[type=file]").set_input_files({
+            "name":"demo.gcode","mimeType":"text/plain","buffer":b"G1 X3 E1"})
+        modal.locator(".spoolChoice button").first.click()
+        modal.locator("button.primary").click()
+        modal.locator(".quote").wait_for()
+        assert "Türkis" in modal.locator(".quote").inner_text() and "PLA" in modal.locator(".quote").inner_text()
+        assert "0,53" in modal.inner_text() and "598,7" in modal.inner_text()
+        assert modal.locator(".view").evaluate("el=>el.scrollWidth<=el.clientWidth")
+        assert modal.locator("button.primary").is_disabled()
+        modal.get_by_text("Zurück",exact=True).click()
+        modal.get_by_text("In Cloud speichern",exact=True).click()
+        assert page.evaluate("orders.every(m=>!['save','start','delete'].includes(m.action))")
+        modal.get_by_text("Jetzt hochladen",exact=True).click()
+        modal.get_by_text("In der Cloud gespeichert").wait_for()
+        assert page.evaluate("orders.at(-1).action==='save' && orders.at(-1).confirmed")
+        page.keyboard.press("Escape")
+        card.locator("button.files").click()
+        modal.locator(".fileDrop").evaluate("""el=>{
+          const dataTransfer=new DataTransfer();
+          dataTransfer.items.add(new File(["G1 X1 E1"],"cube.gcode"));
+          el.dispatchEvent(new DragEvent("drop",{dataTransfer,cancelable:true}));
+        }""")
+        modal.locator(".spoolChoice button").first.wait_for()
+        page.keyboard.press("Escape")
+        assert page.evaluate("orders.at(-1).action==='abort'")
         page.evaluate("""() => {
           window.rollCalls=[];
           const slots=[[27,194,182],[255,157,49],[241,230,212],[117,124,242],[230,79,119],[139,152,162]].map((color,i)=>({

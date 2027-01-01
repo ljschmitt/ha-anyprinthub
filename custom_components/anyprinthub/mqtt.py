@@ -145,6 +145,9 @@ class Broker:
             body = json.loads(message.payload)
             kind = _message_kind(body) if isinstance(body, dict) else "invalid"
             if kind == "file" and not getattr(message, "retain", False):
+                if deleted := files.delete_report(body):
+                    self._emit("deleted", pid, deleted, kind)
+                    return
                 if listing := files.directory_report(body):
                     self._emit("files", pid, listing, kind)
                     return

@@ -6,6 +6,25 @@ const sources = hass => Object.values(hass?.states ?? {}).filter(
 const german = hass => (hass?.language || "en").startsWith("de");
 const label = (hass, de, en) => german(hass) ? de : en;
 
+
+// Approximate color names aid navigation. The swatch and its tooltip retain exact RGB.
+function filamentColor(rgb,tr) {
+  if(!Array.isArray(rgb)||rgb.length!==3||!rgb.every(v=>Number.isInteger(v)&&v>=0&&v<=255))
+    return tr("Farbe offen","Unknown color");
+  const [r,g,b]=rgb, lo=Math.min(...rgb), hi=Math.max(...rgb), d=hi-lo;
+  if(hi<34) return tr("Schwarz","Black");
+  if(d<18 || d<hi*.1) return hi>227?tr("Weiß","White"):hi<89?tr("Dunkelgrau","Dark gray"):tr("Grau","Gray");
+  const hue=((hi===r?(g-b)/d:hi===g?2+(b-r)/d:4+(r-g)/d)*60+360)%360;
+  if(hue<15 || hue>=345) return lo>125?tr("Rosa","Pink"):tr("Rot","Red");
+  if(hue<47) return hi<175?tr("Braun","Brown"):lo>155?tr("Beige","Beige"):tr("Orange","Orange");
+  if(hue<70) return tr("Gelb","Yellow");
+  if(hue<158) return tr("Grün","Green");
+  if(hue<192) return tr("Türkis","Teal");
+  if(hue<255) return tr("Blau","Blue");
+  if(hue<295) return tr("Violett","Purple");
+  return tr("Pink","Pink");
+}
+
 // Static, local line art. The adjacent text also labels each symbol for assistive technology.
 const artwork = {
   plus:"M4 12h16M12 4v16", chevron:"m9 6 6 6-6 6",
@@ -48,6 +67,8 @@ const artwork = {
   light: "M9 17c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9ZM10 21h4",
   level: "M3 19h18M3 5v9h18V5M7 9h10M12 5v4",
   files: "M2 5h8l2 3h10v12H2Z",
+  upload: "M12 16V3M6 9l6-6 6 6M3 15v5h18v-5",
+  trash: "M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7",
   color: "M12 10a4 4 0 1 1 0-8 4 4 0 0 1 0 8ZM10 16a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM22 16a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"
 };
 function icon(key) {
@@ -693,6 +714,7 @@ class AnyPrintHubCard extends HTMLElement {
     this.modal = null;
     this.stream = null;
     document.removeEventListener("visibilitychange", this.visibility);
+    modal.onDismiss?.();
     modal.close();
     modal.remove();
     this.shadowRoot.querySelector(modal.origin || "button." + modal.dataset.action)?.focus({preventScroll:true});
@@ -741,7 +763,7 @@ class AnyPrintHubCard extends HTMLElement {
     const grams=n=>fmt(n,2)+" g";
     const cost=n=>n.toLocaleString(this.source.language,{style:"currency",currency:"EUR"});
     const source=s=>s.source==="ace"?"ACE":s.source==="external"?tr("Extern","External"):tr("Intern","Internal");
-    const slotName=s=>source(s)+" "+s.slot+" · "+s.material;
+    const slotName=s=>source(s)+" "+s.slot+" · "+s.material+" · "+filamentColor(s.color,tr);
     const button=(parent,text,click,symbol,cls="")=>{
       const b=add(parent,"button",text);
       b.type="button"; b.className=cls; b.onclick=click;
@@ -751,6 +773,7 @@ class AnyPrintHubCard extends HTMLElement {
     const reset=()=>{body.replaceChildren();body.scrollTop=0;};
     const coil=(node,s,r)=>{
       const wheel=add(node,"span"); wheel.className="rollWheel";
+      if(s.color) wheel.title=filamentColor(s.color,tr)+" · RGB "+s.color.join(", ");
       wheel.style.setProperty("--thread",s.color?"rgb("+s.color.join(",")+")":"#83939f");
       wheel.style.setProperty("--level",(r?100*r.remaining/r.capacity:100)+"%");
       add(wheel,"b",s.slot??"");
@@ -856,7 +879,7 @@ class AnyPrintHubCard extends HTMLElement {
       const text=add(heading,"div");
       add(text,"b",r?r.name:slotName(s));
       if(r){
-        add(text,"small",r.material+" · #"+r.id.toUpperCase()+(r.tagged?" · RFID":""));
+        add(text,"small",r.material+" · "+filamentColor(r.color,tr)+" · #"+r.id.toUpperCase()+(r.tagged?" · RFID":""));
         const bar=add(body,"progress");bar.max=r.capacity;bar.value=r.remaining;
         bar.setAttribute("aria-label",tr("Restgewicht","Remaining weight"));
         badge(body,r);
@@ -946,10 +969,12 @@ class AnyPrintHubCard extends HTMLElement {
         if (p.isConnected) { reset(); done(result); }
       } catch(error) {
         if (!p.isConnected) return;
-        p.textContent = action==="start" ? tr("Start unbestätigt. Prüfe den Drucker, bevor du es erneut versuchst.","Start unconfirmed. Check the printer before trying again.") :
+        p.textContent = action==="delete" ? tr("Löschen unbestätigt. Lade die Dateiliste neu.","Deletion unconfirmed. Reload the file list.") :
+          action==="start" ? tr("Start unbestätigt. Prüfe den Drucker, bevor du es erneut versuchst.","Start unconfirmed. Check the printer before trying again.") :
           error?.code==="unauthorized" ? tr("Für die Kontodateien sind Administratorrechte nötig.","Account files require administrator access.") :
           action==="directory" ? tr("Keine passende Ordnerantwort. Prüfe MQTT und das Laufwerk.","No matching directory response. Check MQTT and the drive.") :
           tr("Daten nicht verfügbar oder geändert. Lade die Dateiliste neu.","Unavailable or changed data. Reload the file list.");
+        if (source==="upload") {button(body,tr("Zur Cloud","Back to cloud"),backCloud,"cloud");return;}
         if (action!=="start" && error?.code!=="unauthorized") {
           if(action==="cloud") { listing={items:[],path:"/"}; tabs(); }
           else button(body,tr("Zur Cloud","Back to cloud"),cloud,"cloud");
@@ -959,13 +984,14 @@ class AnyPrintHubCard extends HTMLElement {
     const format = size => {
       if (size==null) return "";
       const i=Math.min(4,Math.floor(Math.log(Math.max(1,size))/Math.log(1024)));
-      return Number((size/1024**i).toFixed(1))+" "+["B","KiB","MiB","GiB","TiB"][i];
+      return (size/1024**i).toLocaleString(this.source.language,{maximumFractionDigits:1})+" "+["B","KiB","MiB","GiB","TiB"][i];
     };
     const date = n => n ? new Date(n*1000).toLocaleDateString(this.source.language) : "";
     const join = parts => parts.filter(Boolean).join(" · ");
     const dot = (parent,rgb) => {
       if (!rgb) return;
       const d=add(parent,"span");
+      d.title=filamentColor(rgb,tr)+" · RGB "+rgb.join(", ");
       d.className="chipColor"; d.style.backgroundColor="rgb("+rgb.join(",")+")";
       parent.prepend(d);
     };
@@ -983,7 +1009,7 @@ class AnyPrintHubCard extends HTMLElement {
         box.replaceChildren();
         const img=add(box,"img");
         img.alt=""; img.src="data:image/png;base64,"+image;
-        if (!small && source!=="cloud") add(box,"small",tr("Vorschau aus dem Verlauf","Preview from history"));
+        if (!small && ["usb","local"].includes(source)) add(box,"small",tr("Vorschau aus dem Verlauf","Preview from history"));
       } catch { /* Optional illustration. */ }
     };
     let source="cloud", listing, search="", sort="date", reverse=true;
@@ -993,6 +1019,186 @@ class AnyPrintHubCard extends HTMLElement {
         const b=button(nav,v,()=>k==="cloud"?cloud():folder(k),k==="local"?"files":k);
         b.setAttribute("aria-pressed",String(source===k));
       }
+    };
+    let transfer=null;
+    const discard=async()=>{
+      const tx=transfer;
+      if(!tx) return;
+      transfer=null;
+      tx.controller.abort();
+      if(tx.key) await request("abort",{key:tx.key}).catch(()=>{});
+    };
+    this.modal.onDismiss=()=>{void discard();};
+    const backCloud=()=>{discard().then(cloud);};
+    const meter=(name,text,tx)=>{
+      reset();
+      add(body,"h3",name);
+      const status=add(body,"p",text); status.setAttribute("role","status");
+      const bar=add(body,"progress"); bar.max=tx.size;bar.value=0;
+      bar.setAttribute("aria-label",text);
+      const label=add(body,"small","0 %");
+      const cancel=button(body,tr("Abbrechen","Cancel"),async()=>{
+        cancel.disabled=true;
+        const remote=tx.remote;
+        await discard();
+        if(!body.isConnected) return;
+        reset();
+        add(body,"p",remote?tr("Abbruch angefordert. Falls die Übertragung bereits abgeschlossen war, prüfe die Cloud und den Druckstatus.","Cancellation requested. If already complete, check the cloud and print status."):tr("Abgebrochen","Cancelled"));
+        button(body,tr("Zur Cloud","Back to cloud"),cloud,"cloud");
+      },"close");
+      return (sent,phase)=>{
+        bar.value=sent;
+        label.textContent=Math.floor(sent*100/tx.size)+" % · "+format(sent)+" / "+format(tx.size);
+        if(phase==="claiming"||phase==="closed"){
+          cancel.disabled=true;
+          status.textContent=tr("Übertragung wird abgeschlossen …","Finalizing transfer …");
+        }
+        if(phase==="analyzing") status.textContent=tr("G-Code wird lokal geprüft …","Analyzing G-code locally …");
+      };
+    };
+    const transferError=async(tx,err)=>{
+      if(tx!==transfer || !body.isConnected) return;
+      const remote=tx.remote;
+      await discard();
+      reset();
+      add(body,"p",err?.code==="no_space"?tr("Cloud-Speicher reicht nicht aus.","Insufficient cloud storage."):
+        remote?tr("Vorgang unbestätigt. Prüfe Cloud und Druckstatus, bevor du es erneut versuchst.","Unconfirmed. Check cloud and printer status before trying again."):
+        tr("Datei konnte nicht geprüft werden. Wähle druckfertigen G-Code mit Extrusionsbewegungen.","Cannot analyze file. Choose print-ready G-code with extrusion moves.")).setAttribute("role","alert");
+      button(body,tr("Zur Cloud","Back to cloud"),cloud,"cloud");
+    };
+    const send=async(action,ticket)=>{
+      const tx=transfer;
+      if(!tx||tx.remote) return;
+      tx.remote=true;
+      const update=meter(tx.name,action==="save"?tr("In Cloud speichern","Saving to cloud"):tr("Temporär übertragen","Uploading temporarily"),tx);
+      let waiting=false;
+      const timer=setInterval(async()=>{
+        if(waiting || transfer!==tx) return;
+        waiting=true;
+        try{
+          const state=await request("progress",{key:tx.key});
+          update(state.sent,state.phase);
+        }catch{/* Final result is authoritative. */}
+        finally{waiting=false;}
+      },500);
+      try {
+        await request(action,{key:ticket,confirmed:true});
+        if(transfer!==tx || !body.isConnected) return;
+        transfer=null;
+        reset();
+        add(body,"h3",action==="save"?tr("In der Cloud gespeichert","Saved to cloud"):tr("Druckauftrag angenommen","Print order accepted"));
+        add(body,"p",action==="save"?tx.name:tr("Prüfe den Druckstatus in der Card.","Check print status on the card."));
+        button(body,tr("Zur Cloud","Back to cloud"),cloud,"cloud");
+      } catch(err){await transferError(tx,err);}
+      finally{clearInterval(timer);}
+    };
+    const saveDialog=(item,detail)=>{
+      reset();
+      add(body,"h3",tr("In der Cloud speichern?","Save to cloud?"));
+      add(body,"b",item.name);
+      add(body,"p",format(item.size)+" · "+tr("Die Datei bleibt im Anycubic-Konto. Es wird kein Druck gestartet.","The file stays in your Anycubic account. No print will start."));
+      button(body,tr("Jetzt hochladen","Upload now"),()=>send("save",item.key),"upload","primary");
+      button(body,tr("Zurück","Back"),()=>prepare(item,detail));
+    };
+    const analyze=async file=>{
+      if(!file || transfer) return;
+      if(!/\.gcode(?:\.gz)?$/i.test(file.name) || !file.size || file.size>104857600) {
+        const warning=body.querySelector(".dropHint");
+        if(warning) warning.textContent=tr("Nur .gcode oder .gcode.gz bis 100 MiB.","Choose .gcode or .gcode.gz up to 100 MiB.");
+        return;
+      }
+      const tx={size:file.size,name:file.name,controller:new AbortController()};
+      transfer=tx;
+      const update=meter(file.name,tr("An Home Assistant übertragen","Transferring to Home Assistant"),tx);
+      try {
+        const result=await request("begin",{name:file.name,size:file.size});
+        tx.key=result.key;
+        if(transfer!==tx){await request("abort",{key:tx.key});return;}
+        for(let offset=0;offset<file.size;){
+          const block=file.slice(offset,offset+524288);
+          const response=await this.source.fetchWithAuth("/api/anyprinthub/transfer",{method:"POST",
+            headers:{"X-Transfer":tx.key,"X-Offset":String(offset),"Content-Type":"application/octet-stream"},
+            body:block,signal:tx.controller.signal});
+          if(!response.ok || (await response.json()).received!==offset+block.size) throw Error();
+          offset+=block.size;
+          update(offset);
+        }
+        update(file.size,"analyzing");
+        const item=await request("inspect",{key:tx.key});
+        const detail=await request("detail",{key:tx.key});
+        if(transfer===tx && body.isConnected){source="upload";prepare(item,detail);}
+      } catch(err){await transferError(tx,err);}
+    };
+    const dropzone=()=>{
+      const input=add(body,"input");
+      input.type="file";input.hidden=true;input.accept=".gcode,.gcode.gz,.gz";
+      input.onchange=()=>analyze(input.files[0]);
+      const zone=button(body,"",()=>input.click(),"upload","fileDrop");
+      const text=add(zone,"span");
+      add(text,"b",tr("G-Code wählen oder hier ablegen","Choose or drop G-code"));
+      add(text,"small",tr("Lokal in HA prüfen · bis 100 MiB","Analyze locally in HA · up to 100 MiB")).className="dropHint";
+      zone.ondragover=e=>{e.preventDefault();zone.classList.add("drag");};
+      zone.ondragleave=()=>zone.classList.remove("drag");
+      zone.ondrop=e=>{
+        e.preventDefault();zone.classList.remove("drag");
+        if(e.dataTransfer.files.length===1) analyze(e.dataTransfer.files[0]);
+        else text.querySelector("small").textContent=tr("Bitte eine Datei auswählen.","Choose one file.");
+      };
+    };
+    const remove=item=>run("delete_review",{key:item.key},result=>{
+      add(body,"h3",tr("Datei endgültig löschen?","Permanently delete file?"));
+      add(body,"b",result.name);
+      add(body,"p",join([names[result.source],result.source!=="cloud" && result.path,format(result.size)]));
+      add(body,"p",result.source==="cloud"?tr("Die Datei wird aus dem gesamten Anycubic-Konto entfernt.","Removes this file from the entire Anycubic account."):
+        tr("Sendet eine Ordnerabfrage und bei Übereinstimmung einen Löschbefehl an den Drucker.","Requests the folder again and sends a delete order if the file matches."));
+      const label=add(body,"label",tr("Ich habe Datei und Speicherort geprüft.","I checked the file and storage location."));
+      const check=add(label,"input");check.type="checkbox";
+      const yes=button(body,tr("Endgültig löschen","Delete permanently"),()=>{
+        if(!check.checked || yes.disabled) return;
+        yes.disabled=true;
+        run("delete",{key:result.ticket,confirmed:true},()=>{
+          listing.items=listing.items.filter(x=>x.key!==item.key);
+          add(body,"p",tr("Datei gelöscht","File deleted"));
+          button(body,tr("Zur Liste","Back to list"),source==="cloud"?cloud:list,"files");
+        });
+      },"trash","danger");
+      yes.disabled=true;
+      check.onchange=()=>{yes.disabled=!check.checked;};
+      button(body,tr("Abbrechen","Cancel"),list);
+    });
+    const estimate=(result,detail)=>{
+      const quote=result.estimate;
+      if(!quote) return;
+      const grams=n=>n.toLocaleString(this.source.language,{maximumFractionDigits:2})+" g";
+      const eur=n=>n.toLocaleString(this.source.language,{style:"currency",currency:"EUR"});
+      const panel=add(body,"section"); panel.className="quote";
+      const title=add(panel,"div"); title.className="quoteTop";
+      add(title,"b",tr("Materialbedarf","Material needed"));
+      add(title,"strong",quote.cost==null?tr("Kosten offen","Cost unknown"):"≈ "+eur(quote.cost));
+      for(const row of quote.rows){
+        const s=detail.slots.find(x=>x.slot===row.slot);
+        const rgb=row.color||s?.color;
+        const line=add(panel,"div");line.className="quoteLine";
+        const swatch=add(line,"span"); swatch.className="quoteReel";
+        swatch.append(icon("reel"));
+        if(rgb) {
+          swatch.style.color="rgb("+rgb.join(",")+")";
+          swatch.title="RGB "+rgb.join(", ");
+        }
+        const info=add(line,"div");
+        add(info,"b","Slot "+row.slot+" · "+(row.material||s?.material||tr("Material offen","Unknown material")));
+        const indices=result.slots.flatMap((n,i)=>n===row.slot?[i+1]:[]);
+        const group=s?.source==="ace"?"ACE":s?.source==="internal"?tr("Intern","Internal"):tr("Extern","External");
+        add(info,"small",join([filamentColor(rgb,tr),group,result.slots.length>1&&tr("Farbe ","Color ")+indices.join(", ")]));
+        const values=add(line,"div");values.className="quoteAmount";
+        add(values,"b",row.grams==null?"—":grams(row.grams));
+        if(quote.rows.length>1) add(values,"small",row.cost!=null?eur(row.cost):"—");
+        const after=add(line,"small",row.after==null?tr("Restmenge offen","Remaining amount unknown"):
+          row.after<0?tr("Es fehlen ","Short by ")+grams(-row.after):tr("Rest nach Druck ca. ","Approx. left after print ")+grams(row.after));
+        after.className="balance"+(row.low?" rollLow":"");
+      }
+      if(quote.rows.length!==1 && quote.grams!=null) add(panel,"b",tr("Gesamt ","Total ")+grams(quote.grams));
+      if(quote.cost==null) add(panel,"small",tr("Gewicht oder Rollenpreis fehlt.","Missing weight or spool price."));
     };
     const loaded = result => { listing={...result,source}; search=""; list(); };
     const cloud = () => { source="cloud"; run("cloud",{},loaded); };
@@ -1012,6 +1218,7 @@ class AnyPrintHubCard extends HTMLElement {
     const list = () => {
       reset(); tabs();
       const {items,space,path}=listing;
+      if(source==="cloud") dropzone();
       if (source==="cloud" && space?.total_bytes && space.used_bytes!=null) {
         add(body,"p",format(space.used_bytes)+" / "+format(space.total_bytes));
         const bar=add(body,"progress");
@@ -1065,26 +1272,37 @@ class AnyPrintHubCard extends HTMLElement {
     };
     const prepare = (item,detail,chosen=[],options={}) => {
       reset();
-      button(body,"‹ "+tr("Dateien","Files"),list);
+      this.modal.querySelector("header strong").textContent=tr("Dateien","Files");
+      const localUpload=source==="upload";
+      button(body,"‹ "+tr("Dateien","Files"),localUpload?backCloud:list);
       const hero=add(body,"section"); hero.className="fileHeader";
       picture(hero,item,false);
       const info=add(hero,"div");
       add(info,"b",item.name);
-      add(info,"small",join([names[source],format(item.size),date(item.date)]));
+      add(info,"small",join([localUpload?tr("Lokal geprüft","Analyzed locally"):names[source],format(item.size),date(item.date)]));
       const mins=Math.ceil(detail.seconds/60);
       add(info,"p",join([mins && (Math.floor(mins/60)+" h "+mins%60+" min"),detail.material,
         detail.grams && "≈ "+detail.grams.toLocaleString(this.source.language,{maximumFractionDigits:2})+" g",
         detail.meters && detail.meters.toLocaleString(this.source.language)+" m",detail.dimensions && detail.dimensions.map(n=>Number(n.toFixed(1))).join(" × ")+" mm"]));
-      add(body,"h3",detail.model||tr("Druckvorbereitung","Print preparation"));
+      if(localUpload) {
+        button(body,tr("In Cloud speichern","Save to cloud"),()=>saveDialog(item,detail),"cloud");
+        add(body,"h3",tr("Direktdruck","Direct print")+" · "+(detail.model||""));
+        add(body,"small",tr("Erst beim Start wird die Datei temporär zu Anycubic übertragen. Der Druckauftrag fordert die automatische Löschung an.","Only starting the print uploads the file temporarily to Anycubic. The print order requests automatic deletion."));
+        if(!detail.target) add(body,"p",tr("Kein eindeutiges Modell im G-Code. Prüfe das Slicer-Profil.","No clear model in G-code. Check the slicer profile."));
+      } else {
+        add(body,"h3",detail.model||tr("Druckvorbereitung","Print preparation"));
+      }
       if(detail.reason) {
         const why={format:tr("Keine druckfertige G-Code-Datei.","Not a print-ready G-code file."),
           model:tr("Druckermodell passt nicht oder ist unklar.","Printer model is incompatible or unknown."),
           slots:tr("Keine passende Spulenbelegung verfügbar.","No suitable filament layout available."),
           metadata:tr("Dateidaten nicht verifizierbar.","File details cannot be verified."),
           busy:tr("Drucker nicht bereit oder nicht unterstützt.","Printer unavailable or unsupported.")};
-        add(body,"p",why[detail.reason]); return;
+        add(body,"p",why[detail.reason]);
+        if(!localUpload) button(body,tr("Datei löschen","Delete file"),()=>remove(item),"trash","removeFile");
+        return;
       }
-      const slotName=s=>join([(s.source==="ace"?"ACE":tr("Intern","Internal"))+" "+s.slot,s.material]);
+      const slotName=s=>join([(s.source==="ace"?"ACE":tr("Intern","Internal"))+" "+s.slot,s.material,filamentColor(s.color,tr)]);
       const paints=detail.paints;
       const mapping=add(body,"div");
       const render = () => {
@@ -1097,18 +1315,21 @@ class AnyPrintHubCard extends HTMLElement {
         const count=paints.length||Math.max(1,chosen.length);
         for(let i=0;i<count;i++){
           const paint=paints[i];
-          const title=add(mapping,"h4",join([tr("Farbe ","Color ")+(i+1),paint?.material,paint?.grams && paint.grams.toLocaleString(this.source.language,{maximumFractionDigits:2})+" g"]));
+          const title=add(mapping,"h4",join([tr("Farbe ","Color ")+(i+1),paint?.material,paint?.color && filamentColor(paint.color,tr),paint?.grams && paint.grams.toLocaleString(this.source.language,{maximumFractionDigits:2})+" g"]));
           dot(title,paint?.color);
           const choices=add(mapping,"div"); choices.className="spoolChoice";
           for (const s of detail.slots) {
-            const b=button(choices,slotName(s),()=>{chosen[i]=s.slot;render();validate();});
+            const b=button(choices,"",()=>{chosen[i]=s.slot;render();validate();});
+            const name=add(b,"span");
+            add(name,"b",(s.source==="ace"?"ACE":tr("Intern","Internal"))+" "+s.slot+" · "+s.material);
+            add(name,"small",filamentColor(s.color,tr));
             b.setAttribute("aria-pressed",String(chosen[i]===s.slot));
             b.disabled=!!paint?.material && paint.material.toLowerCase()!==s.material.toLowerCase();
             dot(b,s.color);
             if(Number.isFinite(s.remaining_g)) {
               const need=paints.reduce((sum,p,n)=>sum+((n===i||chosen[n]===s.slot)?p.grams||0:0),0);
               const label=(need>s.remaining_g?"⚠ ":"")+s.remaining_g.toLocaleString(this.source.language)+" g";
-              add(b,"small",label).className=need>s.remaining_g||s.low?"rollLow":"";
+              add(name,"small",label).className=need>s.remaining_g||s.low?"rollLow":"";
             }
             if(chosen[i]===s.slot) b.append(icon("yes"));
           }
@@ -1126,35 +1347,46 @@ class AnyPrintHubCard extends HTMLElement {
       }
       if(detail.options.includes("flow_calibration")) add(body,"small",tr("Flusskalibrierung je nach Firmware.","Flow calibration depends on firmware."));
       const review = result => {
-        add(body,"h3",tr("Druck prüfen","Review print"));
-        add(body,"b",result.name);
-        add(body,"p",join([result.model,this.source.states[entity_id]?.attributes?.friendly_name,
-          names[result.source],result.source!=="cloud" && result.path]));
-        for(const [i,n] of result.slots.entries()) {
+        this.modal.querySelector("header strong").textContent=tr("Druck prüfen","Review print");
+        const meta=add(body,"div");meta.className="printMeta";
+        meta.append(icon("cube"));
+        const info=add(meta,"div");
+        add(info,"b",result.name);
+        const printer=this.source.states[entity_id]?.attributes?.friendly_name;
+        add(info,"small",join([result.model,printer!==result.model && printer,
+          localUpload?tr("Temporärer Cloud-Upload","Temporary cloud upload"):names[result.source],
+          ["local","usb"].includes(result.source) && result.path]));
+        estimate(result,detail);
+        if(!result.estimate) for(const [i,n] of result.slots.entries()) {
           const s=detail.slots.find(x=>x.slot===n);
           dot(add(body,"h4",(i+1)+" → "+slotName(s)),s.color);
         }
-        for(const n of new Set(result.slots)){
-          const s=detail.slots.find(x=>x.slot===n);
-          const need=paints.reduce((sum,p,i)=>sum+(result.slots[i]===n?p.grams||0:0),0);
-          if(Number.isFinite(s.remaining_g) && need>s.remaining_g)
-            add(body,"b",tr("Zu wenig Material in Slot ","Not enough filament in slot ")+n).className="rollLow";
-        }
         const enabled=Object.keys(result.options).filter(k=>result.options[k]);
-        add(body,"p",enabled.map(k=>titles[k]).join(" · ")||tr("Standardoptionen","Default options"));
-        add(body,"small",tr("Bestätigung gilt 60 Sekunden.","Confirmation expires in 60 seconds."));
+        const chips=add(body,"div");chips.className="printOptions";
+        if(mins) add(chips,"span",Math.floor(mins/60)+" h "+mins%60+" min").prepend(icon("clock"));
+        for(const k of enabled) add(chips,"span",titles[k]).prepend(icon("yes"));
+        if(!enabled.length) add(chips,"span",tr("Standardoptionen","Default options"));
+        if(result.estimate?.shortage){
+          add(body,"p",tr("Material reicht nicht. Wähle eine andere Rolle oder korrigiere den Bestand.","Not enough material. Choose another spool or correct the inventory."));
+          button(body,tr("Zurück","Back"),()=>prepare(item,detail,chosen,options));
+          return;
+        }
         const label=add(body,"label",tr("Druckbett frei, Datei und Material für diesen Drucker geprüft.","Build plate clear, file and material checked for this printer."));
         const check=add(label,"input"); check.type="checkbox";
+        label.className="safety";
         const start=button(body,tr("Druck jetzt starten","Start print now"),()=>{
           if (!check.checked || start.disabled) return;
           start.disabled=true;
+          if(localUpload) {send("start",result.ticket);return;}
           run("start",{key:result.ticket,confirmed:true},()=>add(body,"p",tr("Auftrag angenommen. Prüfe den Druckstatus in der Card.","Order accepted. Check print status on the card.")));
         },"yes","primary");
         start.disabled=true;
+        add(body,"small",tr("Bestätigung gilt 60 Sekunden.","Confirmation expires in 60 seconds.")).className="confirmTime";
         check.onchange=()=>{start.disabled=!check.checked;};
         button(body,tr("Zurück","Back"),()=>prepare(item,detail,chosen,options));
       };
       const next=button(body,tr("Zusammenfassung","Review print"),()=>run("review",{key:item.key,slots:chosen,options},review),"yes","primary");
+      if(!localUpload) button(body,tr("Datei löschen","Delete file"),()=>remove(item),"trash","removeFile");
       const validate=()=>{next.disabled=detail.mapped && Array.from({length:paints.length||Math.max(1,chosen.length)},(_,i)=>chosen[i]).some(n=>!n);};
       validate();
     };
@@ -1451,6 +1683,38 @@ class AnyPrintHubCard extends HTMLElement {
         dialog .fileTabs button { flex-direction:column; padding:7px 3px; font-size:.82rem; }
         .library .fileTools select { max-width:90px; }
       }
+      dialog .library .fileDrop { border:1.5px dashed var(--primary-color,#1688ab); gap:13px;
+        padding:15px 9px; text-align:left; background:color-mix(in srgb,var(--primary-color,#1688ab) 7%,transparent); }
+      dialog .fileDrop svg { width:27px; height:27px; color:var(--primary-color,#1688ab); }
+      dialog .library .fileDrop.drag { background:color-mix(in srgb,var(--primary-color,#1688ab) 20%,transparent); }
+      dialog .library button.danger { color:white; background:#ab3038; }
+      dialog .library button.removeFile { color:var(--error-color,#c63640); background:none; }
+      .quote { padding:0 14px 12px; border-radius:14px; background:var(--secondary-background-color,#8881); }
+      .quoteTop,.printMeta,.printOptions { display:flex; gap:9px; align-items:center; flex-wrap:wrap; }
+      .quoteTop { justify-content:space-between; padding:13px 0; }
+      .quoteTop strong { margin:0; color:var(--primary-color,#1688ab); font-size:1.04rem; }
+      .quoteLine { display:grid; grid-template-columns:38px minmax(0,1fr) auto; align-items:center;
+        padding:13px 0 3px; border-top:1px solid var(--divider-color,#8885); gap:3px 9px; font-size:.94rem; }
+      .quoteLine .balance { grid-column:2/-1; margin:0; }
+      .quoteAmount { text-align:right; font-variant-numeric:tabular-nums; align-self:start; }
+      .quoteReel { width:37px; height:37px; border-radius:50%; display:grid; place-items:center;
+        background:var(--card-background-color,#fff); color:var(--secondary-text-color); }
+      .quoteReel svg { width:28px; height:28px; stroke-width:2.5; filter:drop-shadow(0 0 1px #5559); }
+      .printMeta { flex-wrap:nowrap; margin:16px 0; gap:12px; }
+      .printMeta > svg { width:32px; height:32px; color:var(--primary-color,#1688ab); }
+      .printOptions { margin-block:13px; font-size:.84rem; }
+      .printOptions span { display:inline-flex; gap:5px; align-items:center; border-radius:8px;
+        padding:5px 9px; background:color-mix(in srgb,var(--primary-color,#1688ab) 10%,transparent); }
+      .printOptions svg { width:16px; height:16px; color:var(--primary-color,#1688ab); }
+      dialog .library .safety { flex-direction:row-reverse; justify-content:flex-end; padding:14px 0 7px; font-size:.95rem; }
+      .library .confirmTime { text-align:center; margin:8px auto 0; }
+      .library input[type=file][hidden] { display:none; }
+      .library .spoolChoice small.rollLow,.library .quote small.rollLow { color:var(--warning-color,#bf6415); }
+      dialog .library .spoolChoice button { display:grid; grid-template-columns:20px minmax(0,1fr) 15px;
+        padding:9px 7px; grid-gap:6px; justify-content:stretch; align-items:center; }
+      dialog .library .spoolChoice button svg { width:16px; height:16px; }
+      dialog .library .spoolChoice button small { font-weight:400; }
+      dialog .library .spoolChoice button b { font-size:.84rem; }
       dialog .library .rollRow { display:grid; grid-template-columns:46px minmax(0,1fr) auto; gap:11px; text-align:left; }
       dialog .library .rollRow[hidden] { display:none; }
       .rollSearch { width:100%; padding:11px; margin-top:12px; font-size:16px; border:1px solid #8886;
@@ -1925,6 +2189,9 @@ class AnyPrintHubCard extends HTMLElement {
             } else {
               text.push(tr("Farbe unbekannt", "Color unknown"));
             }
+            const color=filamentColor(s.color,tr);
+            add(tile,"small",color);
+            text.push(color);
             const tracked=Number.isFinite(s.remaining_g) && s.capacity_g>0;
             if(tracked) {
               const amount=(s.estimated?"≈ ":"")+number.format(s.remaining_g)+" g";

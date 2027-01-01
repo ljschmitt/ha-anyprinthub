@@ -94,6 +94,24 @@ def cloud_item(row, page, model):
                 _id=file_id, _gcode=gcode, _page=page)
 
 
+def delete_report(body):
+    if (body.get("type") == "file" and body.get("action") in ("deleteLocal", "deleteUdisk")
+            and body.get("state") == "success" and str(body.get("code", 200)) == "200"):
+        data = body.get("data") if isinstance(body.get("data"), dict) else {}
+        msgid = body.get("msgid") or data.get("msgid")
+        if type(msgid) in (str, int):
+            return ("local" if body["action"] == "deleteLocal" else "usb", str(msgid))
+
+
+def delete_order(pid, source, path, item):
+    if item["folder"] or not valid_name(item["name"]):
+        raise ValueError
+    order = directory_order(pid, source, path)
+    order["order_id"] = 104 if source == "local" else 102
+    order["data"].update(filename=item["name"], filetype=-1)
+    return order
+
+
 def directory_report(body):
     source = ACTIONS.get(body.get("action")) if isinstance(body.get("action"), str) else None
     data = body.get("data")
@@ -158,9 +176,10 @@ def start_order(pid, source, path, item, view, chosen, options):
             or bool(chosen) != view["mapped"]):
         raise ValueError
     settings = {"ai_detect": 0, "camera_timelapse": 0, **{k: int(v) for k, v in options.items()}}
-    data = dict(filetype=SOURCES[source], file_key="", file_name="", task_settings=settings)
-    if source == "cloud":
-        data.update(file_id=item["_id"], hollow_param=None, is_delete_file=0, matrix="", project_type=1,
+    data = dict(filetype=0 if source == "upload" else SOURCES[source], file_key="", file_name="", task_settings=settings)
+    if source in ("cloud", "upload"):
+        data.update(file_id=item.get("_id") if source == "upload" else item["_id"],
+                    hollow_param=None, is_delete_file=int(source == "upload"), matrix="", project_type=1,
                     punching_param=None, slice_param=None, slice_size=None, template_id=0)
     else:
         directory_order(pid, source, path)

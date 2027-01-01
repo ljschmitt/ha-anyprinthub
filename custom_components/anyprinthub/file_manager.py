@@ -10,6 +10,7 @@ import time
 from . import archive, files
 from .cloud import CloudError
 from .image import load_picture
+from .transfer import Transfer
 from .telemetry import ACTIVE, PREPARATION
 
 
@@ -30,6 +31,7 @@ class Browser:
     page: int = 0
     more: bool = True
     space: dict = field(default_factory=dict)
+    deletion: tuple | None = None
     selected: tuple | None = None
     review: tuple | None = None
     expires: float = field(default_factory=lambda: time.monotonic() + 600)
@@ -49,17 +51,24 @@ class FileManager:
         self.rt = runtime
         self.browsers = {}
         self.pending = {}
+        self.deletions = {}
+        self.transfer = None
         self.cooldown = {}
         self.images = asyncio.Semaphore(3)
         self.timer = None
 
     def disconnect(self):
+        for _, queue in self.deletions.values():
+            if not queue.full():
+                queue.put_nowait(None)
         for _, _, queue in self.pending.values():
             if not queue.full():
                 queue.put_nowait(None)
 
-    def close(self):
+    async def close(self):
         self.disconnect()
+        if self.transfer:
+            await self.transfer.close()
         self.browsers.clear()
         if self.timer:
             self.timer.cancel()
@@ -68,7 +77,10 @@ class FileManager:
         self.timer = None
         now = time.monotonic()
         self.browsers = {k: b for k, b in self.browsers.items() if b.expires > now}
-        if self.browsers:
+        tx = self.transfer
+        if tx and tx.expires <= now:
+            self.rt.hass.async_create_task(tx.close())
+        if self.browsers or (tx and tx.expires > now and tx.phase != "closed"):
             self.timer = asyncio.get_running_loop().call_later(60, self.expire)
 
     def receive(self, pid, report):
@@ -100,10 +112,10 @@ class FileManager:
                 and not (pid in rt._ace_pending and rt._ace_pending[pid][3] > time.monotonic())
                 and self.cooldown.get(pid, 0) <= time.monotonic())
 
-    async def directory(self, pid, browser, authorize):
+    async def directory(self, pid, browser, authorize, internal=False):
         rt = self.rt
         source, path = browser.source, browser.path
-        if (pid in self.pending or rt._lock.locked() or not self.ready(pid, True) or not authorize()
+        if (pid in self.pending or (rt._lock.locked() and not internal) or not self.ready(pid, True) or not authorize()
                 or source == "usb" and getattr(rt.current(pid).get("peripheral_usb"), "value", None) == "off"):
             raise ValueError
         queue = asyncio.Queue(4)
@@ -144,6 +156,8 @@ class FileManager:
                 pass
 
     async def preview(self, pid, item, small):
+        if "_image" in item:
+            return item["_image"]
         async with self.images:
             if "_id" in item:
                 picture = await load_picture(self.rt, item["_url"], small) if item["_url"] else None
@@ -166,10 +180,100 @@ class FileManager:
             view["reason"] = "busy"
         return view
 
+    def deleted(self, pid, report):
+        if pid in self.deletions:
+            source, queue = self.deletions[pid]
+            if report[0] == source and not queue.full():
+                queue.put_nowait(report[1])
+
+    async def remove(self, pid, browser, item, valid):
+        rt = self.rt
+        if rt._lock.locked() or not self.ready(pid) or pid in self.deletions:
+            raise ValueError
+        async with rt._lock:
+            rt._confirm(pid)
+            await rt._sync_account()
+            rt._notify()
+            if not valid() or not self.ready(pid):
+                raise ValueError
+            if browser.source == "cloud":
+                rows = await rt.api.file_page(item["_page"])
+                fresh, = [files.cloud_item(row, item["_page"], rt.profile(pid).model)
+                          for row in rows if isinstance(row, dict) and row.get("id") == item["_id"]]
+                if (not fresh or not valid() or not self.ready(pid)
+                        or any(fresh[k] != item[k] for k in ("name", "date", "size", "_gcode"))):
+                    raise ValueError
+                await rt.api.remove_file(item["_id"])
+                return
+            # Explicit confirmation covers re-listing this folder and one delete request.
+            check = Browser(browser.source, browser.route, browser.path)
+            await self.directory(pid, check, valid, internal=True)
+            if (not valid() or not self.ready(pid) or not self.ready(pid, True)
+                    or list(check.items.values()).count(item) != 1):
+                raise ValueError
+            queue = asyncio.Queue(4)
+            self.deletions[pid] = browser.source, queue
+            try:
+                order = files.delete_order(pid, browser.source, browser.path, item)
+                expected = await rt.api.file_order(order)
+                async with asyncio.timeout(12):
+                    while True:
+                        ack = await queue.get()
+                        if ack is None:
+                            raise ValueError
+                        if ack == expected:
+                            return
+            finally:
+                self.deletions.pop(pid, None)
+
+    async def transfer_action(self, identity, msg, authorize):
+        action = msg["action"]
+        pid = identity[1]
+        rt = self.rt
+        tx = self.transfer
+        if action == "begin":
+            if tx and tx.phase != "closed":
+                if tx.owner != identity or tx.phase in ("reserving", "sending", "claiming"):
+                    raise ValueError
+                await tx.close()
+            self.transfer = Transfer(rt, identity, authorize, msg["name"], msg["size"])
+            if not self.timer:
+                self.expire()
+            return {"key": self.transfer.key}
+        if not tx or tx.owner != identity or msg["key"] != tx.key:
+            raise ValueError
+        if action == "progress":
+            return {"phase": tx.phase, "sent": tx.sent}
+        if action == "abort":
+            await tx.close()
+            browser = self.browsers.get(identity)
+            if browser and browser.source == "upload" and tx.key in browser.items:
+                self.browsers.pop(identity, None)
+            return {}
+        if action == "save":
+            if msg.get("confirmed") is not True:
+                raise ValueError
+            browser = self.browsers.get(identity)
+            if not browser or browser.source != "upload" or tx.key not in browser.items:
+                raise ValueError
+            await tx.send(False)
+            return {"saved": True}
+        try:
+            item = await tx.inspect(rt.profile(pid).model)
+        except (ValueError, OSError):
+            await tx.close()
+            raise
+        browser = Browser("upload", dict(rt._routes.get(pid) or {}), more=False)
+        browser.items[tx.key] = item
+        self.browsers[identity] = browser
+        return dict(key=tx.key, **public(item))
+
     async def request(self, owner, pid, msg, authorize):
         rt = self.rt
         action = msg["action"]
         identity = owner, pid
+        if action in ("begin", "inspect", "save", "progress", "abort"):
+            return await self.transfer_action(identity, msg, authorize)
         b = self.browsers.get(identity)
         route = rt._routes.get(pid) or {}
         key = msg.get("key")
@@ -207,11 +311,34 @@ class FileManager:
         if action == "more" and b.source == "cloud":
             await self.page(pid, b)
             return b.listing()
+        if action == "delete":
+            deletion, b.deletion = b.deletion, None
+            if not deletion or msg.get("confirmed") is not True or deletion[0] != key or deletion[1] < time.monotonic():
+                raise ValueError
+            item = b.items[deletion[2]]
+            b.review = b.selected = None
+            await self.remove(pid, b, item, lambda: valid() and deletion[1] >= time.monotonic())
+            del b.items[deletion[2]]
+            return {"deleted": True}
         if action == "start":
             review, b.review = b.review, None
             if not review or review[0] != key or msg.get("confirmed") is not True or rt._lock.locked():
                 raise ValueError
-            _, expiry, item, view, payload = review
+            _, expiry, item, view, payload, chosen, evidence = review
+
+            def stock_ok():
+                quote, current = rt.rolls.estimate(pid, item, chosen)
+                return not quote["shortage"] and evidence == current
+
+            if not stock_ok() or expiry < time.monotonic() or not self.ready(pid):
+                raise ValueError
+            if b.source == "upload":
+                tx = self.transfer
+                if (not tx or tx.owner != identity or tx.key not in b.items or not valid()
+                        or self.view(pid, item) != view):
+                    raise ValueError
+                payload["data"]["file_id"] = await tx.send(True)
+                expiry = time.monotonic() + 60
             async with rt._lock:
                 if not self.ready(pid) or expiry < time.monotonic():
                     raise ValueError
@@ -229,8 +356,8 @@ class FileManager:
                 rt._notify()
                 if (b.source == "usb" and getattr(rt.current(pid).get("peripheral_usb"), "value", None) == "off"):
                     raise ValueError
-                if (not valid() or expiry < time.monotonic() or self.view(pid, item) != view
-                        or not self.ready(pid) or b.source != "cloud" and not self.ready(pid, True)):
+                if (not valid() or not stock_ok() or expiry < time.monotonic() or self.view(pid, item) != view
+                        or not self.ready(pid) or b.source in ("local", "usb") and not self.ready(pid, True)):
                     raise ValueError
                 if view["mapped"]:
                     cloud = rt._ace_cloud.get(pid, {})
@@ -249,6 +376,12 @@ class FileManager:
         item = b.items[key]
         if item["folder"]:
             raise ValueError
+        if action == "delete_review":
+            if b.source == "upload" or not self.ready(pid):
+                raise ValueError
+            b.deletion = token(), time.monotonic() + 60, key
+            b.review = None
+            return dict(ticket=b.deletion[0], source=b.source, path=b.path, name=item["name"], size=item["size"])
         if action == "preview":
             return {"image": await self.preview(pid, item, msg.get("small", True))}
         if action == "detail":
@@ -268,6 +401,7 @@ class FileManager:
         view = b.selected[1]
         chosen, options = msg["slots"], msg["options"]
         order = files.start_order(pid, b.source, b.path, item, view, chosen, options)
-        b.review = token(), time.monotonic() + 60, item, view, order
-        return dict(ticket=b.review[0], model=view["model"], name=item["name"], path=b.path,
+        quote, evidence = rt.rolls.estimate(pid, item, chosen)
+        b.review = None if quote["shortage"] else (token(), time.monotonic() + 60, item, view, order, chosen, evidence)
+        return dict(ticket=b.review[0] if b.review else None, estimate=quote, model=view["model"], name=item["name"], path=b.path,
                     source=b.source, slots=chosen, options=options)

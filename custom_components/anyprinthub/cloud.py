@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import string
 import time
@@ -12,6 +13,9 @@ from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from uuid import uuid4
+from urllib.parse import urlsplit
+
+from yarl import URL
 
 import aiohttp
 
@@ -30,6 +34,11 @@ ORDER = "/work/operation/sendOrder"
 FILES = "/work/index/files"
 STORE = "/work/index/getUserStore"
 GCODE = "/work/gcode/infoFdm"
+LOCK = "/v2/cloud_storage/lockStorageSpace"
+UNLOCK = "/v2/cloud_storage/unlockStorageSpace"
+CLAIM = "/v2/profile/newUploadFile"
+DELETE = "/work/index/delFiles"
+FILE_WRITES = (LOCK, UNLOCK, CLAIM, DELETE)
 PRINT_ACTIONS = {"pause_print": 2, "resume_print": 3, "cancel_print": 4}
 MAX_BYTES = 2 * 1024 * 1024
 
@@ -152,7 +161,7 @@ class Cloud:
     async def _request(self, path, *, access=None, printer_id=None, payload=None, page=1):
         if time.monotonic() < self.retry_at:
             raise CloudError("rate_limited", retry_at=self.retry_at)
-        if path not in (LOGIN, PROFILE, PRINTERS, INFO, PROJECTS, PROJECT_INFO, PROPERTIES, ORDER, FILES, STORE, GCODE):
+        if path not in (LOGIN, PROFILE, PRINTERS, INFO, PROJECTS, PROJECT_INFO, PROPERTIES, ORDER, FILES, STORE, GCODE, *FILE_WRITES):
             raise ValueError("Unsupported operation")
         if path == LOGIN:
             if self.profile != "slicer" or not valid_token(access):
@@ -164,7 +173,7 @@ class Cloud:
             args = {"params": {"id": printer_id}} if path in (INFO, PROJECT_INFO, GCODE) else {}
             if path == PROJECTS:
                 args = {"params": {"page": str(page), "limit": "50"}}
-            if path in (PROPERTIES, ORDER, FILES, STORE):
+            if path in (PROPERTIES, ORDER, FILES, STORE, *FILE_WRITES):
                 args = {"json": payload}
         try:
             async with self.session.request(
@@ -347,8 +356,59 @@ class Cloud:
             raise CloudError()
         return files.paints(row)
 
+    async def remove_file(self, file_id):
+        if self.profile not in ("android", "slicer") or not files.identifier(file_id):
+            raise ValueError
+        if await self._request(DELETE, payload={"idArr": [file_id]}) != "":
+            raise CloudError()
+
+    async def _put_file(self, target, transfer):
+        # The presigned URL is itself a credential. Never pass Anycubic headers to storage.
+        if not isinstance(target, str) or not target.isascii() or len(target) > 8192:
+            raise CloudError()
+        url = urlsplit(target)
+        if (url.scheme != "https" or not url.query or url.fragment or not url.path.startswith("/")
+                or not re.fullmatch(r"(?:[a-z0-9][a-z0-9.-]*\.)?s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com", url.netloc)
+                or "\\" in target or any(ord(c) <= 32 for c in target)):
+            raise CloudError()
+        try:
+            async with self.session.put(URL(target, encoded=True), data=transfer.chunks(),
+                    headers={"Content-Length": str(transfer.size)}, allow_redirects=False,
+                    timeout=aiohttp.ClientTimeout(total=600, sock_connect=15, sock_read=90)) as response:
+                if response.status not in (200, 201, 204) or transfer.sent != transfer.size:
+                    raise CloudError()
+        except (aiohttp.ClientError, OSError, TimeoutError, ValueError):
+            raise CloudError() from None
+
+    async def upload(self, transfer, temporary):
+        """One lock and one claim. Release reservations on failure, including cancellation."""
+        if self.profile not in ("android", "slicer"):
+            raise CloudError("unsupported_profile")
+        if not temporary:
+            space = await self.space()
+            if None in (space["total_bytes"], space["used_bytes"]) or space["total_bytes"] - space["used_bytes"] < transfer.size:
+                raise CloudError("no_space")
+        transfer.check()
+        lock = await self._request(LOCK, payload={"size": transfer.size, "name": transfer.name,
+                                                  "is_temp_file": int(temporary)})
+        if not isinstance(lock, dict) or not (reservation := files.identifier(lock.get("id"))):
+            raise CloudError()
+        claimed = None
+        try:
+            transfer.check()
+            transfer.phase = "sending"
+            await transfer.put(self._put_file(lock.get("preSignUrl"), transfer))
+            transfer.check()
+            transfer.phase = "claiming"
+            result = await self._request(CLAIM, payload={"user_lock_space_id": reservation})
+            if not isinstance(result, dict) or not (claimed := files.identifier(result.get("id"))):
+                raise CloudError()
+        finally:
+            await self._request(UNLOCK, payload={"id": reservation, "is_delete_cos": int(not claimed)})
+        return claimed
+
     async def file_order(self, payload):
-        if self.profile not in ("android", "slicer") or payload.get("order_id") not in (1, 101, 103):
+        if self.profile not in ("android", "slicer") or payload.get("order_id") not in (1, 101, 102, 103, 104):
             raise CloudError("unsupported_profile")
         result = await self._request(ORDER, payload=payload)
         if not isinstance(result, dict) or not result.get("msgid"):

@@ -1846,6 +1846,31 @@ async def test_file_browser_explicit_orders_and_single_use_review(hass, app, has
         result = await request("directory", source="usb", key=result["items"][0]["key"], confirmed=True)
         assert result["path"] == "/models" and result["items"] == []
         assert "Gear.gcode" not in str(hass.states.get(status).attributes)
+        rt.files.cooldown.clear()
+        record = {"name":"demo.gcode","folder":False,"size":123,"date":100}
+        calls = []
+
+        async def remove_reply(order):
+            calls.append(order["order_id"])
+            if order["order_id"] == 101:
+                rt._mqtt_event("files", pid, ("usb", "/", "ack", [record.copy()]))
+            else:
+                rt._mqtt_event("deleted", pid, ("usb", "stale"))
+                rt._mqtt_event("deleted", pid, ("usb", "ack"))
+            return "ack"
+
+        send.side_effect = remove_reply
+        result = await request("directory", source="usb", confirmed=True)
+        remote = result["items"][0]["key"]
+        with patch.object(rt, "_sync_account", new_callable=AsyncMock):
+            ticket = (await request("delete_review", key=remote))["ticket"]
+            record["size"] += 1
+            await request("delete", False, key=ticket, confirmed=True)
+            assert calls == [101,101]
+            record["size"] -= 1
+            ticket = (await request("delete_review", key=remote))["ticket"]
+            await request("delete", key=ticket, confirmed=True)
+            assert calls == [101,101,101,102]
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -1914,9 +1939,151 @@ async def test_local_spools_revision_restart_account_and_auto_usage(hass, app, h
         assert data["stats"]["day"]["cost"] == 0.5
         assert data["stats"]["month"]["grams"] == 20
         assert active.rolls.level(pid, 4)["low"]
+        colors = {"paints": [{"grams": 10}, {"grams": 15}], "grams": 25}
+        cost, _ = active.rolls.estimate(pid, colors, [4, 4])
+        assert cost["cost"] == 0.625 and not cost["shortage"]
+        assert cost["rows"] == [dict(slot=4, material="PLA", color=[16,54,29], grams=25,
+                                     remaining=100, after=75, low=True, cost=0.625)]
+        over, _ = active.rolls.estimate(pid, {"paints": [{"grams": 110}]}, [4])
+        assert over["shortage"] and over["rows"][0]["after"] == -10
+        missing, _ = active.rolls.estimate(pid, colors, [4,5])
+        assert missing["cost"] is None and missing["rows"][1]["remaining"] is None
         data = await request("assign", roll=rid, slot=5, confirmed=True, revision=data["revision"])
         assert data["slots"][1]["roll"] == rid and not data["slots"][0]["roll"]
         data = await request("consume", roll=rid, grams=5, confirmed=True, revision=data["revision"])
         assert data["rolls"][0]["remaining"] == 95 and data["stats"]["all"]["grams"] == 25
         send.assert_not_awaited()
         assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_upload_and_delete_are_explicit_and_scoped(hass, app, hass_ws_client, hass_client):
+    from io import BytesIO
+    from base64 import b64encode
+    from PIL import Image
+
+    entry = fixture_entry(hass)
+    pid, other = entry.data["printers"]
+    row = {"machine_type": 20028, "model": "Kobra S1", "key": "fixture",
+           "device_status": 1, "is_printing": 1, "type_function_ids": [2, 37]}
+    file = {"id": 13, "old_filename": "Gear.gcode", "machine_type": 20028, "gcode_id": 8, "size": 32768}
+    pic = BytesIO()
+    Image.new("RGB", (4, 4), "red").save(pic, "PNG")
+    content = (b";TIME:123\n; printer_model = Anycubic Kobra S1\n; filament used [g] = 18.5\n"
+               b"; filament_type = PLA\n; thumbnail begin 4x4 100\n; "+b64encode(pic.getvalue())+
+               b"\n; thumbnail end\nG1 X12 Y12 E0.5\n")
+
+    async def simulate_upload(transfer, temporary):
+        assert b"".join([data async for data in transfer.chunks()]) == content
+        return 12
+
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value={pid: row, other: dict(row, key="second")}),
+        patch.object(Cloud, "info", return_value={}),
+        patch.object(Cloud, "projects", return_value={}),
+        patch.object(Cloud, "project_page", return_value=[]),
+        patch.object(Cloud, "file_page", return_value=[file]),
+        patch.object(Cloud, "space", return_value={"used_bytes": 100, "total_bytes": 200}),
+        patch.object(Cloud, "upload", side_effect=simulate_upload) as upload,
+        patch.object(Cloud, "remove_file", new_callable=AsyncMock) as delete,
+        patch.object(Cloud, "file_order", return_value="ack") as send,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        client = await hass_ws_client(hass)
+        http = await hass_client()
+        rt = entry.runtime_data
+        status = er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_{pid}_printer_status")
+        seq = 0
+
+        async def request(action, success=True, **extra):
+            nonlocal seq
+            seq += 1
+            await client.send_json(dict(id=seq, type="anyprinthub/files", entity_id=status, action=action, **extra))
+            response = await client.receive_json()
+            assert response["success"] is success, response
+            return response.get("result")
+
+        async def stage():
+            result = await request("begin", name="Example.gcode", size=len(content))
+            key = result["key"]
+            headers = {"X-Offset": "0", "X-Transfer": key}
+            url = "/api/anyprinthub/transfer"
+            assert (await http.post(url, data=content[:10], headers=headers)).status == 200
+            assert (await http.post(url, data=content, headers=headers)).status == 400
+            headers["X-Offset"] = "10"
+            assert (await http.post(url, data=content[10:], headers=headers)).status == 200
+            value = await request("inspect", key=key)
+            assert value["grams"] == 18.5 and value["seconds"] == 123 and "_image" not in value
+            assert (await request("preview", key=key))["image"].startswith("iVBOR")
+            return key
+
+        await request("begin", False, name="../Test.gcode", size=1)
+        key = await stage()
+        await request("save", False, key=key, confirmed=False)
+        await request("abort", key=key)
+        assert not rt.files.transfer.fp
+        await request("save", False, key=key, confirmed=True)
+        upload.assert_not_awaited()
+        key = await stage()
+        await request("save", key=key, confirmed=True)
+        await request("save", False, key=key, confirmed=True)
+        assert upload.await_count == 1 and not upload.await_args.args[1]
+        listing = await request("cloud")
+        remote = listing["items"][0]["key"]
+        ticket = (await request("delete_review", key=remote))["ticket"]
+        await request("delete", False, key=ticket, confirmed=False)
+        file["size"] += 1
+        await request("delete", False, key=ticket, confirmed=True)
+        delete.assert_not_awaited()
+        file["size"] -= 1
+        ticket = (await request("delete_review", key=remote))["ticket"]
+        await request("delete", key=ticket, confirmed=True)
+        await request("delete", False, key=ticket, confirmed=True)
+        delete.assert_awaited_once_with(13)
+        key = await stage()
+        await request("detail", key=key)
+        ticket = (await request("review", key=key, slots=[], options={}))["ticket"]
+        await request("start", False, key=ticket, confirmed=False)
+        send.assert_not_awaited()
+        assert upload.await_count == 1
+        await request("start", key=ticket, confirmed=True)
+        send.assert_awaited_once()
+        data = send.await_args.args[0]["data"]
+        assert data["filetype"] == 0 and data["is_delete_file"] == 1 and data["file_id"] == 12
+        assert upload.await_count == 2 and upload.await_args.args[1]
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_abort_during_transfer_releases_reservation_and_closes_file(hass, app):
+    from custom_components.anyprinthub.transfer import Transfer
+    from custom_components.anyprinthub.cloud import LOCK, UNLOCK
+    from types import SimpleNamespace
+
+    entered = asyncio.Event()
+    calls = []
+
+    async def transport(path, *, payload):
+        calls.append((path, payload))
+        if path == LOCK:
+            return {"id": 5, "preSignUrl": "test"}
+        assert path == UNLOCK
+        return ""
+
+    async def waiting(*args):
+        entered.set()
+        await asyncio.Event().wait()
+
+    hass.data.setdefault(DOMAIN, {})
+    rt = SimpleNamespace(hass=hass, api=Cloud(None, app), _closed=False)
+    tx = Transfer(rt, (("demo",1),"1"), lambda: True, "test.gcode", 10)
+    await tx.append(0, b"G1 X3 E2  ")
+    await tx.inspect(SimpleNamespace(label="Kobra X"))
+    with patch.object(Cloud, "_request", side_effect=transport), patch.object(Cloud, "_put_file", side_effect=waiting):
+        task = asyncio.create_task(tx.send(True))
+        await asyncio.wait_for(entered.wait(), 3)
+        await tx.close()
+        with pytest.raises(ValueError):
+            await task
+    assert calls[-1] == (UNLOCK, {"id":5, "is_delete_cos":1})
+    assert tx.fp is None and tx.key not in tx.registry
