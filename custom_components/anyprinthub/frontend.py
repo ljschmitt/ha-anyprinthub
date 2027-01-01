@@ -4,12 +4,13 @@ import asyncio
 from pathlib import Path
 
 import voluptuous as vol
-from homeassistant.auth.permissions.const import POLICY_READ
+from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.components import frontend, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.helpers import config_validation as cv, entity_registry as er
 
-from . import DOMAIN
+from . import DOMAIN, ace
 from .cloud import CloudError
 
 URL = "/anyprinthub-static/anyprinthub-card.js"
@@ -26,7 +27,64 @@ async def register_card(hass):
         )
         frontend.add_extra_js_url(hass, URL)
         websocket_api.async_register_command(hass, websocket_history)
+        websocket_api.async_register_command(hass, websocket_ace)
         shared["card_registered"] = True
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "anyprinthub/ace",
+    vol.Required("entity_id"): cv.entity_id,
+    vol.Required("revision"): str,
+    vol.Required("action"): vol.In((*ace.ORDERS, "preset")),
+    vol.Required("box"): int,
+    vol.Required("args"): dict,
+    vol.Required("confirmed"): bool,
+})
+@websocket_api.async_response
+async def websocket_ace(hass, connection, msg):
+    """Only control the status entity's printer. Recheck access after the refresh."""
+    entity_id = msg["entity_id"]
+    registry = er.async_get(hass)
+    row = registry.async_get(entity_id)
+    entry = hass.config_entries.async_get_entry(row.config_entry_id) if row and row.config_entry_id else None
+    runtime = getattr(entry, "runtime_data", None)
+
+    def authorized():
+        return (runtime and not runtime._closed and entry.domain == DOMAIN and entry.runtime_data is runtime
+                and row.platform == DOMAIN and row.domain == "sensor" and registry.async_get(entity_id) is row
+                and hass.states.get(entity_id) and msg["confirmed"] is True
+                and all(connection.user.permissions.check_entity(entity_id, policy)
+                        for policy in (POLICY_READ, POLICY_CONTROL)))
+
+    if not authorized():
+        connection.send_error(msg["id"], "unauthorized", "Control unavailable")
+        return
+    pid = next((p for p in entry.data["printers"]
+                if row.unique_id == f"{entry.entry_id}_{p}_printer_status"), None)
+    action, box, args, revision = (msg[k] for k in ("action", "box", "args", "revision"))
+    if pid is None or not ace.integer(box, 0, 1):
+        connection.send_error(msg["id"], "not_found", "ACE unavailable")
+        return
+    if action == "preset":
+        view = runtime.ace_view(pid)
+        number = args.get("number")
+        setting = args.get("setting")
+        if (not connection.user.is_admin or view.get("revision") != revision
+                or str(box) not in view.get("boxes", {}) or args.keys() != {"number", "setting"}
+                or not ace.integer(number, 1, 4) or not ace.valid("dry", box, setting)):
+            connection.send_error(msg["id"], "invalid_preset", "Cannot save preset")
+            return
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, f"ace_preset_{number}": setting}
+        )
+        runtime._notify()
+    else:
+        try:
+            await runtime.control_ace(pid, box, action, args, revision, authorized)
+        except HomeAssistantError:
+            connection.send_error(msg["id"], "unconfirmed", "ACE action unavailable or unconfirmed")
+            return
+    connection.send_result(msg["id"])
 
 
 @websocket_api.websocket_command({

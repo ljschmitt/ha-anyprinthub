@@ -1,20 +1,42 @@
-"""V1 print controls. Each must be explicitly enabled for a selected printer."""
+"""Optional print and drying controls for each selected printer."""
 
 from homeassistant.components.button import ButtonEntity
 from homeassistant.const import EntityCategory
 
+from . import ace
 from .cloud import PRINT_ACTIONS
+from .monitor import Monitor, discover
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
     if entry.data.get("profile") == "web":
         return
+    keys = {prefix + name: ace.GROUPS[box]
+            for box, prefix in enumerate(("", "secondary_"))
+            for name in ("drying_stop", *(f"drying_start_preset_{n}" for n in range(1, 5)))}
+    discover(hass, entry, async_add_entities, DryButton, keys, keys)
     if entry.runtime_data.mqtt_enabled:
         async_add_entities([RefreshMqtt(entry)])
     async_add_entities(
         PrintButton(entry, pid, action)
         for pid in entry.data["printers"] for action in PRINT_ACTIONS
     )
+
+
+class DryButton(Monitor, ButtonEntity):
+    _attr_entity_registry_enabled_default = False
+    _attr_icon = "mdi:heat-wave"
+
+    def _refresh(self):
+        self._box = int(self._key.startswith("secondary_"))
+        self._action = "stop" if self._key.endswith("stop") else "dry"
+        view = self._runtime.snapshot(self._pid)[1].get("ace_control", {})
+        self._revision = view.get("revision")
+        self._args = {} if self._action == "stop" else view.get("presets", [None] * 4)[int(self._key[-1]) - 1]
+        self._attr_available = ace.allowed(view, self._box, self._action, self._args)
+
+    async def async_press(self):
+        await self._runtime.control_ace(self._pid, self._box, self._action, self._args, self._revision)
 
 
 class RefreshMqtt(ButtonEntity):

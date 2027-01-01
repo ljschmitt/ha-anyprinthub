@@ -17,7 +17,7 @@ def discover(hass, entry, add, factory, keys, optional):
         for pid, candidates in pending.items():
             _, attrs = runtime.snapshot(pid)
             for key, source in list(candidates.items()):
-                observed = source in attrs or key in attrs.get("filament", {})
+                observed = source in attrs or source in attrs.get("filament", {})
                 if f"{entry.entry_id}_{pid}_{key}" not in known:
                     if not runtime.profile(pid).permits(key, observed) or (key in optional and not observed):
                         continue

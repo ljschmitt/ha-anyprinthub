@@ -111,9 +111,22 @@ Other models without ACE can report a single external holder as slot 1. The fill
 
 The three sensors `material_rack_spools`, `ace_spools` and `secondary_ace_spools` are created per detected source and report `active`. Registered sensors report `unavailable` when their source is missing or the printer is offline. This replaces the previous `inactive` state for missing sources. Check automations that depend on this state. For automations, `spool_info` lists each bay with `local_slot`, `display_slot`, `spool_loaded`, `fed`, `material_type`, `color` (RGB) and `consumables_percent`. The display number is empty when `reserved_by_ace` is true. The raw `loaded_slot` index starts at 0, with -1 indicating no fed bay. Check the HA device page for the actual entity names.
 
+### ACE controls
+
+Tap **Dry**, **Refill** or an occupied ACE spool. Check the printer, unit, display slot and local bay before confirming. The internal rack, external holder and reserved Kobra X inlet are display-only.
+
+- **Dry** accepts 40–55 °C and 30–720 minutes in this alpha. Check the manufacturer limits for every spool in the unit. HA administrators can select and save four account-wide presets. Saving a preset never starts drying. **Stop drying** affects the selected unit only.
+- **Refill** shows the last reported setting per unit. Check for compatible replacement spools before enabling it.
+- **Spool** opens a material selector, color palette and custom RGB picker for editable bays. Changes remain a local preview until confirmed.
+- **Feed** requires supervision. Stay clear of moving and hot parts. Watch the printer and explicitly select **Finish feeding** when ready. V2 never sends this step automatically. **Retract** requires one unambiguous loaded path.
+
+Controls require a supported session, HA control permissions and current, unambiguous readings. During a print only drying stop remains available. Cloud acceptance does not prove execution. Check the device before retrying an unconfirmed action. Restarting HA clears the pending feed step. In this case check and complete the operation at the printer.
+
+Four preset buttons, a stop button and a refill switch per unit are disabled by default. Once enabled these HA entities can send commands **without a dialog**. All active ACE operations have only been tested with simulated responses.
+
 ### Alpha print controls
 
-Three HA buttons per printer provide pause, resume and cancel. They are **disabled by default**. Once enabled, pressing one can change or cancel a real print. Use only in a supervised test environment. V2 checks printer identity, project and state again before sending an order. Failed orders are never retried automatically. Check the actual state on the printer. Tests use simulated cloud responses. Print start, ACE controls, plate and nozzle selection, cameras and a separate panel remain planned.
+Three HA buttons per printer provide pause, resume and cancel. They are **disabled by default**. Once enabled, pressing one can change or cancel a real print. Use only in a supervised test environment. V2 checks printer identity, project and state again before sending an order. Failed orders are never retried automatically. Check the actual state on the printer. Tests use simulated cloud responses. Print start, plate and nozzle selection, cameras and a separate panel remain planned.
 
 ### Connection diagnostics
 

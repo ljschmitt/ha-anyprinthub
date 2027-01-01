@@ -80,6 +80,67 @@ def main():
         assert "RGB 255, 255, 240" in first.locator(".fed").get_attribute("aria-label")
         assert trays.last.locator(".unknown").count() == 1
         assert not trays.locator("button,img").count()
+        page.evaluate("""() => {
+          Object.assign(inventory.ace_spools,{source:"ace",box_id:0,auto_feed:false});
+          Object.assign(inventory.secondary_ace_spools,{source:"ace",box_id:1,auto_feed:true});
+          window.calls=[];
+          window.showAce = (revision,language="de") => {
+            display(language,"online",{filament:inventory,dry_status_is_drying:false,secondary_dry_status_is_drying:true,
+              ace_control:{revision,idle:true,materials:["PLA","PETG"],presets:[null,{temperature:50,minutes:120},null,null],
+                boxes:{0:{dry:true,refill:true,edit:[2],retract:[1]},1:{stop:true,feed:[2],edit:[2]}}}});
+            card.source.user={is_admin:true};
+            card.source.callWS=async data => calls.push(data);
+          };
+          showAce("a");
+        }""")
+        modal = page.locator("dialog")
+        assert not trays.first.locator("button").count()
+        assert first.locator("button.slot").count() == 2
+        assert first.get_by_role("switch").get_attribute("aria-checked") == "false"
+        first.get_by_role("switch").click()
+        modal.locator("button.back").click()
+        assert not page.evaluate("calls.length")
+        first.locator("button.bed").click()
+        assert modal.locator(".presets button").count() == 4
+        modal.locator(".presets button").nth(1).click()
+        fields = modal.locator("input")
+        assert [i.input_value() for i in fields.all()] == ["50","120"]
+        fields.first.fill("99")
+        assert modal.locator("button.bed").is_disabled()
+        fields.first.fill("45")
+        modal.locator("button.save").click()
+        assert not page.evaluate("calls.length")
+        modal.locator("button.yes").click()
+        assert page.evaluate("calls[0].args") == {"number":2,"setting":{"temperature":45,"minutes":120}}
+        page.keyboard.press("Escape")
+        first.locator("button.bed").click()
+        modal.locator("button.bed").click()
+        page.evaluate('showAce("b")')
+        assert "geändert" in modal.inner_text()
+        modal.locator("button.yes").click()
+        assert page.evaluate("calls.length") == 1
+        trays.last.locator("button.slot").click()
+        assert not modal.locator("img").count()
+        modal.locator("select").select_option("PETG")
+        modal.locator(".palette button").first.click()
+        assert modal.evaluate("(el) => el.scrollWidth <= el.clientWidth && el.querySelector('.view').scrollWidth <= el.querySelector('.view').clientWidth")
+        modal.locator("button.color").click()
+        assert "Slot 9" in modal.inner_text() and "Fach 2" in modal.inner_text()
+        modal.locator("button.yes").click()
+        assert page.evaluate("calls[1].args") == {"slot":2,"material":"PETG","color":[246,245,238]}
+        assert page.evaluate("calls[1].box") == 1
+        page.keyboard.press("Escape")
+        page.evaluate('showAce("c","en")')
+        trays.last.locator("button.slot").click()
+        modal.locator("button.down").click()
+        assert "Finish" in modal.inner_text() or "finish" in modal.inner_text()
+        modal.locator("button.yes").click()
+        assert page.evaluate("calls[2].action") == "feed"
+        page.keyboard.press("Escape")
+        trays.last.locator("button.stop").click()
+        modal.locator("button.yes").click()
+        assert page.evaluate("calls[3].action") == "stop" and page.evaluate("calls[3].box") == 1
+        page.keyboard.press("Escape")
         assert page.evaluate("document.documentElement.scrollWidth <= 320")
         page.evaluate("""() => {
           inventory.material_rack_spools.spool_info[3]={display_slot:4,local_slot:4,spool_loaded:true,material_type:"TPU"};

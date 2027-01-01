@@ -8,6 +8,12 @@ const label = (hass, de, en) => german(hass) ? de : en;
 
 // Static, local line art. The adjacent text also labels each symbol for assistive technology.
 const artwork = {
+  back: "M20 12H4l7-7m-7 7 7 7",
+  save: "M4 3h12l4 4v14H4ZM8 3v6h7V3M8 20v-6h8v6",
+  down: "M12 3v17m-7-7 7 7 7-7",
+  up: "M12 21V4m-7 7 7-7 7 7",
+  stop: "M5 5h14v14H5Z",
+  refill: "M3 11a9 9 0 0 1 16-5l2 3m0-5v5h-5M21 13a9 9 0 0 1-16 5l-2-3m0 5v-5h5",
   archive: "M3 4h18v5H3ZM5 9v11h14V9M10 13h4",
   expand: "M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6",
   shrink: "M9 3v6H3M21 9h-6V3M15 21v-6h6M3 15h6v6",
@@ -225,6 +231,222 @@ class AnyPrintHubCard extends HTMLElement {
     this.dismiss();
   }
 
+  aceDialog(box, group, slot, mode, tr) {
+    const entity_id = this.config.entity;
+    const a = this.source.states[entity_id].attributes;
+    const control = a.ace_control, actions = control.boxes[box], revision = control.revision;
+    const name = "ACE " + (box + 1);
+    const title = slot ? name + " · Slot " + slot.display_slot :
+      name + " · " + (mode === "refill" ? tr("Nachfüllen","Refill") : tr("Trocknung","Drying"));
+    const body = this.openView("ace", title, tr);
+    this.modal.origin = slot ? '[data-ace="'+(box+1)+'-'+slot.local_slot+'"]' :
+      '[data-unit="'+box+'"] button.'+({dry:"bed",stop:"stop",refill:"refill"}[mode]);
+    const modal = this.modal;
+    body.classList.add("aceForm");
+    const printer = (a.friendly_name || a.device_profile?.model || "AnyPrintHub").replace(/^AnyPrintHub /, "");
+    const location = [printer, name, slot && tr("Fach ","Bay ") + slot.local_slot].filter(Boolean).join(" · ");
+    const hint = text => add(body,"p",text);
+    const button = (parent, key, label, fn, primary=false) => {
+      const node = iconButton(parent,key,label,fn);
+      node.append(document.createTextNode(label));
+      if (primary) node.classList.add("primary");
+      return node;
+    };
+    const reset = () => {
+      body.replaceChildren();
+      body.scrollTop = 0;
+      const label = add(body,"p",location);
+      label.className = "location";
+    };
+    const notice = message => {
+      if (this.modal !== modal) return;
+      modal.onState = null;
+      reset();
+      const p = hint(message);
+      p.setAttribute("role","status");
+      button(body,"yes",tr("Schließen","Close"),() => this.dismiss()).focus();
+    };
+    const stale = tr("Der Zustand hat sich geändert. Bitte öffne die Steuerung erneut.",
+                     "The state changed. Please reopen the controls.");
+    modal.onState = state => {
+      if (state?.state !== "online" || state.attributes.ace_control?.revision !== revision) notice(stale);
+    };
+    const review = (action, args, label, detail, warning) => {
+      reset();
+      const panel = add(body,"div");
+      panel.className = "aceReview";
+      add(panel,"strong",label);
+      add(panel,"div",detail);
+      if (warning) hint(warning);
+      const back = button(body,"back",tr("Zurück","Back"),mode === "refill" || mode === "stop" ? () => this.dismiss() : form);
+      const send = button(body,"yes",action === "preset" ? tr("Vorgabe speichern","Save preset") :
+        tr("Jetzt bestätigen","Confirm now"),async () => {
+        if (send.disabled || this.modal !== modal || !send.isConnected) return;
+        const state = this.source.states[entity_id];
+        if (state?.state !== "online" || state.attributes.ace_control?.revision !== revision) return notice(stale);
+        send.disabled = back.disabled = true;
+        modal.onState = null;
+        send.textContent = tr("Wird gesendet …","Sending …");
+        try {
+          await this.source.callWS({type:"anyprinthub/ace",entity_id,revision,box,action,args,confirmed:true});
+          notice(action === "preset" ? tr("Vorgabe gespeichert. Die Trocknung bleibt unverändert.",
+            "Preset saved. Drying is unchanged.") : action === "feed" ?
+            tr("Anfrage angenommen. Beobachte den Einzug vor Ort und tippe anschließend auf „Einzug abschließen“.",
+               "Request accepted. Watch the feed at the printer, then tap Finish feeding.") :
+            tr("Anfrage angenommen. Prüfe den tatsächlichen Zustand auf der Karte und am Gerät.",
+               "Request accepted. Check the actual state on the card and at the printer."));
+        } catch {
+          notice(action === "preset" ? tr("Speichern fehlgeschlagen.","Could not save preset.") :
+            tr("Aktion nicht bestätigt. Bitte zuerst den Gerätezustand und deine Berechtigung prüfen.",
+               "Action unconfirmed. Check device state and permissions before trying again."));
+        }
+      },true);
+      back.focus();
+    };
+    const presetName = n => tr("Vorgabe ","Preset ") + n;
+    const duration = m => [m >= 60 && Math.floor(m/60) + " h", m % 60 && m%60 + " min"].filter(Boolean).join(" ");
+    const summary = v => v.temperature + " °C · " + duration(v.minutes);
+    let setting = {temperature:45,minutes:240}, chosen = 0;
+    let material = slot?.material_type, rgb = slot?.color;
+    const form = () => {
+      reset();
+      if (mode === "refill") {
+        const enable = !group.auto_feed;
+        return review("refill",{enabled:enable},enable ? tr("Nachfüllen einschalten","Enable refill") :
+          tr("Nachfüllen ausschalten","Disable refill"),name,
+          tr("Bei leerer Spule kann der ACE automatisch auf eine passende Spule wechseln. Prüfe Material und Farbe.",
+             "When a spool runs out, the ACE can switch to a matching spool. Check material and color."));
+      }
+      if (mode === "stop") return review("stop",{},tr("Trocknung stoppen","Stop drying"),name,
+        tr("Nur die Trocknung dieser Box wird beendet.","Only this unit will stop drying."));
+      if (mode === "dry") {
+        const presets = add(body,"div");
+        presets.className = "aceGrid presets";
+        const buttons = control.presets.map((value,i) => {
+          const btn = add(presets,"button");
+          btn.type = "button";
+          add(btn,"span",presetName(i+1));
+          add(btn,"strong",value ? summary(value) : tr("Frei","Empty"));
+          btn.disabled = !value && !this.source.user?.is_admin;
+          btn.onclick = () => {
+            chosen = i+1;
+            if (value) setting = {...value};
+            temp.value = setting.temperature;
+            time.value = setting.minutes;
+            update();
+          };
+          return btn;
+        });
+        const grid = add(body,"div");
+        grid.className = "aceGrid";
+        const field = (key,label,min,max) => {
+          const wrap = add(grid,"label");
+          wrap.append(icon(key),document.createTextNode(" "+label));
+          const input = add(wrap,"input");
+          Object.assign(input,{type:"number",inputMode:"numeric",min,max,step:1,required:true});
+          input.oninput = () => update();
+          add(wrap,"small",min+" – "+max);
+          return input;
+        };
+        const temp = field("temperature",tr("Sollwert (°C)","Target (°C)"),40,55);
+        const time = field("clock",tr("Dauer (min)","Time (min)"),30,720);
+        temp.value = setting.temperature;
+        time.value = setting.minutes;
+        const save = this.source.user?.is_admin && button(body,"save",tr("Vorgabe speichern","Save preset"),
+          () => review("preset",{number:chosen,setting},presetName(chosen),summary(setting),
+            tr("Gilt für alle Drucker dieses Kontos. Eine bisherige Vorgabe wird ersetzt.",
+               "Applies to all printers on this account. Replaces an existing preset.")));
+        const start = button(body,"bed",tr("Trocknen","Dry"),() =>
+          review("dry",setting,tr("Trocknung starten","Start drying"),summary(setting),
+            tr("Alle Spulen in dieser Box werden erwärmt. Prüfe die Temperaturfreigabe für jede Spule.",
+               "All spools in this unit will be heated. Check the temperature rating of each spool.")),true);
+        const update = () => {
+          const ok = temp.checkValidity() && time.checkValidity();
+          if (ok) setting = {temperature:temp.valueAsNumber,minutes:time.valueAsNumber};
+          buttons.forEach((b,i) => b.setAttribute("aria-pressed",String(chosen === i+1)));
+          if (save) {
+            save.hidden = !chosen;
+            save.disabled = !ok;
+            save.lastChild.textContent = presetName(chosen) + tr(" speichern"," · Save");
+          }
+          start.disabled = !ok;
+          start.lastChild.textContent = ok ? tr("Trocknen · ","Dry · ")+summary(setting) :
+            tr("Werte prüfen","Check values");
+          start.setAttribute("aria-label",start.textContent);
+          if (save) save.setAttribute("aria-label",save.textContent);
+        };
+        update();
+        if (save) hint(tr("Wähle eine Vorgabe, um sie zu laden oder zu speichern.",
+                          "Select a preset to load or save it."));
+        return;
+      }
+      const n = slot.local_slot;
+      const reel = add(body,"div");
+      reel.className = "aceReel";
+      const wheel = add(reel,"div");
+      wheel.className = "spool";
+      const coil = add(wheel,"div");
+      coil.className = "coil";
+      add(coil,"b",slot.display_slot);
+      if (slot.color) coil.style.setProperty("--filament","rgb("+slot.color.join(",")+")");
+      const desc = add(reel,"div");
+      add(desc,"strong",slot.material_type || tr("Spule","Spool"));
+      add(desc,"div",slot.fed ? tr("Eingezogen","Fed") : tr("Belegt","Occupied"));
+      for (const [action,key,label] of [["finish","yes",tr("Einzug abschließen","Finish feeding")],
+        ["feed","down",tr("Einziehen","Feed")],["retract","up",tr("Zurückziehen","Retract")]]) {
+        if (actions[action]?.includes(n)) button(body,key,label,() =>
+          review(action,{slot:n},label,"Slot "+slot.display_slot+" · "+(slot.material_type || name),
+            action === "feed" ? tr("Düse und Antrieb können heiß werden oder sich bewegen. Bleib vor Ort und schließe den Einzug anschließend manuell ab.",
+              "The nozzle can heat up and parts can move. Stay at the printer and finish feeding manually afterwards.") :
+              tr("Prüfe den Filamentweg vor Ort. Halte Abstand zu heißen und beweglichen Teilen.",
+                 "Check the path at the printer. Keep clear of hot and moving parts.")),true);
+      }
+      if (!actions.edit?.includes(n)) {
+        if (!actions.finish) hint(tr("Die Materialdaten sind schreibgeschützt.","Material details are read-only."));
+        return;
+      }
+      const wrap = add(body,"label",tr("Material und Farbe","Material and color"));
+      const select = add(wrap,"select");
+      select.add(new Option(tr("Material wählen","Choose material"),""));
+      for (const value of control.materials) select.add(new Option(value,value));
+      select.value = control.materials.includes(material) ? material : "";
+      const palette = add(body,"div");
+      palette.className = "palette";
+      const choices = ["f6f5ee","969da5","292a30","9f633a","e83948","ff8c26","ffda37","3eb878",
+        "14aabc","3274de","8652d6","ec68a0"];
+      const swatches = choices.map(hex => {
+        const b = add(palette,"button");
+        b.type = "button";
+        b.style.setProperty("--swatch","#"+hex);
+        b.setAttribute("aria-label","#"+hex);
+        b.onclick = () => { picker.value = "#"+hex; update(); };
+        return b;
+      });
+      const custom = add(body,"label",tr("Eigene Farbe","Custom color"));
+      custom.className = "customColor";
+      const picker = add(custom,"input");
+      picker.type = "color";
+      const code = add(custom,"span");
+      const save = button(body,"color",tr("Änderung prüfen","Review changes"),() =>
+        review("edit",{slot:n,material,color:rgb},tr("Spule bearbeiten","Edit spool"),
+          "Slot "+slot.display_slot+" · "+material+" · "+picker.value.toUpperCase(),
+          tr("Ändert die Materialdaten am Drucker.","Changes the material details on the printer.")),true);
+      const update = () => {
+        material = select.value;
+        rgb = picker.value.slice(1).match(/../g).map(pair => parseInt(pair,16));
+        coil.style.setProperty("--filament",picker.value);
+        desc.firstChild.textContent = material || tr("Spule","Spool");
+        code.textContent = picker.value.toUpperCase();
+        swatches.forEach((b,i) => b.setAttribute("aria-pressed",String("#"+choices[i] === picker.value)));
+        save.disabled = !material || (material === slot.material_type && String(rgb) === String(slot.color));
+      };
+      picker.value = rgb ? "#"+rgb.map(v => v.toString(16).padStart(2,"0")).join("") : "#969da5";
+      picker.oninput = select.onchange = update;
+      update();
+    };
+    form();
+  }
+
   dismiss() {
     const modal = this.modal;
     if (!modal) return;
@@ -234,7 +456,7 @@ class AnyPrintHubCard extends HTMLElement {
     document.removeEventListener("visibilitychange", this.visibility);
     modal.close();
     modal.remove();
-    this.shadowRoot.querySelector("button." + modal.dataset.action)?.focus({preventScroll:true});
+    this.shadowRoot.querySelector(modal.origin || "button." + modal.dataset.action)?.focus({preventScroll:true});
   }
 
   openView(action, title, tr) {
@@ -428,6 +650,7 @@ class AnyPrintHubCard extends HTMLElement {
         (this.modal.dataset.action === "zoom" && (this.preview !== preview || this.last?.attributes.job_name !== state.attributes.job_name
           || state.state !== "online" || ["finished","cancelled","failed"].includes(state.attributes.job_state))) ||
         (this.modal.dataset.action === "live" && !cameraAvailable(this.source, camera)))) this.dismiss();
+    this.modal?.onState?.(state);
     if (this.stream) this.stream.hass = this.source;
     if (this.last === state && lang === this.lang && this.rendered && this.preview === preview) return;
     this.preview = preview;
@@ -543,6 +766,41 @@ class AnyPrintHubCard extends HTMLElement {
       dialog .view p { color:var(--secondary-text-color); font-size:.9rem; }
       dialog .view p:empty { display:none; }
       dialog .view button { width:100%; margin-top:8px; background:var(--secondary-background-color,#8882); }
+      .aceGrid,.aceTools,.palette { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-top:10px; }
+      .aceTools button,.aceForm button { display:flex; align-items:center; justify-content:center;
+        padding:8px; gap:6px; background:var(--secondary-background-color,#8881); font-size:.9rem; font-weight:500; }
+      .aceTools button:only-child { grid-column:1/-1; }
+      .aceTools button[aria-checked=true],.aceForm .presets button[aria-pressed=true] {
+        color:var(--primary-text-color); background:color-mix(in srgb,var(--primary-color,#1688ab) 15%,transparent);
+        box-shadow:inset 0 0 0 2px var(--primary-color,#1688ab); }
+      .aceTools button:disabled,.aceForm button:disabled { opacity:.58; cursor:default; }
+      .aceForm button[hidden] { display:none; }
+      .aceForm,.aceTools { overflow-wrap:anywhere; }
+      .aceForm .aceReview,.aceReel { border-radius:14px; padding:16px; line-height:1.55;
+        background:color-mix(in srgb,var(--primary-color,#1688ab) 9%,transparent); }
+      .aceReel,.customColor { display:flex; align-items:center; gap:16px; }
+      .aceReel .spool { margin:0; width:72px; }
+      .aceForm label { display:block; font-size:.9rem; margin:12px 0 6px; }
+      .aceForm label.customColor { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+      .aceForm select,.aceForm input { display:block; width:100%; min-width:0; border-radius:10px; font:inherit;
+        font-size:1rem; border:1px solid var(--divider-color,#8886); min-height:46px; margin-top:6px; padding:6px;
+        color:inherit; background:var(--card-background-color,#fff); box-sizing:border-box; }
+      .aceForm input:invalid { border-color:var(--error-color,#c8423c); }
+      .aceForm input[type=color] { width:52px; margin:0 0 0 auto; padding:2px; }
+      .aceForm small,.aceForm .presets span,.aceNote { font-size:.81rem; color:var(--secondary-text-color); }
+      .aceNote { margin-top:10px; }
+      .aceForm .presets strong { margin:0; font-size:.94rem; }
+      .aceForm .presets button { flex-direction:column; gap:2px; line-height:1.4; margin:0; padding:10px 3px; }
+      .aceForm .palette { grid-template-columns:repeat(6,minmax(0,1fr)); gap:5px; }
+      @media(max-width:350px) { .aceForm .palette { grid-template-columns:repeat(4,minmax(0,1fr)); } }
+      .aceForm .palette button { margin:0; background:var(--swatch); border:1px solid #8886; border-radius:50%;
+        width:44px; height:44px; justify-self:center; }
+      .palette button[aria-pressed=true]::after { content:""; width:12px; height:12px; border-radius:50%;
+        border:3px solid white; box-shadow:0 0 0 2px #17273c; }
+      dialog .aceForm button.primary { background:#126560; color:#fff; }
+      .materials button.slot { width:100%; min-width:0; background-color:var(--secondary-background-color,#8881); }
+      .materials button.slot:hover,.aceTools button:enabled:hover,.aceForm button:hover { box-shadow:inset 0 0 0 2px var(--primary-color,#1688ab); }
+      .materials button.slot.fed { border-color:var(--primary-color,#1688ab); }
       .counts { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
       .counts > div { background:color-mix(in srgb,var(--primary-color,#1688ab) 9%,transparent);
         padding:12px; border-radius:14px; }
@@ -860,6 +1118,7 @@ class AnyPrintHubCard extends HTMLElement {
           }
           if (conditions.length) add(section, "div", conditions.join(" · ")).className = "conditions";
         }
+        const actions = box && group.source === "ace" && group.box_id === box-1 && a.ace_control?.boxes?.[box-1];
         const tray = add(section, "div");
         tray.className = "slots";
         tray.setAttribute("role", "list");
@@ -868,9 +1127,17 @@ class AnyPrintHubCard extends HTMLElement {
           if (!s || typeof s !== "object") continue;
           const mode = s.reserved_by_ace ? "link" : s.spool_loaded === true ? "full"
             : s.spool_loaded === false ? "empty" : "unknown";
-          const tile = add(tray, "div");
+          const clickable = actions && mode === "full" &&
+            ["edit","feed","finish","retract"].some(k => actions[k]?.includes(s.local_slot));
+          const cell = add(tray,"div");
+          cell.setAttribute("role","listitem");
+          const tile = clickable ? add(cell,"button") : cell;
+          if (clickable) {
+            tile.dataset.ace = box+"-"+s.local_slot;
+            tile.type = "button";
+            tile.onclick = () => this.aceDialog(box-1,group,s,"slot",tr);
+          }
           tile.className = "slot " + mode + (s === fed ? " fed" : "");
-          tile.setAttribute("role", "listitem");
           const wheel = add(tile, "div");
           wheel.className = "spool";
           const coil = add(wheel, "div");
@@ -901,6 +1168,41 @@ class AnyPrintHubCard extends HTMLElement {
           if (mode !== "link") text.splice(1, 0, "Slot " + s.display_slot);
           tile.title = text.join(" · ");
           tile.setAttribute("aria-label", tile.title);
+        }
+        if (actions) {
+          const tools = add(section,"div");
+          tools.className = "aceTools";
+          tools.dataset.unit = box-1;
+          const controlButton = (mode,key,label,enabled) => {
+            const b = iconButton(tools,key,name+" · "+label,() => this.aceDialog(box-1,group,null,mode,tr));
+            b.append(document.createTextNode(label));
+            b.disabled = !enabled;
+            return b;
+          };
+          const active = a[(box === 1 ? "" : "secondary_")+"dry_status_is_drying"];
+          if (typeof active === "boolean") {
+            if (active) controlButton("stop","stop",tr("Stoppen","Stop drying"),actions.stop);
+            else controlButton("dry","bed",tr("Trocknen","Dry"),actions.dry);
+          }
+          if (typeof group.auto_feed === "boolean") {
+            const label = tr("Nachfüllen","Refill")+" · "+(group.auto_feed ? tr("An","On") : tr("Aus","Off"));
+            const toggle = controlButton("refill","refill",label,actions.refill);
+            toggle.setAttribute("role","switch");
+            toggle.setAttribute("aria-checked",String(group.auto_feed));
+          }
+          const note = actions.finish ? tr("Einzug am Gerät prüfen und abschließen.","Check and finish feeding at the printer.") :
+            a.ace_control.waiting === box-1 ? tr("Warte auf Gerätemeldung …","Waiting for device report …") :
+            a.ace_control.unconfirmed === box-1 ? tr("Keine Bestätigung. Zustand am Gerät prüfen.","Unconfirmed. Check the device.") :
+            !a.ace_control.idle ? tr("Drucker beschäftigt. Änderungen gesperrt.","Printer busy. Changes locked.") :
+            (actions.feed || actions.edit || actions.retract) ? tr("Spule antippen für Optionen","Tap a spool for options") : "";
+          if (note) add(section,"div",note).className = "aceNote";
+          const finish = slots.find(s => actions.finish?.includes(s.local_slot));
+          if (finish) {
+            const label = tr("Einzug abschließen","Finish feeding")+" · Slot "+finish.display_slot;
+            const b = iconButton(tools,"yes",label,() => this.aceDialog(box-1,group,finish,"slot",tr));
+            b.append(document.createTextNode(label));
+            b.style.gridColumn = "1/-1";
+          }
         }
       }
       for (const [prefix, box] of [["dry_status_", 1], ["secondary_dry_status_", 2]]) {

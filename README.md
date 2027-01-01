@@ -113,9 +113,22 @@ Ein gemeldeter externer Einzelhalter erscheint bei anderen Modellen ohne ACE als
 
 Die drei Sensoren `material_rack_spools`, `ace_spools` und `secondary_ace_spools` entstehen je erkannter Quelle und melden `active`. Bereits registrierte Sensoren melden `unavailable`, wenn die Quelle fehlt oder der Drucker offline ist. Das ersetzt den früheren Zustand `inactive` bei fehlender Quelle. Bestehende Automationen gegebenenfalls anpassen. Für Automationen enthält `spool_info` die Fächer mit `local_slot`, `display_slot`, `spool_loaded`, `fed`, `material_type`, `color` (RGB) und `consumables_percent`. Bei `reserved_by_ace` ist die Anzeigenummer leer. `loaded_slot` ist der lokale Index ab 0, bei -1 ist kein Fach eingezogen. Die tatsächlichen Entitätsnamen stehen auf der HA-Geräteseite.
 
+### ACE bedienen
+
+Tippe auf **Trocknen**, auf **Nachfüllen** oder auf eine belegte ACE-Spule. Die Card zeigt Drucker und Box sowie bei Spulen die sichtbare Slotnummer und das Fach in der Box. Erst die Bestätigung löst eine Aktion aus. Interne und externe Halter sowie der ACE-Zulauf am Kobra X bleiben reine Anzeigen.
+
+- **Trocknen** erlaubt in der Alpha 40–55 °C und 30–720 Minuten. Prüfe die Herstellerangaben aller eingelegten Spulen. Als HA-Administrator kannst du eine der vier Vorgaben auswählen und für das gesamte Konto speichern. Das Speichern startet keine Trocknung. **Stoppen** betrifft nur die gewählte Box.
+- **Nachfüllen** zeigt die gemeldete Einstellung jeder Box. Prüfe vor dem Einschalten, welche Spulen als Ersatz geeignet sind.
+- **Spule** öffnet die Materialauswahl mit Farbpalette und eigener RGB-Farbe für bearbeitbare Fächer. Die Vorschau im Dialog bleibt lokal, bis du die Änderung bestätigst.
+- **Einziehen** nur unter Aufsicht verwenden. Halte Abstand zu heißen und beweglichen Teilen. Beobachte den Einzug vor Ort und wähle anschließend **Einzug abschließen**. Der Abschluss wird nie automatisch gesendet. **Zurückziehen** ist nur bei einem eindeutig eingezogenen Filament verfügbar.
+
+Die Steuerung benötigt eine unterstützte Sitzung, HA-Steuerrechte und aktuelle, eindeutige Meldungen. Bei laufendem Druck bleibt nur der Trocknungsstopp verfügbar. Bei fehlender Bestätigung prüfe zuerst das Gerät. Der Cloud-Eingang belegt keine Ausführung. Ein Neustart verwirft den lokalen Einzugsvorgang. In diesem Fall den Vorgang direkt am Gerät prüfen und abschließen.
+
+Pro ACE gibt es zusätzlich vier Vorgabetasten, eine Stopptaste und einen Nachfüllschalter. Diese HA-Entitäten sind standardmäßig deaktiviert. Nach Aktivierung können sie **ohne Dialog** Befehle auslösen. Alle aktiven ACE-Aktionen wurden bisher ausschließlich mit simulierten Antworten getestet.
+
 ### Drucksteuerung in der Alpha
 
-Pro Drucker gibt es drei **standardmäßig deaktivierte** HA-Tasten für Pause, Fortsetzen und Abbrechen. Nach dem Aktivieren kann ein Tastendruck einen realen Auftrag verändern oder abbrechen. Nur in einer beaufsichtigten Testumgebung verwenden. V2 gleicht Gerät, Auftrag und Zustand vor jedem Befehl erneut ab. Bei einem Fehler wird der Befehl nicht wiederholt. Prüfe den tatsächlichen Zustand am Drucker. Getestet wurden simulierte Cloud-Antworten. Druckstart, ACE-Steuerung, Platten- und Düsenwechsel, Kamera und ein separates Panel bleiben Entwicklungsziele.
+Pro Drucker gibt es drei **standardmäßig deaktivierte** HA-Tasten für Pause, Fortsetzen und Abbrechen. Nach dem Aktivieren kann ein Tastendruck einen realen Auftrag verändern oder abbrechen. Nur in einer beaufsichtigten Testumgebung verwenden. V2 gleicht Gerät, Auftrag und Zustand vor jedem Befehl erneut ab. Bei einem Fehler wird der Befehl nicht wiederholt. Prüfe den tatsächlichen Zustand am Drucker. Getestet wurden simulierte Cloud-Antworten. Druckstart, Platten- und Düsenwechsel, Kamera und ein separates Panel bleiben Entwicklungsziele.
 
 ### Verbindungsdiagnose
 

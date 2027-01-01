@@ -7,6 +7,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 from aiohttp import DummyCookieJar
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
@@ -22,7 +23,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import async_call_later
 
-from . import DOMAIN, cooldowns, spools, storage
+from . import DOMAIN, ace, cooldowns, spools, storage
 from .ca_store import CACHE_FILENAME, CONSENT_VERSION, valid_cache
 from .capabilities import Profile, detect
 from .models import KOBRA_X, model_number
@@ -98,6 +99,12 @@ class Runtime:
         self._snapshots = {}
         self._hardware = {}
         self._pending_commands = {}
+        self._ace_views = {}
+        self._ace_pending = {}
+        self._ace_finish = {}
+        self._ace_cloud = {}
+        self._ace_idle = {}
+        self._ace_ready = set()
         self._broker_generation = 0
         self._mqtt_ca = None
         self._busy = set()
@@ -427,8 +434,16 @@ class Runtime:
             return
         # Merge after the final await, including reports received for an earlier
         # printer while another printer's detail request was outstanding.
+        self._ace_ready = {pid for pid, v in fresh.items() if _value(v, "printer_online") == "on"
+                           and _value(v, "work_state") == "free"}
+        self._ace_cloud = {pid: spools.inventory(v) for pid, v in fresh.items()}
+        self._ace_idle = {(pid, box): getattr(v.get(key), "active", None) is False
+                          for pid, v in fresh.items() for box, key in enumerate(DRYING_KEYS)}
         for pid, values in fresh.items():
             if pid not in routes or self._routes.get(pid) != routes[pid]:
+                self._ace_views.pop(pid, None)
+                self._ace_pending.pop(pid, None)
+                self._ace_finish.pop(pid, None)
                 self._traffic.pop(pid, None)
                 self._updates.pop(pid, None)
                 self._recent.pop(pid, None)
@@ -487,6 +502,9 @@ class Runtime:
         self._busy = busy
         self.jobs = jobs
         self.values = fresh
+        for pid, pending in self._ace_pending.items():
+            if pending[3] > time.monotonic():
+                self._checks.setdefault(pid, pending[3])
         self.history.capture()
         self._last_poll = time.monotonic()
         self.last_cloud_success = _utc()
@@ -565,6 +583,106 @@ class Runtime:
             for key in list(values):
                 if key != "printer_online":
                     del values[key]
+
+    def ace_view(self, pid):
+        """Bind confirmations to a printer, its current inventory and observed state."""
+        profile = self.profile(pid)
+        values = self.current(pid)
+        route = self._routes.get(pid)
+        if (self._closed or self.api.profile not in ("android", "slicer")
+                or self.cloud_status != "connected" or self.api.token != self.entry.data.get("token")
+                or not route or not route.get("key") or profile.model.conflict
+                or profile.model.technology != "fdm" or not profile.model.label
+                or _value(values, "printer_online") != "on"):
+            self._ace_views.pop(pid, None)
+            return {}
+        groups = spools.inventory(values)
+        idle = (pid in self._ace_ready and pid not in self._busy and _value(values, "work_state") == "free"
+                and _value(values, "job_state") not in ACTIVE | {"paused"}
+                and _value(values, "job_phase") not in PREPARATION)
+        units = dict(profile.boxes)
+        now = time.monotonic()
+        result = {}
+        pending = self._ace_pending.get(pid)
+        if pending:
+            box, action, args, deadline = pending
+            dry = values.get(DRYING_KEYS[box])
+            if ace.matches(groups.get(ace.GROUPS[box]), dry, action, args):
+                self._ace_pending.pop(pid)
+            elif now >= deadline:
+                result["unconfirmed"] = box
+            else:
+                result["waiting"] = box
+        finish = self._ace_finish.get(pid)
+        if finish and (finish[0] not in units or pid in self._busy
+                       or not groups.get(ace.GROUPS[finish[0]], {}).get("connected")):
+            self._ace_finish.pop(pid)
+            finish = None
+        boxes = {}
+        for box, key in enumerate(ace.GROUPS):
+            if box not in units or key not in groups or not groups[key]["connected"]:
+                continue
+            active = getattr(values.get(DRYING_KEYS[box]), "active", None)
+            actions = ace.available(groups, box, active, idle, finish)
+            if (finish and finish[0] == box and pid in self._ace_ready and pid not in self._busy
+                    and _value(values, "job_state") not in ACTIVE | {"paused"}):
+                # The motor itself can make workReport busy while the printer is idle.
+                actions["finish"] = [finish[1]]
+            if "waiting" in result:
+                actions = {k: v for k, v in actions.items() if k in ("finish", "stop")}
+            boxes[str(box)] = actions
+        if not boxes:
+            self._ace_views.pop(pid, None)
+            return {}
+        result.update(boxes=boxes, presets=ace.presets(self.entry.options), materials=list(ace.MATERIALS), idle=idle)
+        context = (route, profile.model, units, groups, result.copy())
+        previous = self._ace_views.get(pid)
+        if not previous or context != previous[0]:
+            self._ace_views[pid] = context, uuid4().hex
+        result["revision"] = self._ace_views[pid][1]
+        return result
+
+    async def control_ace(self, pid, box, action, args, revision, authorize=lambda: True):
+        """Refresh passively under the account lock. Never retry a physical action."""
+        def permitted():
+            view = self.ace_view(pid)
+            return (view.get("revision") == revision and ace.allowed(view, box, action, args)
+                    and authorize())
+
+        if self._lock.locked() or not permitted():
+            raise HomeAssistantError("ACE unavailable or state changed")
+        async with self._lock:
+            try:
+                self._confirm(pid)
+                await self._sync_account()
+                if not permitted():
+                    raise HomeAssistantError("Printer or ACE changed")
+                # Recent MQTT can mask a changed slot in a cloud response.
+                group = self._ace_cloud.get(pid, {}).get(ace.GROUPS[box])
+                live = spools.inventory(self.current(pid))
+                if (not group or not group["connected"]
+                        or (action == "edit" and ace.matches(group, None, action, args))
+                        or (action in ("edit", "feed", "retract") and self._ace_cloud[pid] != live)
+                        or (action == "refill" and (group["auto_feed"] is None or group["auto_feed"] == args["enabled"]
+                                                    or live[ace.GROUPS[box]]["auto_feed"] == args["enabled"]))
+                        or (action == "dry" and not self._ace_idle.get((pid, box)))):
+                    raise HomeAssistantError("ACE reports disagree")
+                if action == "feed":
+                    self._ace_finish[pid] = (box, args["slot"])
+                self._ace_pending[pid] = (box, action, args, time.monotonic() + 30)
+                self._confirm(pid)
+                await self.api.ace_control(pid, action, box, args)
+                if action == "finish":
+                    self._ace_finish.pop(pid, None)
+                    self._ace_pending.pop(pid, None)
+            except CloudError as error:
+                self._cloud_error(error)
+                if error.reason in {"invalid_auth", "wrong_account"} and not self._closed:
+                    await self._stop_broker()
+                    self.entry.async_start_reauth(self.hass)
+                raise HomeAssistantError("ACE command unconfirmed") from None
+            finally:
+                self._notify()
 
     def can_control(self, pid, action):
         job = self.jobs.get(pid, {})
@@ -787,6 +905,7 @@ class Runtime:
             self._updates[pid] = time.monotonic()
             if "printer_online" in update and update["printer_online"].value == "off":
                 self.values[pid] = {}
+                self._ace_finish.pop(pid, None)
                 self._recent.pop(pid, None)
                 self._details.pop(pid, None)
             self._recent.setdefault(pid, {}).update({
@@ -814,6 +933,8 @@ class Runtime:
             status, attrs = project(current)
             attrs["device_profile"] = profile.describe(current, attrs, status == "online")
             if status == "online":
+                if controls := self.ace_view(pid):
+                    attrs["ace_control"] = controls
                 state = attrs.get("job_state")
                 if pid in self._last_result:
                     attrs["last_job_result"] = self._last_result[pid]

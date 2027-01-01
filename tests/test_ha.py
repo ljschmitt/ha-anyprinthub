@@ -1515,3 +1515,128 @@ async def test_history_import_multiple_pages_and_local_paging(hass, app):
         await history.sync()
         assert (await history.read(pid, 1))["saved"] == 53
         await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_ace_permissions_presets_dual_box_and_changed_state(hass, app, hass_ws_client):
+    entry = fixture_entry(hass)
+    pid, other = entry.data["printers"]
+    rack = {"id": -1, "loaded_slot": -1, "status": 1, "slots": [{"index": 3, "status": 5}]}
+    first = {"id": 0, "status": 1, "auto_feed": 0, "loaded_slot": -1, "model": "ACE 1 Pro",
+             "slots": [{"index": 0, "status": 5, "edit_status": 0}], "drying_status": {"status": 1}}
+    second = {"id": 1, "status": 1, "auto_feed": 1, "loaded_slot": -1,
+              "slots": [{"index": 2, "status": 5, "type": "PLA", "edit_status": 1}], "drying_status": {"status": 0}}
+    row = {"machine_type": 20030, "key": "fixture", "device_status": 1, "is_printing": 1,
+           "multi_color_box": [second, rack, first]}
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value={pid: row, other: {"device_status": 2}}),
+        patch.object(Cloud, "info", return_value={"multi_color_box": rack}),
+        patch.object(Cloud, "projects", return_value={}),
+        patch.object(Cloud, "hardware", return_value={}),
+        patch.object(Cloud, "project_page", return_value=[]),
+        patch.object(Cloud, "ace_control", new_callable=AsyncMock) as send,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        client = await hass_ws_client(hass)
+        active = entry.runtime_data
+        registry = er.async_get(hass)
+        status = registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_{pid}_printer_status")
+        entities = [e for e in er.async_entries_for_config_entry(registry, entry.entry_id)
+                    if "drying_start_preset_" in e.unique_id or e.unique_id.endswith(("runout_refill", "drying_stop"))]
+        assert len(entities) == 12 and all(e.disabled for e in entities)
+
+        def view():
+            return hass.states.get(status).attributes.get("ace_control", {})
+
+        async def poll():
+            active._confirm(pid)
+            await active._sync_account()
+            active._notify()
+            await hass.async_block_till_done()
+
+        seq = 0
+
+        async def request(action, args, success=True, **extra):
+            nonlocal seq
+            seq += 1
+            msg = {"id": seq, "type": "anyprinthub/ace", "entity_id": status, "box": 1, "action": action,
+                   "revision": view()["revision"], "confirmed": True, "args": args, **extra}
+            await client.send_json(msg)
+            response = await client.receive_json()
+            assert response["success"] is success, response
+            await hass.async_block_till_done()
+
+        assert set(view()["boxes"]) == {"0", "1"}
+        assert "edit" not in view()["boxes"]["0"] and view()["boxes"]["1"]["edit"] == [3]
+        assert view()["boxes"]["0"]["stop"] and view()["boxes"]["1"]["dry"]
+        from custom_components.anyprinthub.button import DryButton
+        from custom_components.anyprinthub.switch import Refill
+        switch = Refill(entry, pid, "secondary_multi_color_box_runout_refill")
+        switch._refresh()
+        assert switch.available and switch.is_on
+        button = DryButton(entry, pid, "secondary_drying_start_preset_2")
+        button._refresh()
+        assert not button.available
+        original = view()["revision"]
+        dry = {"temperature": 45, "minutes": 180}
+        for n in range(1, 5):
+            await request("preset", {"number": n, "setting": dry})
+        assert view()["presets"] == [dry] * 4
+        button._refresh()
+        assert button.available
+        async with active._lock:
+            with pytest.raises(HomeAssistantError):
+                await button.async_press()
+        with pytest.raises(HomeAssistantError):
+            await active.control_ace(pid, 1, "dry", dry, view()["revision"], lambda: False)
+        await request("dry", dry, False, revision=original)
+        await request("dry", dry, False, confirmed=False)
+        await request("dry", dry, False, entity_id="sensor.other")
+        await request("dry", dry, False, box=-1)
+        await request("feed", {"slot": 10}, False)
+        await request("retract", {"slot": 3}, False)
+        await request("refill", {"enabled": True}, False)
+        second["slots"][0]["type"] = "ABS"
+        await request("feed", {"slot": 3}, False)
+        send.assert_not_awaited()
+        await request("feed", {"slot": 3})
+        send.assert_awaited_once_with(pid, "feed", 1, {"slot": 3})
+        assert view()["waiting"] == 1
+        await request("feed", {"slot": 3}, False)
+        await request("finish", {"slot": 3}, False, box=0)
+        second["loaded_slot"] = 2
+        await poll()
+        assert "waiting" not in view()
+        await request("finish", {"slot": 3})
+        assert view()["boxes"]["1"]["retract"] == [3]
+        first["loaded_slot"] = 0
+        await poll()
+        assert all("retract" not in v for v in view()["boxes"].values())
+        first["loaded_slot"] = -1
+        await poll()
+        await request("retract", {"slot": 3})
+        second["loaded_slot"] = -1
+        await poll()
+        await request("refill", {"enabled": False})
+        assert hass.states.get(status).attributes["filament"]["secondary_ace_spools"]["auto_feed"] is True
+        second["auto_feed"] = 0
+        await poll()
+        assert "waiting" not in view()
+        switch._refresh()
+        assert switch.available and not switch.is_on
+        button._refresh()
+        await button.async_press()
+        send.assert_awaited_with(pid, "dry", 1, dry)
+        second["drying_status"] = {"status": 1, "target_temp": 45}
+        row["is_printing"] = 2
+        await poll()
+        assert view()["boxes"] == {"0": {"stop": True}, "1": {"stop": True}}
+        await request("feed", {"slot": 3}, False)
+        await request("stop", {})
+        send.assert_awaited_with(pid, "stop", 1, {})
+        assert send.await_count == 6
+        row["multi_color_box"] = [rack]
+        await poll()
+        assert not view()
+        assert await hass.config_entries.async_unload(entry.entry_id)

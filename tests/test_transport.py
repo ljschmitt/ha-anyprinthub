@@ -163,6 +163,42 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
             await self.api.control("cancel_print", "5", "9")
         self.assertEqual(self.http.request.call_count, 4)
 
+    async def test_ace_wire_requests_are_explicit_and_never_replayed(self):
+        self.api.token = "session"
+        self.http.request.side_effect = [response({"code": 1, "data": {"msgid": "ok"}}) for _ in range(7)]
+        color = [15, 105, 255]
+        for action, args, order, fields in [
+            ("dry", {"temperature": 50, "minutes": 180}, 1207,
+             {"drying_status": {"duration": 180, "target_temp": 50, "remain_time": None, "status": 1}}),
+            ("stop", {}, 1207, {"drying_status": {"duration": 0, "target_temp": 40, "remain_time": None, "status": 0}}),
+            ("edit", {"material": "PETG", "color": color, "slot": 4}, 1211,
+             {"slots": [{"color": color, "type": "PETG", "index": 3}]}),
+            ("feed", {"slot": 2}, 1208, {"feed_status": {"slot_index": 1, "type": 1}}),
+            ("finish", {"slot": 2}, 1208, {"feed_status": {"slot_index": 1, "type": 3}}),
+            ("retract", {"slot": 2}, 1208, {"feed_status": {"slot_index": -1, "type": 2}}),
+            ("refill", {"enabled": False}, 1212, {"auto_feed": 0}),
+        ]:
+            await self.api.ace_control("5", action, 1, args)
+            self.assertEqual(self.http.request.call_args.kwargs["json"], {
+                "printer_id": 5, "project_id": 0, "order_id": order,
+                "data": {"multi_color_box": [{"id": 1, **fields}]}})
+        for action, box, args in [
+            ("dry", 0, {"temperature": 56, "minutes": 180}), ("dry", 0, {"temperature": 40, "minutes": 721}),
+            ("stop", -1, {}), ("stop", True, {}), ("stop", 0, {"id": 1}), ("feed", 0, {"slot": True}),
+            ("edit", 0, {"material": "PETG", "color": [0, 0, 256], "slot": 1}),
+            ("edit", 1, {"material": "unknown", "color": color, "slot": 2}),
+            ("refill", 0, {"enabled": 1}), ("custom", 1, {}),
+        ]:
+            with self.assertRaises(ValueError):
+                await self.api.ace_control("5", action, box, args)
+        self.http.request.side_effect = [response({"code": 1, "data": {}})]
+        with self.assertRaises(CloudError):
+            await self.api.ace_control("5", "stop", 0, {})
+        self.api.profile = "web"
+        with self.assertRaises(CloudError):
+            await self.api.ace_control("5", "stop", 0, {})
+        self.assertEqual(self.http.request.call_count, 8)
+
     async def test_login_profile_printers(self):
         self.http.request.side_effect = [
             response({"code": 1, "data": {"token": "synthetic"}}),
@@ -522,6 +558,14 @@ class FilamentTests(unittest.TestCase):
         self.assertEqual((slot["material_type"], slot["color"], slot["spool_loaded"]), ("PETG", [1, 2, 3], True))
         self.assertFalse(report(dict(msg, action="auto", state="done"), "20021"))
         self.assertFalse(report(msg, "20030"))
+
+    def test_refill_feedback_is_scoped_to_one_explicit_box(self):
+        msg = {"type": "multiColorBox", "action": "setAutoFeed", "state": "done",
+               "data": {"multi_color_box": [{"id": 1, "auto_feed": 0, "loaded_slot": 3}]}}
+        self.assertEqual(report(msg, "20030"), {"spool:1:auto_feed": False})
+        self.assertFalse(report(dict(msg, state="failed"), "20030"))
+        for bad in ({"id": -1, "auto_feed": 1}, {"auto_feed": 1}, {"id": 0, "auto_feed": 2}):
+            self.assertFalse(report(dict(msg, data={"multi_color_box": [bad]}), "20030"))
 
     def test_mqtt_slot_reports_only_touch_reported_fields(self):
         data = readings({"device_status": 1, "multi_color_box": [self.box(0), self.box(1)]}, "20030")

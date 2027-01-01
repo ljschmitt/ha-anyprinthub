@@ -49,12 +49,12 @@ Alle V1-Schlüssel sind unten einzeln nachschlagbar. `Teilweise` bei Messwerten 
 | button | `request_file_list_local`, `request_file_list_udisk`, `request_file_list_cloud` | Offen · Listen getrennt abrufen |
 | button | `refresh_mqtt_connection` | Geprüft · neue Verbindung mit bestehenden Anmeldedaten, Abrufbegrenzung |
 | button | `request_ace_info` | Offen · Abrufbegrenzung und aktuelle Abos prüfen |
-| button | `drying_start_preset_1`, `drying_start_preset_2`, `drying_start_preset_3`, `drying_start_preset_4`, `drying_stop` | Offen · nur vollständig konfigurierte Vorgaben an erste ACE |
-| button | `secondary_drying_start_preset_1`, `secondary_drying_start_preset_2`, `secondary_drying_start_preset_3`, `secondary_drying_start_preset_4`, `secondary_drying_stop` | Offen · zweite ACE unabhängig bedienen |
+| button | `drying_start_preset_1`, `drying_start_preset_2`, `drying_start_preset_3`, `drying_start_preset_4`, `drying_stop` | Teilweise · vier kontoweite Vorgaben, Start und Stopp für Box 0 simuliert |
+| button | `secondary_drying_start_preset_1`, `secondary_drying_start_preset_2`, `secondary_drying_start_preset_3`, `secondary_drying_start_preset_4`, `secondary_drying_stop` | Teilweise · separate Tasten und Dialog für Box 1 simuliert |
 | image | `job_image_url` | Teilweise · `image.py` liefert die Vorschau des aktiven Auftrags über eine HA-Bildentität. Geräteabnahme mit laufendem Druck offen. |
 | light | `camera_light` | Offen · Fähigkeiten und Rückmeldung |
 | select | `nozzle_selection`, `build_plate_selection` | Offen · nur im Leerlauf, Rücklesen und Schutz gegen gleichzeitige Änderungen |
-| switch | `multi_color_box_runout_refill`, `secondary_multi_color_box_runout_refill` | Offen · je Box Nachfüllen |
+| switch | `multi_color_box_runout_refill`, `secondary_multi_color_box_runout_refill` | Teilweise · je Box eigener Schalter und Dialog, Zustandsrückmeldung simuliert |
 | switch | `manual_mqtt_connection_enabled` | Geprüft · temporärer Schalter für den Druckmodus |
 | update | `fw_version`, `multi_color_box_fw_version`, `secondary_multi_color_box_fw_version` | Offen · Versionen, Update, Fortschritt und Abschluss getrennt für Drucker und beide Boxen |
 
@@ -66,8 +66,8 @@ Die folgenden 34 Dienstnamen sind Migrationsziele. Es gibt noch keine gleichnami
 |---|---|---|
 | Diagnose | `start_printer_diagnostics`, `export_printer_diagnostics` | Adminrechte, ein Drucker, lokale Aufnahme mit Ablauf und bereinigtem Export |
 | Licht | `debug_set_light_status` | Typ und Zustand abgleichen, keine fremden Geräte |
-| Slot-Presets | `multi_color_box_set_slot_pla`, `multi_color_box_set_slot_petg`, `multi_color_box_set_slot_abs`, `multi_color_box_set_slot_pacf`, `multi_color_box_set_slot_pc`, `multi_color_box_set_slot_asa`, `multi_color_box_set_slot_hips`, `multi_color_box_set_slot_pa`, `multi_color_box_set_slot_pla_se` | Box, Slot, Farbe und Material prüfen |
-| Material | `multi_color_box_filament_extrude`, `multi_color_box_filament_retract` | Einziehen, Ausgeben, Abschluss und Abbruch |
+| Slot-Presets | `multi_color_box_set_slot_pla`, `multi_color_box_set_slot_petg`, `multi_color_box_set_slot_abs`, `multi_color_box_set_slot_pacf`, `multi_color_box_set_slot_pc`, `multi_color_box_set_slot_asa`, `multi_color_box_set_slot_hips`, `multi_color_box_set_slot_pa`, `multi_color_box_set_slot_pla_se` | Card und validierte Cloud-Aufträge simuliert. V1-Dienstnamen und Gerätetest offen. |
+| Material | `multi_color_box_filament_extrude`, `multi_color_box_filament_retract` | Einziehen, expliziter Abschluss und Rückzug in der Card simuliert. Abbruch, HA-Dienste und Gerätetest offen. |
 | Upload | `print_and_upload_save_in_cloud`, `print_and_upload_no_cloud_save` | Speicher reservieren und freigeben, Übertragung, Auftragsverfolgung, temporäre Datei aufräumen |
 | Start | `print_file_local`, `print_file_udisk` | Drucker, Datei, Vorschau, Spulenreihenfolge und Startoptionen vor Versand prüfen |
 | Entfernen | `delete_file_local`, `delete_file_udisk`, `delete_file_cloud` | Eindeutige Datei, Berechtigung und Bestätigung. Keine destruktiven Tests am Gerät. |
@@ -122,6 +122,14 @@ Nach dem freigegebenen Core-Neustart wurden alle verfügbaren Einzelaufträge un
 
 Die neuen Einzelentitäten und die Zuordnung zum Drucker prüft `test_ha.py` mit zwei simulierten Druckern, später erkannten ACE-Werten, Pause, Abschluss ohne MQTT, veralteter Task-ID, Fehler, Abbruch und Offline-Zustand. `test_transport.py` prüft das Lesen der Projektdetails, eingebettete Einstellungen und Namen. `card_browser.py` prüft den Wechsel zwischen Druck und Leerlauf bei 320 Pixeln. Beim passiven Praxistest nach dem HA-Neustart waren beide Drucker online. Der regelmäßige Cloud-Abruf und verarbeitete MQTT-Berichte waren je Gerät nachweisbar. Die aktivierten Namenssensoren meldeten im Leerlauf keinen Auftrag. Die gefilterten Live-Werte stimmten mit den Einzelentitäten und der kompakten Card im Browser überein. Ein laufender Druck, die Prognose und der tatsächliche Druckabschluss sowie weitere Firmwarevarianten und die Migration bestehender Automationen bleiben offen.
 
+### ACE-Steuerung
+
+`ace.py` beschreibt die erlaubten Felder der V1-Aufträge 1207, 1208, 1211 und 1212. Boxen 0 und 1 werden einzeln adressiert. Für Material und Einzug zählt ausschließlich das lokale Fach 1–4, auf der Leitung 0–3. Rückzug verwendet wie V1 den Index −1 und erfordert darum einen eindeutigen Filamentweg. Der Kobra-X-Halter −1 ist keine ACE. Unbekannte, leere oder automatisch erkannte Fächer erhalten keinen Materialeditor. Die Aktualisierung verwendet ausschließlich reguläre Cloud-Abfragen und eingehende MQTT-Berichte.
+
+`test_transport.py` prüft die sieben Varianten, Eingabegrenzen und MQTT-Rückmeldungen. `test_ha.py` simuliert zwei Boxen, eine unvollständige Detailantwort, geänderte Auswahl, gesperrte Aktionen und konkurrierende Zugriffe. `card_browser.py` prüft die Vorschau, Bestätigung und Abbruch am schmalen Bildschirm. Eine Auftrags-ID belegt nur den Cloud-Eingang. Der Abschluss des Einzugs hat keine eindeutige Rückmeldung. Für die Abnahme fehlen beaufsichtigte Versuche an ACE 1 Pro, ACE 2 Pro und Doppel-ACE, insbesondere Einzug und Abschluss, physische Wirkung und unabhängiger Trocknungsstopp. Bis dahin am Drucker prüfen und bei Unklarheit dort bedienen.
+
+Nach dem HA-Neustart wurden Kobra X und Kobra 3 passiv geprüft. Beide meldeten je vier belegte ACE-Fächer, unterschiedliche Nachfüllzustände und inaktive Trocknung. Je Box wurden sechs deaktivierte Steuerelemente registriert. Die ausgelieferte Card entsprach dem Paket. Im isolierten Browser stimmten die Dialoge und Schalter bei 320 Pixeln mit den gefilterten HA-Werten überein. Cloud-Aktualisierung, bestätigte Abonnements und verarbeitete MQTT-Berichte waren für beide Drucker nachweisbar. Keine Druckerbefehle gesendet.
+
 ## Querschnitt und Bedienung
 
 | Bereich | Status und Ziel |
@@ -131,7 +139,7 @@ Die neuen Einzelentitäten und die Zuordnung zum Drucker prüft `test_ha.py` mit
 | Kamera und WebSockets | Teilweise · HA-Kamera pro Card und WebSocket für Druckverlauf. Offen bleiben die V1-Kameradienste und Dateivorschau nur bei exaktem Geräte- und Dateitreffer. Kamerasitzung nur beim Öffnen, Agora und Kinesis trennen, lokale HA-Kamera je Drucker einschließlich Rinkhals/Moonraker zuordnen. Ablauf, Abbruch, Browserwechsel und Entladen testen. |
 | Geräteverwaltung | Teilweise · pro Konto getrennte HA-Geräte und erneute Auswahl. Modell, Firmware und dynamische Fähigkeiten aus Cloud und vorhandenen MQTT-Berichten. Umbenennung, Druckerwechsel und Bereinigung nicht mehr gewählter Einträge prüfen. |
 | Firmwareberichte | Teilweise · Temperaturen, Lüfter und Auftragsphasen. Einzelne Kalibrierungs- und Filamentschritte werden angezeigt. Detaillierte Kalibrierwerte, OTA, Materialwege, Licht, Eigenschaften und Datei-Quittungen getrennt verarbeiten. Keine erfundenen Zustände bei unbekannten Codes. |
-| Optionen | Teilweise · MQTT und Geräteauswahl. V1-Trocknungsvorgaben, Diagnoseaufnahme, Debug-Optionen und Card-Konfiguration fehlen. |
+| Optionen | Teilweise · MQTT und Geräteauswahl. Vier Trocknungsvorgaben in der Card. Diagnoseaufnahme, Debug-Optionen und Card-Konfiguration fehlen. |
 | Dashboard | Teilweise · eingebaute Card, Editor, Status, Offline-Anzeige, Verbindungsdiagnose, Deutsch und Englisch. Panel, Einzelgeräteansicht, Nebenansicht, Materialauswahl, Steuerung und Dateimanager fehlen. Die Card bietet bereits Modellvergrößerung, Druckbild, Verlauf und eine vergrößerbare HA-Kameraansicht. |
 | Installation und Ablösung | Teilweise · ein Paket, Versionsabgleich und Installation ohne V1. Marketplace-Validierung, Upgrade, Übersetzungen, bestehende Automationen und Dashboard-Zuordnung mit Rückweg testen. Keine Freigabe zur automatischen Änderung von V1. |
 
@@ -147,9 +155,9 @@ Die Namen bezeichnen V1-Testdateien unter `tests/`. V2 nutzt eigene synthetische
 | `test_device_registration.py`, `test_entry_lifecycle.py` | `test_ha.py` für Einrichtung, Geräte, Reload und Entladen. Panel und gemeinsame Dienste offen. |
 | `test_slicer_token_commands.py`, `test_slicer_token_recovery.py` | Autorisierte Eingabe und Reauth testen. Keine Übernahme von Zugriffen auf fremde Speicher oder Logs. |
 | `test_print_time_units.py`, `test_mqtt_firmware_reports.py` | `test_transport.py` und `test_ha.py` für Zeiten, Leveling und verspätete Meldungen. Vollständige Firmware-Replays offen. |
-| `test_ace_drying.py`, `test_loaded_slot.py`, `test_rack_printing.py`, `test_external_shelves.py`, `test_print_slot_mapping.py` | Passive Spulen- und Trocknungsanzeige, lokale und sichtbare Slotnummern, Zuordnungsindizes, Füllstand und Teilberichte getestet. Aktive Slot-, Nachfüll-, Halter- und Trocknungssteuerung offen. |
+| `test_ace_drying.py`, `test_loaded_slot.py`, `test_rack_printing.py`, `test_external_shelves.py`, `test_print_slot_mapping.py` | Passive Spulen- und Trocknungsanzeige, lokale und sichtbare Slotnummern, Zuordnungsindizes, Füllstand und Teilberichte getestet. ACE-Aufträge mit simulierten Antworten geprüft. Haltersteuerung und aktive Geräteabnahme offen. |
 | `test_build_plate_selection.py`, `test_start_options.py` | Lesewerte teilweise geprüft. Schreibschutz und Bestätigung nach Änderung offen. |
 | `test_camera_session.py`, `test_empty_file_lists.py`, `test_file_preview.py` | Offen · Kamera, leere Listen und Vorschau |
-| `test_ace_drying_frontend.cjs`, `test_camera_lazy_frontend.cjs`, `test_kinesis_viewer_frontend.cjs`, `test_print_time_frontend.cjs`, `test_printer_display_frontend.cjs`, `test_start_options_frontend.cjs` | `card_browser.py` prüft Darstellung, Editor und Aktualisierung. Fachdialoge und Kamera offen. |
+| `test_ace_drying_frontend.cjs`, `test_camera_lazy_frontend.cjs`, `test_kinesis_viewer_frontend.cjs`, `test_print_time_frontend.cjs`, `test_printer_display_frontend.cjs`, `test_start_options_frontend.cjs` | `card_browser.py` prüft Darstellung, Editor und Aktualisierung. ACE-Dialoge einschließlich Zustandswechsel simuliert. Kamera und weitere Fachdialoge offen. |
 
 V1 deklariert `file_upload`, `http`, `image` und `panel_custom` als HA-Abhängigkeiten sowie Paho MQTT. Im Frontend nutzt V1 unter anderem Lit, TypeScript, Rollup, Babel, Agora, WebSocket-Helfer, Übersetzungs- und ESLint-Plugins. V1 prüft außerdem mit Hassfest, HACS Action, isort, flake8, mypy und einem Release-Gate. V2 nutzt Paho, HA, Python-Tests und Playwright. Weitere Abhängigkeiten jeweils mit der benötigten Funktion bewerten. In der geprüften V1-Arbeitskopie ist kein projektspezifischer Codex-Skill und kein verpflichtendes Codex-Plugin deklariert.

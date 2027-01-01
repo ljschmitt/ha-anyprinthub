@@ -309,6 +309,36 @@
       }
     },
     "button": {
+      "drying_stop": {
+        "name": "ACE 1 · Stop drying"
+      },
+      "drying_start_preset_1": {
+        "name": "ACE 1 · Start drying preset 1"
+      },
+      "drying_start_preset_2": {
+        "name": "ACE 1 · Start drying preset 2"
+      },
+      "drying_start_preset_3": {
+        "name": "ACE 1 · Start drying preset 3"
+      },
+      "drying_start_preset_4": {
+        "name": "ACE 1 · Start drying preset 4"
+      },
+      "secondary_drying_stop": {
+        "name": "ACE 2 · Stop drying"
+      },
+      "secondary_drying_start_preset_1": {
+        "name": "ACE 2 · Start drying preset 1"
+      },
+      "secondary_drying_start_preset_2": {
+        "name": "ACE 2 · Start drying preset 2"
+      },
+      "secondary_drying_start_preset_3": {
+        "name": "ACE 2 · Start drying preset 3"
+      },
+      "secondary_drying_start_preset_4": {
+        "name": "ACE 2 · Start drying preset 4"
+      },
       "pause_print": {
         "name": "Pause print"
       },
@@ -323,6 +353,12 @@
       }
     },
     "switch": {
+      "multi_color_box_runout_refill": {
+        "name": "ACE 1 · Automatic refill"
+      },
+      "secondary_multi_color_box_runout_refill": {
+        "name": "ACE 2 · Automatic refill"
+      },
       "manual_mqtt_connection_enabled": {
         "name": "Keep MQTT connected"
       }

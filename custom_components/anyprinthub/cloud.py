@@ -15,6 +15,7 @@ from uuid import uuid4
 
 import aiohttp
 
+from . import ace
 from .capabilities import RESIN
 
 ROOT = "https://cloud-universe.anycubic.com/p/p/workbench/api"
@@ -319,6 +320,13 @@ class Cloud:
         if not isinstance(row, dict):
             raise CloudError()
         return {k: row[k]["value"] for k in fields if isinstance(row.get(k), dict) and "value" in row[k]}
+
+    async def ace_control(self, printer, action, box, args):
+        if self.profile not in ("android", "slicer"):
+            raise CloudError("unsupported_profile")
+        result = await self._request(ORDER, payload=ace.payload(printer, action, box, args))
+        if not isinstance(result, dict) or not result.get("msgid"):
+            raise CloudError()
 
     async def control(self, action: str, printer: str, project: str):
         if self.profile == "web":

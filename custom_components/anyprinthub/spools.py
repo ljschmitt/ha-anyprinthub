@@ -18,6 +18,7 @@ class Slot:
     material: str | None
     color: tuple[int, int, int] | None
     percent: float | None
+    editable: bool = False
 
 
 SpoolValue = Slot | int | bool | str | tuple[int, ...] | None
@@ -57,7 +58,8 @@ def _slot(raw):
     value = raw.get("consumables_percent")
     recognized = status == 5 and _integer(raw.get("edit_status")) == 0
     percent = value if recognized and type(value) in (int, float) and 0 <= value <= 100 else None
-    return Slot(status, _material(raw.get("type")), _rgb(raw.get("color")), percent)
+    return Slot(status, _material(raw.get("type")), _rgb(raw.get("color")), percent,
+                status == 5 and _integer(raw.get("edit_status")) == 1)
 
 
 def _external(data, *, partial):
@@ -90,6 +92,11 @@ def _boxes(raw, model, *, partial):
         result["spool:single"] = isinstance(raw, dict)
     for box_id, box in indexed.items():
         prefix = f"spool:{box_id}:"
+        if box_id >= 0:
+            for field in ("auto_feed", "status"):
+                if field in box:
+                    flag = _integer(box[field])
+                    result[prefix + field] = bool(flag) if flag in (0, 1) else None
         slots = box.get("slots")
         if isinstance(slots, list):
             for index, slot in _indexed(slots, "index", range(4)).items():
@@ -121,6 +128,9 @@ def mqtt_spools(kind, action, state, data, model):
         return {}
     if state == "success" and action in ("getInfo", "setInfo", "refresh"):
         return _boxes(data.get("multi_color_box"), model, partial=True)
+    if state == "done" and action == "setAutoFeed":
+        change = _boxes(data.get("multi_color_box"), model, partial=True)
+        return {key: flag for key, flag in change.items() if key.endswith(":auto_feed") and flag is not None}
     if state == "done" and action in ("autoUpdateInfo", "feedFilament"):
         raw = data if action == "autoUpdateInfo" else data.get("multi_color_box")
         return _boxes(raw, model, partial=True)
@@ -176,12 +186,16 @@ def _group(values, box, start, reserved):
             "ams_index": mapping if occupied else None,
             "slot": number, "display_slot": number, "reserved_by_ace": feed,
             "status": status, "spool_loaded": occupied,
+            "editable": box >= 0 and occupied is True and item.editable,
             "fed": occupied is True and loaded == index,
             "material_type": item.material if occupied else None,
             "color": list(item.color) if occupied and item.color else None,
             "consumables_percent": item.percent if occupied and pro else None,
         })
-    return {"source": source, "box_id": box, "loaded_slot": loaded, "spool_info": slots}
+    group = {"source": source, "box_id": box, "loaded_slot": loaded, "spool_info": slots}
+    if box >= 0:
+        group.update(auto_feed=values.get(prefix + "auto_feed"), connected=values.get(prefix + "status"))
+    return group
 
 
 def inventory(values):
