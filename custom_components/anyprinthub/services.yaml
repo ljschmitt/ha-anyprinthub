@@ -1,0 +1,80 @@
+change_print_speed_mode:
+  fields:
+    device_id: &printer
+      required: true
+      selector:
+        device:
+          filter:
+            - integration: anyprinthub
+    speed_mode:
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 255
+          step: 1
+          mode: box
+
+change_print_target_nozzle_temperature:
+  fields:
+    device_id: *printer
+    temperature:
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 350
+          step: 1
+          mode: box
+          unit_of_measurement: "°C"
+
+change_print_target_hotbed_temperature:
+  fields:
+    device_id: *printer
+    temperature:
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 150
+          step: 1
+          mode: box
+          unit_of_measurement: "°C"
+
+change_print_fan_speed:
+  fields:
+    device_id: *printer
+    speed:
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 1
+          mode: slider
+          unit_of_measurement: "%"
+
+change_print_aux_fan_speed:
+  fields:
+    device_id: *printer
+    speed:
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 1
+          mode: slider
+          unit_of_measurement: "%"
+
+change_print_box_fan_speed:
+  fields:
+    device_id: *printer
+    speed:
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 1
+          mode: box

@@ -60,7 +60,7 @@ Alle V1-Schlüssel sind unten einzeln nachschlagbar. `Teilweise` bei Messwerten 
 
 ### V1-Dienste
 
-Die folgenden 34 Dienstnamen sind Migrationsziele. Es gibt noch keine gleichnamigen V2-Dienste. HA-Tasten verwenden die eigenständige V2-Cloud-API. Das spätere Ziel ist eine gemeinsame validierte Implementierung pro Aktion für Dashboard, Dienst und Entität.
+Die folgenden 34 Dienstnamen sind Migrationsziele. Sechs FDM-Aktionen stehen unter der Domain `anyprinthub` bereit. 28 Dienstnamen bleiben offen. V2 nutzt ausschließlich die HA-Geräteauswahl und behält die V1-Wertfelder bei. Automationen müssen beim Umstieg angepasst werden.
 
 | Bereich | V1-Dienste | Offene Abnahme |
 |---|---|---|
@@ -73,7 +73,7 @@ Die folgenden 34 Dienstnamen sind Migrationsziele. Es gibt noch keine gleichnami
 | Entfernen | `delete_file_local`, `delete_file_udisk`, `delete_file_cloud` | Einmalige Bestätigung, erneuter Dateiabgleich und Antwortprüfung simuliert. HA-Dienste und reale Abnahme offen. |
 | Listen | `request_file_list_local`, `request_file_list_udisk` | Antworten je Speicher und Pfad zuordnen |
 | Migration | `migrate_entity_ids` | Vorschau, Konflikte, stabile englische IDs und Rückweg |
-| FDM | `change_print_speed_mode`, `change_print_target_nozzle_temperature`, `change_print_target_hotbed_temperature`, `change_print_fan_speed`, `change_print_aux_fan_speed`, `change_print_box_fan_speed` | Card mit gemeldeten Modi, Temperaturgrenzen und vorhandenen Lüftern simuliert. HA-Dienstnamen und Gerätetest offen. |
+| FDM | `change_print_speed_mode`, `change_print_target_nozzle_temperature`, `change_print_target_hotbed_temperature`, `change_print_fan_speed`, `change_print_aux_fan_speed`, `change_print_box_fan_speed` | Card und sechs HA-Aktionen verwenden dieselbe Auftragsprüfung. Modi, Temperaturgrenzen, Lüfter, Rechte, Auftragswechsel und Cloud-Fehler in `test_native_fdm_actions` simuliert. Physische Rückmeldung je Modell und Firmware offen. |
 | Resin | `change_print_bottom_layers`, `change_print_bottom_time`, `change_print_off_time`, `change_print_on_time` | Modell, Einheit, Eingabegrenzen und Rückmeldung |
 
 ## Modelle und Gerätekombinationen
@@ -128,7 +128,7 @@ V2 übernimmt die V1-Zuordnung für den Kobra X. Die acht Düsenprofile kombinie
 
 Druckauftrag 6 überträgt genau einen Wert für das aktuell druckende FDM-Projekt. Die Temperaturgrenzen stammen aus `temp.limit`. Als zusätzliche Eingabegrenze verwirft V2 unplausible Bereiche oberhalb von 350 °C für die Düse und 150 °C für das Bett. Das sind keine Temperaturempfehlungen. Die Modi stammen aus `print_speed_model_des`. Lüfter benötigen einen gemeldeten Wert und folgen dem V1-Bereich 0 bis 100. Die Interpretation der Gehäuselüfterstufe ist noch pro Modell zu prüfen. Ein Auftrag wird bei fehlender Bestätigung nicht erneut gesendet.
 
-`test_transport.py` prüft Formate, Grenzwerte und Rückmeldungen. `test_ha.py` prüft konkurrierende Zustände, Rechte, Profile, die Bindung an den Auftrag und die Rückmeldung. `card_browser.py` prüft die Dialoge und Sperren auf schmalen Bildschirmen. Beaufsichtigte Geräteversuche und die V1-Dienstnamen bleiben offen.
+`test_transport.py` prüft Formate, Grenzwerte und Rückmeldungen. `test_ha.py` prüft konkurrierende Zustände, Rechte, Profile, die Bindung an den Auftrag und die Rückmeldung. `card_browser.py` prüft die Dialoge und Sperren auf schmalen Bildschirmen. Beaufsichtigte Geräteversuche bleiben offen.
 
 Nach dem HA-Neustart wurden beide Drucker im Leerlauf passiv geprüft. Beim Kobra X waren die beiden Profilwähler und das Kameralicht vorhanden, beim Kobra 3 nur das Kameralicht. Alle vier zusätzlichen HA-Entitäten waren standardmäßig deaktiviert. Ohne Lichtmeldung blieb der Zustand unbekannt. HA lieferte die Card und die lokal gebündelte WebP-Grafik unverändert aus. Eine isolierte Browseransicht mit gefilterten HA-Werten prüfte die Bildzuordnung und Dialoge bei 320 Pixeln. Beide Geräte lieferten verwertbare MQTT-Berichte. Es wurden keine Druckerbefehle gesendet.
 
@@ -181,7 +181,7 @@ Die Namen bezeichnen V1-Testdateien unter `tests/`. V2 nutzt eigene synthetische
 | `test_cloud_transport.py`, `test_config_flow_auth_retry.py`, `test_password_login.py`, `test_setup_error_handling.py` | `test_transport.py`, `test_password_login.py`, `test_ha.py` für Authentifizierung, Sitzungswechsel, Fehler und Wartezeiten |
 | `test_ca_store.py`, `test_mqtt_certificate_flow.py`, `test_mqtt_tls.py`, `test_mqtt_reconnect.py` | `test_ca_store.py`, `test_ha.py`, `test_transport.py` für TLS, Paket, Erlaubnis, Wiederverbindung und Quittungen |
 | `test_connection_events.py`, `test_connection_trace.py`, `test_printer_diagnostics.py` | `test_ha.py` für Diagnosegrenzen. Ereignisfilter, Rotation und Aufnahme offen. |
-| `test_device_registration.py`, `test_entry_lifecycle.py` | `test_ha.py` für Einrichtung, Geräte, Reload und Entladen. Panel-Lebenszyklus bei mehreren Konten und fremdem Pfad geprüft. Gemeinsame Dienste offen. |
+| `test_device_registration.py`, `test_entry_lifecycle.py` | `test_ha.py` für Einrichtung, Geräte, Reload und Entladen. Panel-Lebenszyklus bei mehreren Konten und fremdem Pfad geprüft. Sechs gemeinsame FDM-Aktionen mit Geräteauswahl und Prüfung nach dem Entladen getestet. |
 | `test_slicer_token_commands.py`, `test_slicer_token_recovery.py` | Autorisierte Eingabe und Reauth testen. Keine Übernahme von Zugriffen auf fremde Speicher oder Logs. |
 | `test_print_time_units.py`, `test_mqtt_firmware_reports.py` | `test_transport.py` und `test_ha.py` für Zeiten, Leveling und verspätete Meldungen. Vollständige Firmware-Replays offen. |
 | `test_ace_drying.py`, `test_loaded_slot.py`, `test_rack_printing.py`, `test_external_shelves.py`, `test_print_slot_mapping.py` | Passive Spulen- und Trocknungsanzeige, lokale und sichtbare Slotnummern, Zuordnungsindizes, Füllstand und Teilberichte getestet. ACE-Aufträge mit simulierten Antworten geprüft. Haltersteuerung und aktive Geräteabnahme offen. |

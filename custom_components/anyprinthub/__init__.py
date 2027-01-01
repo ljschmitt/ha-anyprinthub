@@ -28,6 +28,13 @@ def cooldowns(hass: HomeAssistant) -> dict:
     return deadlines
 
 
+async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+    from .services import register
+
+    register(hass)
+    return True
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     from homeassistant.exceptions import ConfigEntryError
 

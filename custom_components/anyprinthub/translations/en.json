@@ -1,5 +1,114 @@
 {
   "title": "AnyPrintHub",
+  "services": {
+    "change_print_speed_mode": {
+      "name": "Select print speed mode",
+      "description": "Switches a running FDM print to a mode reported by the printer.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "speed_mode": {
+          "name": "Mode number",
+          "description": "During printing, find the numbers beside the mode names under Adjust print on the card."
+        }
+      }
+    },
+    "change_print_target_nozzle_temperature": {
+      "name": "Set nozzle temperature",
+      "description": "Changes the nozzle target temperature while printing.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "temperature": {
+          "name": "Target temperature",
+          "description": "The current print job determines the available temperature range."
+        }
+      }
+    },
+    "change_print_target_hotbed_temperature": {
+      "name": "Set bed temperature",
+      "description": "Changes the bed target temperature while printing.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "temperature": {
+          "name": "Target temperature",
+          "description": "The current print job determines the available temperature range."
+        }
+      }
+    },
+    "change_print_fan_speed": {
+      "name": "Set part cooling fan",
+      "description": "Adjusts cooling of the printed part during a print.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "speed": {
+          "name": "Fan speed",
+          "description": "0% turns the fan off. 100% sets full speed."
+        }
+      }
+    },
+    "change_print_aux_fan_speed": {
+      "name": "Set auxiliary fan",
+      "description": "Adjusts the auxiliary fan independently of the part fan during a print.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "speed": {
+          "name": "Fan speed",
+          "description": "Available only when the printer reports a separate auxiliary fan speed."
+        }
+      }
+    },
+    "change_print_box_fan_speed": {
+      "name": "Set chamber fan",
+      "description": "Sets the chamber fan level during a print.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "speed": {
+          "name": "Fan level",
+          "description": "Use the printer’s fan level scale. This value is not a percentage."
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "printer_unavailable": {
+      "message": "Printer unavailable. Check the selected device, status sensor and cloud connection. Control requires a Slicer or Android profile."
+    },
+    "print_required": {
+      "message": "An active FDM print is required. Wait for heating, levelling or a pause to finish."
+    },
+    "setting_unavailable": {
+      "message": "The printer has not reported valid data for this setting for the current job."
+    },
+    "setting_range": {
+      "message": "Enter a whole number between {minimum} and {maximum}."
+    },
+    "setting_modes": {
+      "message": "Available mode numbers for this print are {modes}."
+    },
+    "setting_pending": {
+      "message": "A change is awaiting feedback. Check its status on the card."
+    },
+    "setting_changed": {
+      "message": "The device, job or settings changed. Check the current values. Nothing was sent."
+    },
+    "setting_busy": {
+      "message": "An update is in progress. Wait for it to finish. Nothing was sent."
+    },
+    "setting_unconfirmed": {
+      "message": "The cloud did not confirm the change. Check the printer before trying again. There is no automatic retry."
+    }
+  },
   "config": {
     "step": {
       "user": {

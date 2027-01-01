@@ -468,7 +468,7 @@ def main():
             "value":215,"revision":"three","confirmed":True,"entity_id":"sensor.test"}
         page.keyboard.press("Escape")
         controls.locator('[data-control="print_speed_mode"]').click()
-        modal.get_by_role("button",name="Fast").click()
+        modal.get_by_role("button",name="Fast · 4",exact=True).click()
         modal.locator("button.yes").click()
         assert page.evaluate("sent[3].value") == 4
         page.keyboard.press("Escape")

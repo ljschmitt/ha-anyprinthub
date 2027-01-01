@@ -1,0 +1,22 @@
+{
+  "services": {
+    "change_print_speed_mode": {
+      "service": "mdi:speedometer"
+    },
+    "change_print_target_nozzle_temperature": {
+      "service": "mdi:printer-3d-nozzle"
+    },
+    "change_print_target_hotbed_temperature": {
+      "service": "mdi:radiator"
+    },
+    "change_print_fan_speed": {
+      "service": "mdi:fan"
+    },
+    "change_print_aux_fan_speed": {
+      "service": "mdi:fan-plus"
+    },
+    "change_print_box_fan_speed": {
+      "service": "mdi:fan-auto"
+    }
+  }
+}

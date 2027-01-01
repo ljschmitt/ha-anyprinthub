@@ -148,6 +148,31 @@ Unter **Hardware** erscheinen die vom Modell unterstützten Bedienelemente. Die 
 
 Die Card unterscheidet ausstehende und bestätigte Werte. Prüfe bei fehlender Rückmeldung zuerst das Gerät. Die zusätzlichen HA-Lichter und Auswahllisten sind standardmäßig deaktiviert. Aktivierte HA-Entitäten können Aktionen ohne Card-Bestätigung auslösen. Bisher sind alle Schreibvorgänge nur simuliert getestet.
 
+### Aktionen für Automationen
+
+Wähle in HA **Aktion hinzufügen → AnyPrintHub**, dann genau einen Drucker und einen ganzzahligen Wert. Der Drucker muss online sein und gerade drucken. Für den gewählten Auftrag gelten die gemeldeten Modi, Temperaturgrenzen und verfügbaren Lüfter. Das Slicer- oder Android-Profil und ein aktiver Statussensor sind erforderlich. HA-Aktionen senden ohne zusätzlichen Bestätigungsdialog.
+
+| Aktion unter `anyprinthub` | Eingabe | Bedeutung |
+| --- | --- | --- |
+| `change_print_speed_mode` | `speed_mode` | Modusnummer aus der Card |
+| `change_print_target_nozzle_temperature` | `temperature` | Düse in °C |
+| `change_print_target_hotbed_temperature` | `temperature` | Druckbett in °C |
+| `change_print_fan_speed` | `speed` | Bauteillüfter in % |
+| `change_print_aux_fan_speed` | `speed` | Zusatzlüfter in % |
+| `change_print_box_fan_speed` | `speed` | Gehäuselüfter als Stufe |
+
+Beispiel für einen einzelnen Aktionsschritt. Ersetze `DEVICE_ID` über die Geräteauswahl und wähle einen zum Material passenden Wert. Prüfe bei übernommenen V1-Automationen die neue Domain und wähle das Gerät neu. Entferne alte Konto- und Drucker-IDs.
+
+```yaml
+action: anyprinthub.change_print_fan_speed
+data:
+  device_id: "DEVICE_ID"
+  speed: 60
+response_variable: fan_result
+```
+
+Für die Betttemperatur verwendest du stattdessen `anyprinthub.change_print_target_hotbed_temperature` mit z. B. `temperature: 55`, sofern der Auftrag dies erlaubt. Die optionale Antwort enthält den eingegebenen Wert und `status`. Bei `already_reported` meldete der Drucker bereits diesen Wert und es wurde nichts gesendet. `accepted` bestätigt den Cloud-Eingang. Warte vor einer weiteren Änderung auf die Rückmeldung in der Card. Bei unklarer Rückmeldung den Drucker prüfen. Es gibt keine automatische Wiederholung.
+
 ### ACE bedienen
 
 Tippe auf **Trocknen**, auf **Nachfüllen** oder auf eine belegte ACE-Spule. Die Card zeigt Drucker und Box sowie bei Spulen die sichtbare Slotnummer und das Fach in der Box. Erst die Bestätigung löst eine Aktion aus. Interne und externe Halter sowie der ACE-Zulauf am Kobra X bleiben reine Anzeigen.

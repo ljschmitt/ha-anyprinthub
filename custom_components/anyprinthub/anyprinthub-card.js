@@ -141,7 +141,7 @@ const hardwareLabel = (key,value,item,tr) => {
   if (key.endsWith("_light")) return value ? tr("Ein","On") : tr("Aus","Off");
   if (key === "print_speed_mode") {
     const text = item.options[value];
-    return text === String(value) ? tr("Modus ","Mode ")+value : text;
+    return text === String(value) ? tr("Modus ","Mode ")+value : text+" · "+value;
   }
   if (key === "box_fan_level") return tr("Stufe ","Level ")+value;
   return value + (key.endsWith("_temp") ? " °C" : " %");

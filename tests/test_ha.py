@@ -1738,6 +1738,149 @@ async def test_camera_requires_explicit_current_printer_and_keeps_secrets_out_of
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 
+async def test_native_fdm_actions(hass, app, hass_read_only_user, hass_admin_user):
+    """Use HA's service registry, real selectors and permissions, and a simulated cloud."""
+    from homeassistant.core import Context
+    from homeassistant.exceptions import Unauthorized
+    from homeassistant.helpers import config_validation as cv
+    from homeassistant.helpers.script import Script
+    from homeassistant.helpers.service import _load_services_file
+    from homeassistant.loader import async_get_integration
+    from homeassistant.helpers.translation import async_get_translations
+
+    entry = fixture_entry(hass)
+    pid, other = entry.data["printers"]
+    row = {"machine_type": 20030, "key": "fixture", "device_status": 1, "is_printing": 2}
+    offline = {"machine_type": 20021, "key": "other", "device_status": 2}
+    job = {"printer_id": pid, "id": 8, "print_status": 1, "pause": 0, "progress": 10,
+           "target_nozzle_temp": 210, "target_hotbed_temp": 50, "fan_speed_pct": 35, "print_speed_mode": 1,
+           "aux_fan_speed_pct": 10, "box_fan_level": 0,
+           "temp": {"limit": {"nozzle_temp_limit": [170, 260], "hotbed_temp_limit": [30, 95]}},
+           "print_speed_model_des": [{"title": "Normal", "print_speed_mode": 1}, {"title": "Fast", "print_speed_mode": 4}]}
+    cases = (
+        ("speed_mode", "speed_mode", 4, "print_speed_mode"),
+        ("target_nozzle_temperature", "temperature", 215, "target_nozzle_temp"),
+        ("target_hotbed_temperature", "temperature", 55, "target_hotbed_temp"),
+        ("fan_speed", "speed", 0, "fan_speed_pct"),
+        ("aux_fan_speed", "speed", 100, "aux_fan_speed_pct"),
+        ("box_fan_speed", "speed", 2, "box_fan_level"),
+    )
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value={pid: row, other: offline}),
+        patch.object(Cloud, "info", return_value={}),
+        patch.object(Cloud, "projects", side_effect=lambda *a, **k: {pid: job.copy()}),
+        patch.object(Cloud, "hardware", return_value={}),
+        patch.object(Cloud, "project_page", return_value=[]),
+        patch.object(Cloud, "adjust", new_callable=AsyncMock) as send,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        active = entry.runtime_data
+        registry = er.async_get(hass)
+
+        def device(printer):
+            sensor = registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_{printer}_printer_status")
+            return registry.async_get(sensor).device_id
+
+        target = device(pid)
+
+        async def poll():
+            active._confirm(pid)
+            await active._sync_account()
+            active._notify()
+            await hass.async_block_till_done()
+
+        async def call(name="fan_speed", field="speed", value=50, *, printer=target, user=None, response=True):
+            return await hass.services.async_call(
+                DOMAIN, f"change_print_{name}", {"device_id": printer, field: value},
+                blocking=True, return_response=response, context=Context(user_id=user),
+            )
+
+        async def rejected(key, *args, **kwargs):
+            count = send.await_count
+            with pytest.raises(HomeAssistantError) as error:
+                await call(*args, **kwargs)
+            assert error.value.translation_key == key
+            assert send.await_count == count
+
+        integration = await async_get_integration(hass, DOMAIN)
+        descriptions = await hass.async_add_executor_job(_load_services_file, integration)
+        for lang in ("de", "en"):
+            labels = await async_get_translations(hass, lang, "services", [DOMAIN])
+            for name, field, _, _ in cases:
+                service = f"change_print_{name}"
+                desc = descriptions[service]
+                assert hass.services.supports_response(DOMAIN, service).value == "optional"
+                fields = desc["fields"]
+                assert fields["device_id"]["selector"]["device"]["filter"][0]["integration"] == DOMAIN
+                assert fields[field]["selector"]["number"]["step"] == 1
+                assert labels[f"component.{DOMAIN}.services.{service}.name"]
+                assert labels[f"component.{DOMAIN}.services.{service}.fields.{field}.name"]
+
+        for user in (hass_read_only_user.id, "missing"):
+            with pytest.raises(Unauthorized):
+                await call(user=user)
+        await rejected("printer_unavailable", printer="missing")
+        await rejected("printer_unavailable", printer=device(other))
+        with patch.object(active, "profile", return_value=runtime.Profile()):
+            await rejected("setting_unavailable")
+        for value in (True, -1, 101, 2.5, "12x"):
+            await rejected("setting_range", value=value)
+        await rejected("setting_range", "target_nozzle_temperature", "temperature", 261)
+        await rejected("setting_range", "target_hotbed_temperature", "temperature", 29)
+        await rejected("setting_modes", "speed_mode", "speed_mode", 3)
+        assert await call(value="35") == {"status": "already_reported", "speed": 35}
+        original = active._sync_account
+
+        async def change_target():
+            await original()
+            status = registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_{pid}_printer_status")
+            registry.async_update_entity(status, new_entity_id="sensor.renamed_printer")
+
+        with patch.object(active, "_sync_account", side_effect=change_target):
+            await rejected("setting_changed", user=hass_admin_user.id)
+        await hass.async_block_till_done()
+        job["id"] = 9
+        await rejected("setting_changed")
+        send.assert_not_awaited()
+
+        for name, field, value, action in cases:
+            result = await call(name, field, value, user=hass_admin_user.id)
+            assert result == {"status": "accepted", field: value}
+            send.assert_awaited_with(pid, action, value, project="9")
+            await rejected("setting_pending")
+            job[action] = value
+            await poll()
+            assert active.hardware_view(pid)["feedback"]["status"] == "confirmed"
+
+        del job["aux_fan_speed_pct"]
+        await poll()
+        await rejected("setting_unavailable", "aux_fan_speed", "speed", 40)
+        job["pause"] = 1
+        await poll()
+        await rejected("print_required")
+        job["pause"] = 0
+        await poll()
+        async with active._lock:
+            await rejected("setting_busy")
+        assert await call(value=0, response=False) is None
+        sequence = cv.SCRIPT_SCHEMA([{"action": "anyprinthub.change_print_fan_speed",
+                                      "data": {"device_id": target, "speed": 50},
+                                      "response_variable": "fan_result"}])
+        result = await Script(hass, sequence, "Fan", DOMAIN).async_run(context=Context())
+        assert result.variables["fan_result"] == {"status": "accepted", "speed": 50}
+        job["fan_speed_pct"] = 50
+        await poll()
+        send.side_effect = CloudError()
+        with pytest.raises(HomeAssistantError) as exc:
+            await call(value=55)
+        assert exc.value.translation_key == "setting_unconfirmed"
+        assert send.await_count == 8
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await rejected("printer_unavailable")
+
+
 async def test_hardware_controls_recheck_identity_idle_and_feedback(hass, app, hass_ws_client):
     from custom_components.anyprinthub.light import PrinterLight
     from custom_components.anyprinthub.select import HardwareSelect

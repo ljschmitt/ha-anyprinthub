@@ -750,11 +750,11 @@ class Runtime:
             item = view.get("items", {}).get(action)
             if (view.get("revision") != revision or not hardware.accepts(action, value, item)
                     or not authorize()):
-                raise HomeAssistantError("Hardware unavailable or state changed")
+                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="setting_changed")
             return item
 
         if self._lock.locked():
-            raise HomeAssistantError("Update in progress")
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="setting_busy")
         check()
         async with self._lock:
             try:
@@ -787,7 +787,7 @@ class Runtime:
                 if error.reason in {"invalid_auth", "wrong_account"} and not self._closed:
                     await self._stop_broker()
                     self.entry.async_start_reauth(self.hass)
-                raise HomeAssistantError("Hardware request unconfirmed") from None
+                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="setting_unconfirmed") from None
             finally:
                 self._notify()
 

@@ -1,5 +1,114 @@
 {
   "title": "AnyPrintHub",
+  "services": {
+    "change_print_speed_mode": {
+      "name": "Geschwindigkeitsmodus wählen",
+      "description": "Wechselt bei laufendem FDM-Druck zu einem vom Drucker gemeldeten Modus.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "speed_mode": {
+          "name": "Modusnummer",
+          "description": "Die verfügbaren Nummern stehen beim laufenden Druck in der Card unter „Laufenden Druck anpassen“ neben den Namen."
+        }
+      }
+    },
+    "change_print_target_nozzle_temperature": {
+      "name": "Düsentemperatur einstellen",
+      "description": "Ändert die Solltemperatur der Düse während des Drucks.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "temperature": {
+          "name": "Solltemperatur",
+          "description": "Der aktuelle Druckauftrag legt den zulässigen Temperaturbereich fest."
+        }
+      }
+    },
+    "change_print_target_hotbed_temperature": {
+      "name": "Druckbetttemperatur einstellen",
+      "description": "Ändert die Solltemperatur des Druckbetts während des Drucks.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "temperature": {
+          "name": "Solltemperatur",
+          "description": "Der aktuelle Druckauftrag legt den zulässigen Temperaturbereich fest."
+        }
+      }
+    },
+    "change_print_fan_speed": {
+      "name": "Bauteillüfter einstellen",
+      "description": "Regelt während des Drucks die Kühlung des Druckobjekts.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "speed": {
+          "name": "Lüfterleistung",
+          "description": "0 % schaltet den Lüfter aus. 100 % entspricht voller Leistung."
+        }
+      }
+    },
+    "change_print_aux_fan_speed": {
+      "name": "Zusatzlüfter einstellen",
+      "description": "Regelt während des Drucks den zusätzlichen Lüfter unabhängig vom Bauteillüfter.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "speed": {
+          "name": "Lüfterleistung",
+          "description": "Nur verfügbar, wenn der Drucker einen eigenen Wert für den Zusatzlüfter meldet."
+        }
+      }
+    },
+    "change_print_box_fan_speed": {
+      "name": "Gehäuselüfter einstellen",
+      "description": "Wählt während des Drucks die Lüfterstufe für den Bauraum.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "speed": {
+          "name": "Lüfterstufe",
+          "description": "Verwende die Stufenskala des Druckers. Der Wert ist keine Prozentangabe."
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "printer_unavailable": {
+      "message": "Drucker nicht verfügbar. Prüfe Geräteauswahl, Statussensor und Cloud-Verbindung. Für die Steuerung ist das Slicer- oder Android-Profil erforderlich."
+    },
+    "print_required": {
+      "message": "Ein aktiver FDM-Druck ist erforderlich. Warte, bis Aufheizen, Nivellieren oder Pause beendet sind."
+    },
+    "setting_unavailable": {
+      "message": "Der Drucker meldet für diesen Auftrag keine verlässlichen Werte für diese Einstellung."
+    },
+    "setting_range": {
+      "message": "Gib eine ganze Zahl zwischen {minimum} und {maximum} ein."
+    },
+    "setting_modes": {
+      "message": "Verfügbare Modusnummern für diesen Druck sind {modes}."
+    },
+    "setting_pending": {
+      "message": "Eine Änderung wartet noch auf Rückmeldung. Prüfe den Status in der Card."
+    },
+    "setting_changed": {
+      "message": "Gerät, Auftrag oder Einstellungen haben sich geändert. Prüfe die aktuellen Werte. Es wurde nichts gesendet."
+    },
+    "setting_busy": {
+      "message": "Eine Aktualisierung läuft. Warte auf den Abschluss. Es wurde nichts gesendet."
+    },
+    "setting_unconfirmed": {
+      "message": "Die Cloud hat die Änderung nicht bestätigt. Prüfe den Drucker vor einem erneuten Versuch. Es erfolgt keine automatische Wiederholung."
+    }
+  },
   "config": {
     "step": {
       "user": {

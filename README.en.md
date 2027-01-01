@@ -146,6 +146,31 @@ Back up the local `anyprinthub/history.sqlite3` database with your print history
 
 The card distinguishes pending and confirmed values. If feedback is missing, check the device first. Additional HA lights and selectors are disabled by default. Once enabled they can send commands without card confirmation. All writes have only been tested with simulated devices.
 
+### Automation actions
+
+Choose **Add action → AnyPrintHub** in HA, select one printer and enter a whole number. The printer must be online and actively printing. Available modes, temperature limits and fans depend on the current job. A Slicer or Android profile and an enabled status sensor are required. HA actions send without a separate confirmation dialog.
+
+| Action under `anyprinthub` | Input | Meaning |
+| --- | --- | --- |
+| `change_print_speed_mode` | `speed_mode` | Mode number shown on the card |
+| `change_print_target_nozzle_temperature` | `temperature` | Nozzle in °C |
+| `change_print_target_hotbed_temperature` | `temperature` | Bed in °C |
+| `change_print_fan_speed` | `speed` | Part fan in % |
+| `change_print_aux_fan_speed` | `speed` | Auxiliary fan in % |
+| `change_print_box_fan_speed` | `speed` | Chamber fan level |
+
+Example action step. Replace `DEVICE_ID` using the device picker and choose a value suitable for the material. When adapting V1 automations, change the domain, select the device again and remove the old account and printer IDs.
+
+```yaml
+action: anyprinthub.change_print_fan_speed
+data:
+  device_id: "DEVICE_ID"
+  speed: 60
+response_variable: fan_result
+```
+
+For bed temperature use `anyprinthub.change_print_target_hotbed_temperature` with e.g. `temperature: 55` if supported by the job. The optional response includes the requested value and `status`. A status of `already_reported` means the printer already reported this value and nothing was sent. A status of `accepted` confirms cloud receipt. Wait for printer feedback on the card before making another change. Check the printer if the result is unclear. There is no automatic retry.
+
 ### ACE controls
 
 Tap **Dry**, **Refill** or an occupied ACE spool. Check the printer, unit, display slot and local bay before confirming. The internal rack, external holder and reserved Kobra X inlet are display-only.
