@@ -213,6 +213,23 @@ def report(payload: dict, model: str) -> dict[str, Reading | Drying | SpoolValue
     if action == "onlineReport" and state in ("online", "offline"):
         return {"printer_online": Reading("on" if state == "online" else "off")}
     data = _mapping(payload.get("data"))
+    if payload.get("type") == "light":
+        if action not in ("query", "control") or state != "done" or data.get("ret_code", 0) not in (0, "0"):
+            return {}
+        light = data.get("type", 3 if model == KOBRA_X else "auto")
+        status = data.get("status", data.get("light"))
+        if type(light) not in (int, str) or str(light) not in ("1", "2", "3", "auto"):
+            return {}
+        if str(status).lower() in ("1", "on", "true"):
+            return {f"light_{light}": Reading("on")}
+        if str(status).lower() in ("0", "off", "false"):
+            return {f"light_{light}": Reading("off")}
+        return {}
+    if payload.get("type") in ("fan", "tempature") and state == "failed":
+        return {}
+    if payload.get("type") == "properties":
+        if action not in ("write", "report") or state != "done" or payload.get("code", 200) != 200:
+            return {}
     if payload.get("type") == "peripherie":
         if action != "query" or state != "done":
             return {}

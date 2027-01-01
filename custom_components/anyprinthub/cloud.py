@@ -15,7 +15,7 @@ from uuid import uuid4
 
 import aiohttp
 
-from . import ace
+from . import ace, hardware
 from .capabilities import RESIN
 
 ROOT = "https://cloud-universe.anycubic.com/p/p/workbench/api"
@@ -200,6 +200,8 @@ class Cloud:
                 and str(body.get("msg", "")).strip().casefold() != "request error"
             )
             raise CloudError("invalid_auth" if denied else "cannot_connect", status, code)
+        if path == ORDER and isinstance(payload, dict) and payload.get("order_id") == 1253:
+            return None  # This operation only acknowledges code 1. Read the actual properties back.
         if "data" not in body:
             raise CloudError("cannot_connect", status, code)
         return body["data"]
@@ -306,8 +308,17 @@ class Cloud:
             if (not isinstance(extra, dict) or str(extra.get("id", project)) != project
                     or str(extra.get("printer_id", pid)) != pid):
                 continue
-            if not job.get("img") and str(extra.get("id")) == project and str(extra.get("printer_id")) == pid:
-                job["img"] = extra.get("img")
+            if str(extra.get("id")) == project and str(extra.get("printer_id")) == pid:
+                if not job.get("img"):
+                    job["img"] = extra.get("img")
+                temp = extra.get("temp")
+                if isinstance(temp, dict):
+                    limits = temp.get("limit")
+                    job["temp"] = {"limit": {k: limits[k] for k in hardware.TEMPS.values() if k in limits}
+                                   if isinstance(limits, dict) else {}}
+                    for key in hardware.TEMPS:
+                        if temp.get(key) is not None:
+                            job[key] = temp[key]
             for key in ("print_speed_mode", "print_speed_pct", "fan_speed_pct", "aux_fan_speed_pct",
                         "box_fan_level", "print_speed_model_des", "z_thick"):
                 if extra.get(key) is not None:
@@ -315,11 +326,19 @@ class Cloud:
         return result
 
     async def hardware(self, key: str) -> dict:
-        fields = ["head_channel_count", "hotbed_settings", "hardware_settings"]
+        fields = ["head_channel_count", "hotbed_settings", "hardware_settings", "device_state", "device_status"]
         row = await self._request(PROPERTIES, payload={"printer_id": int(key), "properties": fields})
-        if not isinstance(row, dict):
+        if not isinstance(row, dict) or str(row.get("printer_id", key)) != key:
             raise CloudError()
         return {k: row[k]["value"] for k in fields if isinstance(row.get(k), dict) and "value" in row[k]}
+
+    async def adjust(self, printer, action, value, **context):
+        if self.profile not in ("android", "slicer"):
+            raise CloudError("unsupported_profile")
+        payload = hardware.order(printer, action, value, **context)
+        result = await self._request(ORDER, payload=payload)
+        if action not in hardware.PROFILES and (not isinstance(result, dict) or not result.get("msgid")):
+            raise CloudError()
 
     async def ace_control(self, printer, action, box, args):
         if self.profile not in ("android", "slicer"):

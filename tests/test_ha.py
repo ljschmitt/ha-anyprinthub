@@ -1640,3 +1640,132 @@ async def test_ace_permissions_presets_dual_box_and_changed_state(hass, app, has
         await poll()
         assert not view()
         assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_hardware_controls_recheck_identity_idle_and_feedback(hass, app, hass_ws_client):
+    from custom_components.anyprinthub.light import PrinterLight
+    from custom_components.anyprinthub.select import HardwareSelect
+    from custom_components.anyprinthub.telemetry import report
+
+    entry = fixture_entry(hass)
+    pid, other = entry.data["printers"]
+    row = {"machine_type": 20030, "key": "fixture", "device_status": 1, "is_printing": 1}
+    twin = {"model": "Kobra S1", "key": "second", "machine_type": 20028, "device_status": 1,
+            "is_printing": 1, "type_function_ids": [40, 41]}
+    raw = {"device_status": "online", "device_state": 0, "head_channel_count": 4,
+           "hotbed_settings": {"material": 1}, "hardware_settings": {"material": 2, "diameter": "0.4"}}
+    job = {"printer_id": pid, "id": 8, "print_status": 1, "pause": 0, "progress": 10,
+           "target_nozzle_temp": 210, "target_hotbed_temp": 50, "fan_speed_pct": 35, "print_speed_mode": 1,
+           "temp": {"limit": {"nozzle_temp_limit": [170, 260], "hotbed_temp_limit": [30, 95]}},
+           "print_speed_model_des": [{"title": "Normal", "print_speed_mode": 1}, {"title": "Fast", "print_speed_mode": 4}]}
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value={pid: row, other: twin}),
+        patch.object(Cloud, "info", return_value={}),
+        patch.object(Cloud, "projects", side_effect=lambda *a, **k: {pid: job.copy()}),
+        patch.object(Cloud, "hardware", return_value=raw),
+        patch.object(Cloud, "project_page", return_value=[]),
+        patch.object(Cloud, "adjust", new_callable=AsyncMock) as send,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        client = await hass_ws_client(hass)
+        active = entry.runtime_data
+        registry = er.async_get(hass)
+        status = registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_{pid}_printer_status")
+        entities = [e for e in er.async_entries_for_config_entry(registry, entry.entry_id)
+                    if e.domain in ("light", "select")]
+        assert len(entities) == 5 and all(e.disabled for e in entities)
+
+        def view():
+            return hass.states.get(status).attributes.get("hardware_control", {})
+
+        async def poll():
+            active._confirm(pid)
+            await active._sync_account()
+            active._notify()
+            await hass.async_block_till_done()
+
+        seq = 0
+
+        async def request(action, value, success=True, **extra):
+            nonlocal seq
+            seq += 1
+            msg = {"id": seq, "type": "anyprinthub/hardware", "entity_id": status, "action": action,
+                   "revision": view()["revision"], "confirmed": True, "value": value, **extra}
+            await client.send_json(msg)
+            response = await client.receive_json()
+            assert response["success"] is success, response
+            await hass.async_block_till_done()
+
+        assert set(active.hardware_view(other)["items"]) == {"box_light", "camera_light"}
+        assert view()["items"]["camera_light"] == {"type": 3, "current": None}
+        assert view()["items"]["nozzle_selection"]["current"] == "steel_04"
+        old = view()["revision"]
+        await request("camera_light", True, False, confirmed=False)
+        await request("camera_light", True, False, entity_id="sensor.other")
+        await request("camera_light", 1, False)
+        await request("box_light", True, False)
+        await request("build_plate_selection", "textured_pei_plate", False)
+        await request("nozzle_selection", "steel_02", False)
+        await request("fan_speed_pct", 20, False)
+        for key, bad in [("device_state", 1), ("device_status", "offline"), ("head_channel_count", True)]:
+            previous = raw[key]
+            raw[key] = bad
+            await request("nozzle_selection", "steel_06", False)
+            raw[key] = previous
+            await poll()
+        send.assert_not_awaited()
+        entity = HardwareSelect(entry, pid, "nozzle_selection")
+        entity._refresh()
+        assert entity.available and entity.current_option == "steel_04"
+        await entity.async_select_option("brass_025")
+        send.assert_awaited_once_with(pid, "nozzle_selection", "brass_025", count=4)
+        assert view()["feedback"]["status"] == "waiting"
+        await request("nozzle_selection", "brass_025", False, revision=old)
+        await poll()
+        assert view()["items"]["nozzle_selection"]["current"] == "steel_04"
+        raw["hardware_settings"] = {"material": 1, "diameter": "0.25"}
+        await poll()
+        assert view()["feedback"]["status"] == "confirmed"
+        assert view()["items"]["nozzle_selection"]["current"] == "brass_025"
+        await request("build_plate_selection", "smooth_transfer_plate")
+        raw["hotbed_settings"] = {"material": 2}
+        await poll()
+        assert view()["items"]["build_plate_selection"]["current"] == "smooth_transfer_plate"
+        active._mqtt_event("ready")
+        light = PrinterLight(entry, pid, "camera_light")
+        light._refresh()
+        assert light.is_on is None
+        await light.async_turn_on()
+        send.assert_awaited_with(pid, "camera_light", True, light=3)
+        active._mqtt_event("report", pid, report({"type": "light", "action": "control",
+                            "state": "done", "data": {"type": 3, "status": 1}}, "20030"), "light")
+        light._refresh()
+        assert light.is_on is True
+        row["is_printing"] = 2
+        await request("nozzle_selection", "steel_04", False)
+        assert view()["items"]["nozzle_selection"]["locked"] == "busy"
+        assert view()["items"]["print_speed_mode"]["options"] == {"1": "Normal", "4": "Fast"}
+        await request("target_nozzle_temp", 261, False)
+        await request("target_hotbed_temp", 0, False)
+        await request("print_speed_mode", 3, False)
+        await request("aux_fan_speed_pct", 80, False)
+        job["id"] = 9
+        await request("fan_speed_pct", 60, False)
+        await request("fan_speed_pct", 60)
+        send.assert_awaited_with(pid, "fan_speed_pct", 60, project="9")
+        job["fan_speed_pct"] = 60
+        await poll()
+        await request("target_nozzle_temp", 215)
+        job["target_nozzle_temp"] = 215
+        await poll()
+        await request("print_speed_mode", 4)
+        job.update(print_speed_mode=4, pause=1)
+        await poll()
+        assert "fan_speed_pct" not in view()["items"]
+        assert send.await_count == 6
+        row["device_status"] = 2
+        await poll()
+        assert not view()
+        assert await hass.config_entries.async_unload(entry.entry_id)

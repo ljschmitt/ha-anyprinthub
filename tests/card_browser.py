@@ -143,6 +143,77 @@ def main():
         page.keyboard.press("Escape")
         assert page.evaluate("document.documentElement.scrollWidth <= 320")
         page.evaluate("""() => {
+          window.sent=[];
+          window.showHardware = (revision,language="de",busy=false) => {
+            const items={
+              camera_light:{current:null,type:3},box_light:{current:true,type:2},
+              nozzle_selection:{current:"steel_04",options:["steel_04","steel_06","steel_08","brass_02","brass_025","brass_04","brass_06","brass_08"]},
+              build_plate_selection:{current:"low_temperature_plate",options:["textured_pei_plate","smooth_transfer_plate","low_temperature_plate"]}
+            };
+            if (busy) {
+              items.nozzle_selection.locked=items.build_plate_selection.locked="busy";
+              items.target_nozzle_temp={current:205,min:175,max:260};
+              items.target_hotbed_temp={current:55,min:30,max:90};
+              items.fan_speed_pct={current:40,min:0,max:100};
+              items.print_speed_mode={current:1,options:{"1":"Normal","4":"Fast"}};
+            }
+            display(language,"online",{hardware_control:{revision,items,printing:busy}});
+            card.source.callWS=async data => sent.push(data);
+          };
+          showHardware("one");
+        }""")
+        controls = card.locator(".hardware")
+        assert controls.locator("button").count() == 4 and "Status unbekannt" in controls.inner_text()
+        controls.locator('[data-control="nozzle_selection"]').click()
+        assert modal.locator(".part.steel").count() == 3 and modal.locator(".part.brass").count() == 5
+        assert modal.locator('[aria-current="true"]').is_disabled()
+        modal.get_by_role("button", name="Messing · 0,25 mm").click()
+        assert "0,25 mm" in modal.inner_text() and "0,4 mm" in modal.inner_text()
+        assert not page.evaluate("sent.length")
+        page.evaluate('showHardware("two")')
+        assert "geändert" in modal.inner_text()
+        page.keyboard.press("Escape")
+        controls.locator('[data-control="build_plate_selection"]').click()
+        assert modal.locator(".part").count() == 3
+        assert modal.locator(".low_temperature_plate").count() == 1
+        modal.locator(".hwChoices button").first.click()
+        modal.locator("button.yes").click()
+        assert page.evaluate("sent[0].value") == "textured_pei_plate"
+        page.keyboard.press("Escape")
+        controls.locator('[data-control="camera_light"]').click()
+        modal.locator(".hwChoices button").last.click()
+        modal.locator("button.yes").click()
+        assert page.evaluate("sent[1].value") is False
+        page.keyboard.press("Escape")
+        page.evaluate('showHardware("three","en",true)')
+        assert controls.locator('[data-control="build_plate_selection"]').is_disabled()
+        assert controls.locator('[data-control="nozzle_selection"]').is_disabled()
+        assert page.evaluate("document.documentElement.scrollWidth <= 320")
+        controls.locator('[data-control="target_nozzle_temp"]').click()
+        number = modal.locator('input[type="number"]')
+        number.fill("261")
+        assert modal.locator("button.primary").is_disabled()
+        number.fill("214")
+        modal.locator("button.plus").click()
+        assert number.input_value() == "215"
+        assert modal.evaluate("el=>el.scrollWidth<=el.clientWidth && el.querySelector('.view').scrollWidth<=el.querySelector('.view').clientWidth")
+        modal.locator("button.primary").click()
+        assert "215 °C" in modal.inner_text()
+        modal.locator("button.yes").click()
+        assert page.evaluate("sent[2]") == {"type":"anyprinthub/hardware","action":"target_nozzle_temp",
+            "value":215,"revision":"three","confirmed":True,"entity_id":"sensor.test"}
+        page.keyboard.press("Escape")
+        controls.locator('[data-control="print_speed_mode"]').click()
+        modal.get_by_role("button",name="Fast").click()
+        modal.locator("button.yes").click()
+        assert page.evaluate("sent[3].value") == 4
+        page.keyboard.press("Escape")
+        controls.locator('[data-control="fan_speed_pct"]').click()
+        modal.locator('input[type="range"]').fill("45")
+        assert modal.locator('input[type="number"]').input_value() == "45"
+        page.keyboard.press("Escape")
+        assert page.evaluate("sent.length") == 4
+        page.evaluate("""() => {
           inventory.material_rack_spools.spool_info[3]={display_slot:4,local_slot:4,spool_loaded:true,material_type:"TPU"};
           display("en","online",{filament:{material_rack_spools:inventory.material_rack_spools}});
         }""")

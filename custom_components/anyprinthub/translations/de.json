@@ -352,6 +352,37 @@
         "name": "Refresh MQTT connection"
       }
     },
+    "light": {
+      "camera_light": {
+        "name": "Kameralicht"
+      },
+      "box_light": {
+        "name": "Gehäuselicht"
+      }
+    },
+    "select": {
+      "nozzle_selection": {
+        "name": "Düse",
+        "state": {
+          "steel_04": "Gehärteter Stahl · 0,4 mm",
+          "steel_06": "Gehärteter Stahl · 0,6 mm",
+          "steel_08": "Gehärteter Stahl · 0,8 mm",
+          "brass_02": "Messing · 0,2 mm",
+          "brass_025": "Messing · 0,25 mm",
+          "brass_04": "Messing · 0,4 mm",
+          "brass_06": "Messing · 0,6 mm",
+          "brass_08": "Messing · 0,8 mm"
+        }
+      },
+      "build_plate_selection": {
+        "name": "Druckplatte",
+        "state": {
+          "textured_pei_plate": "Strukturierte PEI-Platte",
+          "smooth_transfer_plate": "Glatte Transferplatte",
+          "low_temperature_plate": "Niedrigtemperaturplatte"
+        }
+      }
+    },
     "switch": {
       "multi_color_box_runout_refill": {
         "name": "ACE 1 · Automatisch nachfüllen"

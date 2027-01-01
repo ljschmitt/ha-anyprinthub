@@ -8,6 +8,10 @@ const label = (hass, de, en) => german(hass) ? de : en;
 
 // Static, local line art. The adjacent text also labels each symbol for assistive technology.
 const artwork = {
+  plus:"M4 12h16M12 4v16", chevron:"m9 6 6 6-6 6",
+  lock:"M5 10h14v11H5ZM8 10V7a4 4 0 0 1 8 0v3M12 14v3",
+  dial:"M3 19a10 10 0 1 1 18 0ZM12 14l5-6M5 12h2m5-7v2m5 5h2",
+  fan:"M14 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM10 10C2 4 12 0 14 4q2 3-2 6m2 0c7-6 10 6 5 6q-3 0-5-3m0 1c3 9-10 9-8 3q1-3 5-3m-1 0C0 18 1 5 6 8q2 1 4 4",
   back: "M20 12H4l7-7m-7 7 7 7",
   save: "M4 3h12l4 4v14H4ZM8 3v6h7V3M8 20v-6h8v6",
   down: "M12 3v17m-7-7 7 7 7-7",
@@ -91,6 +95,48 @@ const models = {
   "Kobra 3 Combo V2": "v2", "Kobra 3 V2": "v2", "Kobra X": "x",
   "Kobra S1": "s1", "Kobra S1 Max": "s1max", "Photon Mono M5s": "m5", "Photon Mono M7 Pro": "m7"
 };
+const hardwareNames = {
+  nozzle_selection:["Düse","Nozzle"], build_plate_selection:["Druckplatte","Build plate"],
+  camera_light:["Kameralicht","Camera light"], box_light:["Gehäuselicht","Enclosure light"],
+  target_nozzle_temp:["Düsensollwert","Nozzle target"],target_hotbed_temp:["Bettsollwert","Bed target"],
+  fan_speed_pct:["Bauteillüfter","Part fan"],aux_fan_speed_pct:["Zusatzlüfter","Auxiliary fan"],
+  box_fan_level:["Gehäuselüfter","Chamber fan"],print_speed_mode:["Geschwindigkeit","Speed"]
+};
+const plates = {textured_pei_plate:["Strukturierte PEI-Platte","Textured PEI plate"],
+  smooth_transfer_plate:["Glatte Transferplatte","Smooth transfer plate"],
+  low_temperature_plate:["Niedrigtemperaturplatte","Low temperature plate"]};
+const hardwareLabel = (key,value,item,tr) => {
+  if (value == null) return tr("Status unbekannt","State unknown");
+  if (key === "nozzle_selection") {
+    const [metal,size] = value.split("_");
+    const mm = size.slice(0,1)+tr(",",".")+size.slice(1)+" mm";
+    return (metal === "steel" ? tr("Gehärteter Stahl","Hardened steel") : tr("Messing","Brass"))+" · "+mm;
+  }
+  if (key === "build_plate_selection") return tr(...plates[value]);
+  if (key.endsWith("_light")) return value ? tr("Ein","On") : tr("Aus","Off");
+  if (key === "print_speed_mode") {
+    const text = item.options[value];
+    return text === String(value) ? tr("Modus ","Mode ")+value : text;
+  }
+  if (key === "box_fan_level") return tr("Stufe ","Level ")+value;
+  return value + (key.endsWith("_temp") ? " °C" : " %");
+};
+
+function hardwareIcon(key,value) {
+  if (key.endsWith("_temp")) return icon("temperature");
+  if (key === "print_speed_mode") return icon("dial");
+  if (!key.endsWith("_selection") && !key.endsWith("_light")) return icon("fan");
+  const part = document.createElement("span");
+  part.setAttribute("aria-hidden","true");
+  part.className = "part";
+  if (key.endsWith("_light")) {
+    part.classList.add("lamp",value === true ? "lit" : "unlit");
+  } else if (key === "nozzle_selection") {
+    part.classList.add(value.startsWith("brass") ? "brass" : "steel");
+  } else if (Object.hasOwn(plates,value)) part.classList.add(value);
+  return part;
+}
+
 function printerArt(device) {
   if (!device || device.conflict || !Object.hasOwn(models, device.model)) return icon("cube");
   const kind = models[device.model];
@@ -229,6 +275,199 @@ class AnyPrintHubEditor extends HTMLElement {
 class AnyPrintHubCard extends HTMLElement {
   disconnectedCallback() {
     this.dismiss();
+  }
+
+  hardwareSection(card,a,tr) {
+    const view = a.hardware_control;
+    if (!view?.items) return;
+    const section = add(card,"section");
+    section.className = "hardware";
+    const locks = {
+      busy:tr("Profile sind nur im Leerlauf änderbar.","Profiles can only be changed when idle."),
+      ace:tr("Zuerst den ACE-Vorgang abschließen.","Complete the ACE operation first."),
+      cloud:tr("Auf die Cloud-Verbindung warten.","Waiting for the cloud connection."),
+      waiting:tr("Warte auf Gerätemeldung …","Waiting for device report …")
+    };
+    const reasons = new Set();
+    for (const tuning of [false,true]) {
+      const keys = Object.keys(hardwareNames).filter(k => view.items[k] &&
+        tuning === !(k.endsWith("_light") || k.endsWith("_selection")));
+      if (!keys.length) continue;
+      add(section,"h4",tuning ? tr("Laufenden Druck anpassen","Adjust print") : "Hardware");
+      const grid = add(section,"div");
+      grid.className = "hardwareGrid";
+      for (const key of keys) {
+        const item = view.items[key];
+        const name = tr(...hardwareNames[key]);
+        const label = hardwareLabel(key,item.current,item,tr);
+        const b = add(grid,"button");
+        b.type = "button";
+        b.dataset.control = key;
+        b.setAttribute("aria-label",name+" · "+label);
+        b.append(hardwareIcon(key,item.current));
+        const text = add(b,"span");
+        add(text,"small",name);
+        add(text,"b",label);
+        if (item.locked) {
+          reasons.add(locks[item.locked]);
+          b.disabled = true;
+          b.title = locks[item.locked];
+          b.append(icon("lock"));
+        } else {
+          b.append(icon("chevron"));
+          b.onclick = () => this.hardwareDialog(key,view,tr);
+        }
+      }
+    }
+    const feedback = view.feedback;
+    if (feedback && hardwareNames[feedback.action]) {
+      const status = feedback.status === "confirmed" ? tr("Wert bestätigt","Value confirmed") :
+        feedback.status === "waiting" ? locks.waiting : tr("Nicht bestätigt. Am Gerät prüfen.","Unconfirmed. Check printer.");
+      reasons.delete(locks.waiting);
+      reasons.add(tr(...hardwareNames[feedback.action])+" · "+status);
+    }
+    for (const text of reasons) {
+      const hint = add(section,"div",text);
+      hint.className = "aceNote";
+      hint.setAttribute("role","status");
+    }
+  }
+
+  hardwareDialog(action,view,tr) {
+    const entity_id = this.config.entity;
+    const printer = this.source.states[entity_id].attributes;
+    const {revision,items} = view, item = items[action];
+    const title = tr(...hardwareNames[action]);
+    const body = this.openView("hardware",title,tr);
+    const modal = this.modal;
+    modal.origin = '[data-control="'+action+'"]';
+    body.classList.add("aceForm","hardwareForm");
+    const format = value => hardwareLabel(action,value,item,tr);
+    const button = (parent,symbol,text,click) => {
+      const b = iconButton(parent,symbol,text,click);
+      b.append(document.createTextNode(text));
+      return b;
+    };
+    const reset = () => {
+      body.replaceChildren();
+      body.scrollTop = 0;
+      add(body,"p",(printer.friendly_name || printer.device_profile.model).replace(/^AnyPrintHub /,""));
+    };
+    const message = text => {
+      if (this.modal !== modal) return;
+      modal.onState = null;
+      reset();
+      add(body,"div",text).setAttribute("role","status");
+      button(body,"yes",tr("Schließen","Close"),() => this.dismiss()).focus();
+    };
+    const changed = tr("Der Zustand hat sich geändert. Bitte öffne die Auswahl erneut.",
+                       "The state changed. Please reopen the controls.");
+    const valid = state => state?.state === "online" && state.attributes.hardware_control?.revision === revision;
+    modal.onState = state => { if (!valid(state)) message(changed); };
+    const profile = action.endsWith("_selection"), lamp = action.endsWith("_light");
+    let value = item.current;
+    const summary = (target,caption,setting) => {
+      const line = add(target,"div");
+      line.className = "hwValue";
+      line.append(hardwareIcon(action,setting));
+      const info = add(line,"span");
+      add(info,"small",caption);
+      add(info,"b",format(setting));
+    };
+    const review = () => {
+      if (value === item.current) return;
+      reset();
+      const panel = add(body,"div");
+      panel.className = "aceReview";
+      summary(panel,tr("Bisher","Current"),item.current);
+      summary(panel,tr("Neu","New"),value);
+      if (profile) add(body,"p",tr("Nur das Profil wird gespeichert. Prüfe, ob es zum eingebauten Teil passt.",
+        "Only the profile will be saved. Check it matches the installed part."));
+      else if (!lamp) add(body,"p",tr("Ändert den laufenden Druck. Prüfe Material und Einstellungen vor Ort.",
+        "This changes the current print. Check the material and settings at the printer."));
+      const back = button(body,"back",tr("Zurück","Back"),form);
+      const send = button(body,"yes",tr("Jetzt bestätigen","Confirm now"),async () => {
+        if (send.disabled || !send.isConnected || modal !== this.modal) return;
+        if (!valid(this.source.states[entity_id])) return message(changed);
+        modal.onState = null;
+        send.disabled = back.disabled = true;
+        send.textContent = tr("Wird gesendet …","Sending …");
+        try {
+          await this.source.callWS({type:"anyprinthub/hardware",entity_id,action,value,revision,confirmed:true});
+          message(tr("Anfrage angenommen. Die Karte zeigt die Rückmeldung des Geräts.",
+                     "Request accepted. Check the card for device feedback."));
+        } catch {
+          message(tr("Änderung nicht bestätigt. Bitte prüfe Gerät, Auftrag und Steuerrechte vor einem erneuten Versuch.",
+                     "Change unconfirmed. Check device, job and permissions before retrying."));
+        }
+      });
+      send.classList.add("primary");
+      back.focus();
+    };
+    const form = () => {
+      reset();
+      if (lamp) {
+        summary(body,tr("Gemeldet","Reported"),item.current);
+        if (item.current == null) add(body,"p",tr("Noch keine Lichtmeldung. Wähle den gewünschten Zustand.",
+          "No light report yet. Choose the desired state."));
+      }
+      if (lamp || item.options) {
+        const choices = lamp ? [true,false] : profile ? item.options : Object.keys(item.options).map(Number);
+        const grid = add(body,"div");
+        grid.className = "hwChoices"+(action === "build_plate_selection" ? " plates" : "");
+        for (const option of choices) {
+          const b = add(grid,"button");
+          b.type = "button";
+          b.append(hardwareIcon(action,option));
+          if (action === "nozzle_selection") {
+            const [material,diameter] = format(option).split(" · ");
+            const label = add(b,"span");
+            add(label,"b",diameter);
+            add(label,"small",material);
+          } else add(b,"span",format(option));
+          b.setAttribute("aria-label",format(option));
+          if (option === item.current) {
+            b.setAttribute("aria-current","true");
+            b.append(icon("yes"));
+            b.disabled = true;
+          }
+          b.onclick = () => { value = option; review(); };
+        }
+        return;
+      }
+      summary(body,tr("Aktueller Sollwert","Current setting"),item.current);
+      add(body,"p",title+" · "+format(item.min)+" – "+format(item.max));
+      const row = add(body,"div");
+      row.className = "hwStepper";
+      const move = step => {
+        if (!input.checkValidity()) return;
+        input.value = Math.max(item.min, Math.min(item.max, input.valueAsNumber + step));
+        update();
+      };
+      const minus = iconButton(row,"no",tr("Verringern","Decrease"),() => move(-1));
+      const input = add(row,"input");
+      Object.assign(input,{type:"number",inputMode:"numeric",required:true,min:item.min,max:item.max,step:1,value});
+      input.setAttribute("aria-label",title);
+      const plus = iconButton(row,"plus",tr("Erhöhen","Increase"),() => move(1));
+      const range = add(body,"input");
+      Object.assign(range,{type:"range",min:item.min,max:item.max,step:1,value});
+      range.setAttribute("aria-label",title);
+      const next = button(body,"yes",tr("Änderung prüfen","Review change"),review);
+      next.classList.add("primary");
+      const update = () => {
+        const ok = input.checkValidity();
+        if (ok) range.value = value = input.valueAsNumber;
+        minus.disabled = !ok || value <= item.min;
+        plus.disabled = !ok || value >= item.max;
+        next.disabled = !ok || value === item.current;
+        next.lastChild.textContent = ok ? tr("Prüfen · ","Review · ")+format(value) : tr("Wert prüfen","Check value");
+        next.setAttribute("aria-label",next.textContent);
+      };
+      input.oninput = update;
+      range.oninput = () => { input.value = range.value; update(); };
+      update();
+    };
+    form();
   }
 
   aceDialog(box, group, slot, mode, tr) {
@@ -766,6 +1005,45 @@ class AnyPrintHubCard extends HTMLElement {
       dialog .view p { color:var(--secondary-text-color); font-size:.9rem; }
       dialog .view p:empty { display:none; }
       dialog .view button { width:100%; margin-top:8px; background:var(--secondary-background-color,#8882); }
+      .hardware { border-top:1px solid var(--divider-color,#8883); }
+      .hardware h4 { font-size:.94rem; font-weight:600; margin:12px 0 8px; }
+      .hardwareGrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(204px,100%),1fr)); gap:7px; }
+      .hardwareGrid button,.hwValue,.hardwareForm .hwChoices button { display:flex; text-align:left;
+        padding:10px; align-items:center; gap:9px; font-size:.92rem; line-height:1.35; overflow-wrap:anywhere; }
+      .hardwareGrid button,.hwValue { background:var(--secondary-background-color,#8881); border-radius:12px; }
+      .hardwareGrid button:enabled:hover,.hardwareForm .hwChoices button:focus-visible {
+        box-shadow:inset 0 0 0 2px var(--primary-color,#1688ab); }
+      .hardwareGrid button:disabled,.hardwareForm .hwChoices button:disabled { cursor:default; opacity:1; }
+      .hardwareGrid span,.hwValue span { flex:1; }
+      .hardwareGrid small,.hwValue small { display:block; font-size:.81rem; color:var(--secondary-text-color); }
+      .hardwareGrid b,.hwValue b { display:block; font-weight:550; }
+      span.part { display:block; width:52px; height:52px; flex:none; border-radius:12px;
+        background:url("/anyprinthub-static/hardware.webp") no-repeat 0 0 / 300% 200%; }
+      span.part.steel { background-position:50% 0; }
+      span.part.lamp { background-position:100% 0; }
+      span.part.unlit { filter:grayscale(1); opacity:.72; }
+      span.part.textured_pei_plate { background-position:0 100%; }
+      span.part.smooth_transfer_plate { background-position:50% 100%; }
+      span.part.low_temperature_plate { background-position:100% 100%; }
+      .hardwareForm span.part { width:62px; height:62px; }
+      .hardwareForm .plates span.part { width:84px; height:84px; }
+      .hwChoices small,.hwChoices b { display:block; }
+      .hwChoices b { font-size:1.04rem; }
+      .hardwareGrid svg:not(.part):first-child,.hwValue svg:not(.part),.hwChoices svg:not(.part):first-child {
+        width:25px; height:25px; margin:0 8px; stroke:currentColor; color:var(--primary-color,#1887aa); }
+      .hardwareGrid .lock,.hardwareGrid .chevron { color:var(--secondary-text-color); }
+      .hwChoices,.hardwareForm .aceReview { display:grid; gap:8px; grid-template-columns:repeat(2,minmax(0,1fr)); }
+      .hardwareForm .aceReview { padding:8px; }
+      .hardwareForm .aceReview .hwValue { background:none; flex-direction:column; text-align:center; }
+      .hardwareForm .hwChoices button { position:relative; flex-direction:column; text-align:center; margin:0; }
+      .hardwareForm .hwChoices button[aria-current] { background:color-mix(in srgb,var(--primary-color,#1688ab) 12%,transparent);
+        box-shadow:inset 0 0 0 2px var(--primary-color,#1688ab); }
+      .hwChoices .yes { position:absolute; top:6px; right:6px; color:var(--primary-color,#1688ab); }
+      .hwChoices.plates { grid-template-columns:1fr; }
+      .hardwareForm .hwChoices.plates button { flex-direction:row; text-align:left; padding-right:28px; }
+      .hwStepper { display:grid; grid-template-columns:48px minmax(0,1fr) 48px; gap:10px; margin-top:10px; }
+      .hardwareForm .hwStepper input,.hardwareForm .hwStepper button { margin:0; text-align:center; font-size:1.25rem; }
+      .hardwareForm input[type=range] { margin-inline:0; accent-color:var(--primary-color,#1688ab); }
       .aceGrid,.aceTools,.palette { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-top:10px; }
       .aceTools button,.aceForm button { display:flex; align-items:center; justify-content:center;
         padding:8px; gap:6px; background:var(--secondary-background-color,#8881); font-size:.9rem; font-weight:500; }
@@ -1094,6 +1372,7 @@ class AnyPrintHubCard extends HTMLElement {
       if (summary.length) add(card, "section", summary.join(" · ")).className = "previous";
     }
     if (on) {
+      this.hardwareSection(card,a,tr);
       const boxSections = {};
       for (const [key, box] of [["material_rack_spools", 0], ["ace_spools", 1], ["secondary_ace_spools", 2]]) {
         const group = groups?.[key];
@@ -1293,10 +1572,7 @@ class AnyPrintHubCard extends HTMLElement {
           fact(title, {yes:tr("Erkannt","Detected"), no:tr("Nicht angeschlossen","Disconnected"), unknown}[state],
             symbol, state);
         };
-        const plate = {textured_pei_plate:tr("Strukturierte PEI-Platte","Textured PEI plate"),
-          smooth_transfer_plate:tr("Glatte Transferplatte","Smooth transfer plate"),
-          low_temperature_plate:tr("Niedrigtemperaturplatte","Low temperature plate")};
-        if (Object.hasOwn(plate,a.build_plate_type)) fact(tr("Druckplatte","Build plate"),plate[a.build_plate_type],"bed");
+        if (Object.hasOwn(plates,a.build_plate_type)) fact(tr("Druckplatte","Build plate"),tr(...plates[a.build_plate_type]),"bed");
         if (a.nozzle_material === "brass" || a.nozzle_material === "hardened_steel")
           fact(tr("Düsenmaterial","Nozzle material"),a.nozzle_material === "brass"
             ? tr("Messing","Brass") : tr("Gehärteter Stahl","Hardened steel"),"nozzle");

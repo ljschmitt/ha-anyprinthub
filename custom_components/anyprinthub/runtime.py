@@ -23,7 +23,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import async_call_later
 
-from . import DOMAIN, ace, cooldowns, spools, storage
+from . import DOMAIN, ace, cooldowns, hardware, spools, storage
 from .ca_store import CACHE_FILENAME, CONSENT_VERSION, valid_cache
 from .capabilities import Profile, detect
 from .models import KOBRA_X, model_number
@@ -98,13 +98,17 @@ class Runtime:
         self._closing = {}
         self._snapshots = {}
         self._hardware = {}
+        self._hardware_views = {}
+        self._hardware_pending = {}
+        self._hardware_readback = {}
+        self._hardware_feedback = {}
         self._pending_commands = {}
         self._ace_views = {}
         self._ace_pending = {}
         self._ace_finish = {}
         self._ace_cloud = {}
         self._ace_idle = {}
-        self._ace_ready = set()
+        self._cloud_idle = set()
         self._broker_generation = 0
         self._mqtt_ca = None
         self._busy = set()
@@ -405,12 +409,17 @@ class Runtime:
                             else:
                                 newer = self._recent.get(pid, {}).get(key)
                                 values.setdefault(key, newer[1] if newer and newer[0] >= stamp else item)
-                    if number == model == KOBRA_X and "build_plate_type" not in values:
-                        stamp, hardware = self._hardware.get(pid, (float("-inf"), {}))
-                        if started - stamp >= 300:
-                            hardware = readings(await self.api.hardware(pid), model)
-                            self._hardware[pid] = (started, hardware)
-                        values = {**hardware, **values}
+                    pending = self._hardware_pending.get(pid)
+                    verify = pending and pending[0] in hardware.PROFILES
+                    if number == model == KOBRA_X and (verify or not all(k in values for k in (
+                            "build_plate_type", "nozzle_material", "nozzle_diameter"))):
+                        stamp, settings = self._hardware.get(pid, (float("-inf"), {}))
+                        if verify or started - stamp >= 300:
+                            raw = await self.api.hardware(pid)
+                            settings = readings(raw, model)
+                            self._hardware[pid] = (started, settings)
+                            self._hardware_readback[pid] = {k: hardware.profile_value(k, raw) for k in hardware.PROFILES}
+                        values = {**values, **settings} if verify else {**settings, **values}
                 except CloudError as error:
                     if error.reason != "cannot_connect":
                         raise
@@ -434,13 +443,17 @@ class Runtime:
             return
         # Merge after the final await, including reports received for an earlier
         # printer while another printer's detail request was outstanding.
-        self._ace_ready = {pid for pid, v in fresh.items() if _value(v, "printer_online") == "on"
+        self._cloud_idle = {pid for pid, v in fresh.items() if _value(v, "printer_online") == "on"
                            and _value(v, "work_state") == "free"}
         self._ace_cloud = {pid: spools.inventory(v) for pid, v in fresh.items()}
         self._ace_idle = {(pid, box): getattr(v.get(key), "active", None) is False
                           for pid, v in fresh.items() for box, key in enumerate(DRYING_KEYS)}
         for pid, values in fresh.items():
             if pid not in routes or self._routes.get(pid) != routes[pid]:
+                self._hardware_views.pop(pid, None)
+                self._hardware_feedback.pop(pid, None)
+                self._hardware_pending.pop(pid, None)
+                self._hardware_readback.pop(pid, None)
                 self._ace_views.pop(pid, None)
                 self._ace_pending.pop(pid, None)
                 self._ace_finish.pop(pid, None)
@@ -502,6 +515,9 @@ class Runtime:
         self._busy = busy
         self.jobs = jobs
         self.values = fresh
+        for pid, pending in self._hardware_pending.items():
+            if pending[3] > time.monotonic():
+                self._confirm(pid)
         for pid, pending in self._ace_pending.items():
             if pending[3] > time.monotonic():
                 self._checks.setdefault(pid, pending[3])
@@ -547,6 +563,11 @@ class Runtime:
                         del recent[key]
                         continue
                 values[key] = item
+            elif key.startswith("light_"):
+                if age < 180:
+                    values[key] = item
+                else:
+                    del recent[key]
             elif key.startswith("peripheral_"):
                 if age < 180:
                     values[key] = item
@@ -578,11 +599,144 @@ class Runtime:
             elif stamp >= started or (key not in values and age <= 180):
                 values[key] = item
         if _value(values, "printer_online") == "off":
+            self._hardware_pending.pop(pid, None)
+            self._hardware_feedback.pop(pid, None)
+            self._hardware.pop(pid, None)
             self._recent.pop(pid, None)
             self._details.pop(pid, None)
             for key in list(values):
                 if key != "printer_online":
                     del values[key]
+
+    def hardware_view(self, pid):
+        """Stable confirmation tied to one printer, one job and one set of choices."""
+        profile = self.profile(pid)
+        values = self.current(pid)
+        route = self._routes.get(pid)
+        if (self._closed or not route or not route.get("key") or not profile.model.label
+                or profile.model.conflict or _value(values, "printer_online") != "on"
+                or self.api.profile not in ("android", "slicer")):
+            self._hardware_views.pop(pid, None)
+            return {}
+        now = time.monotonic()
+        job = self.jobs.get(pid, {})
+        project_id = str(job.get("id", ""))
+        options = {}
+        lamps = hardware.lights(profile, values)
+        for key, light in lamps.items():
+            state = _value(values, f"light_{light}")
+            if len(lamps) == 1 and not state:
+                state = _value(values, "light_auto")
+            options[key] = {"current": state == "on" if state else None, "type": light}
+        if profile.model.number == KOBRA_X:
+            material = {"brass": 1, "hardened_steel": 2}.get(_value(values, "nozzle_material"))
+            head = hardware.nozzle(material, _value(values, "nozzle_diameter"))
+            plate = _value(values, "build_plate_type")
+            idle = (pid in self._cloud_idle and pid not in self._busy
+                    and _value(values, "work_state") == "free"
+                    and _value(values, "job_state") not in ACTIVE | {"paused"}
+                    and _value(values, "job_phase") not in PREPARATION)
+            for key, value in (("nozzle_selection", head), ("build_plate_selection", plate)):
+                if value not in hardware.PROFILES[key]:
+                    continue
+                item = {"current": value, "options": list(hardware.PROFILES[key])}
+                if not idle:
+                    item["locked"] = "busy"
+                elif pid in self._ace_finish or (pid in self._ace_pending and self._ace_pending[pid][3] > now):
+                    item["locked"] = "ace"
+                options[key] = item
+        printing = (profile.model.technology == "fdm" and pid in self._busy
+                    and _value(values, "work_state") == "busy"
+                    and _value(values, "job_state") == _value(values, "job_phase") == "printing"
+                    and str(job.get("printer_id")) == pid and hardware.identifier(project_id)
+                    and str(job.get("pause")) == "0" and str(job.get("delete", 0)) == "0"
+                    and _value(job_readings(job, profile.model.codec, busy=True), "job_state") == "printing")
+        if printing:
+            options.update(hardware.tuning(job, values))
+        result = {"items": options, "printing": printing}
+        feedback = self._hardware_feedback.get(pid)
+        if feedback and feedback[0] > now and feedback[1] == project_id and feedback[2]["action"] in options:
+            result["feedback"] = feedback[2]
+        pending = self._hardware_pending.get(pid)
+        if pending:
+            action, expected, target, deadline = pending
+            if (action in hardware.TUNING and target != project_id) or action not in options:
+                self._hardware_pending.pop(pid)
+            else:
+                matched = options[action]["current"] == expected
+                if action in hardware.PROFILES:
+                    matched = matched and self._hardware_readback.get(pid, {}).get(action) == expected
+                status = "confirmed" if matched else "waiting" if now < deadline else "unconfirmed"
+                result["feedback"] = {"action": action, "status": status}
+                if status != "waiting":
+                    self._hardware_pending.pop(pid)
+                    self._hardware_feedback[pid] = now + 60, project_id, result["feedback"]
+                else:
+                    for item in options.values():
+                        item["locked"] = "waiting"
+        if not options:
+            self._hardware_views.pop(pid, None)
+            return {}
+        if self.cloud_status != "connected" or self.api.token != self.entry.data.get("token"):
+            for item in options.values():
+                item["locked"] = "cloud"
+        elif self._pending_commands.get(pid, 0) > now:
+            for item in options.values():
+                item["locked"] = "waiting"
+        context = (route, profile.model, project_id, options, printing)
+        last = self._hardware_views.get(pid)
+        if not last or last[0] != context:
+            self._hardware_views[pid] = context, uuid4().hex
+        result["revision"] = self._hardware_views[pid][1]
+        return result
+
+    async def adjust(self, pid, action, value, revision, authorize=lambda: True):
+        """One confirmed write at most, with fresh account and device checks."""
+        def check():
+            view = self.hardware_view(pid)
+            item = view.get("items", {}).get(action)
+            if (view.get("revision") != revision or not hardware.accepts(action, value, item)
+                    or not authorize()):
+                raise HomeAssistantError("Hardware unavailable or state changed")
+            return item
+
+        if self._lock.locked():
+            raise HomeAssistantError("Update in progress")
+        check()
+        async with self._lock:
+            try:
+                self._confirm(pid)
+                await self._sync_account()
+                item = check()
+                project_id = str(self.jobs.get(pid, {}).get("id", ""))
+                context = {}
+                if action in hardware.PROFILES:
+                    raw = await self.api.hardware(pid)
+                    count = hardware.channels(raw)
+                    if count is None or hardware.profile_value(action, raw) != item["current"]:
+                        self._hardware.pop(pid, None)
+                        self._confirm(pid)
+                        raise HomeAssistantError("Hardware changed or printer busy")
+                    context["count"] = count
+                    check()
+                    self._hardware.pop(pid, None)
+                    self._hardware_readback.pop(pid, None)
+                elif action in hardware.LIGHTS:
+                    context["light"] = item["type"]
+                else:
+                    context["project"] = project_id
+                self._hardware_feedback.pop(pid, None)
+                self._hardware_pending[pid] = (action, value, project_id, time.monotonic() + 30)
+                self._confirm(pid)
+                await self.api.adjust(pid, action, value, **context)
+            except CloudError as error:
+                self._cloud_error(error)
+                if error.reason in {"invalid_auth", "wrong_account"} and not self._closed:
+                    await self._stop_broker()
+                    self.entry.async_start_reauth(self.hass)
+                raise HomeAssistantError("Hardware request unconfirmed") from None
+            finally:
+                self._notify()
 
     def ace_view(self, pid):
         """Bind confirmations to a printer, its current inventory and observed state."""
@@ -597,7 +751,7 @@ class Runtime:
             self._ace_views.pop(pid, None)
             return {}
         groups = spools.inventory(values)
-        idle = (pid in self._ace_ready and pid not in self._busy and _value(values, "work_state") == "free"
+        idle = (pid in self._cloud_idle and pid not in self._busy and _value(values, "work_state") == "free"
                 and _value(values, "job_state") not in ACTIVE | {"paused"}
                 and _value(values, "job_phase") not in PREPARATION)
         units = dict(profile.boxes)
@@ -624,11 +778,13 @@ class Runtime:
                 continue
             active = getattr(values.get(DRYING_KEYS[box]), "active", None)
             actions = ace.available(groups, box, active, idle, finish)
-            if (finish and finish[0] == box and pid in self._ace_ready and pid not in self._busy
+            if (finish and finish[0] == box and pid in self._cloud_idle and pid not in self._busy
                     and _value(values, "job_state") not in ACTIVE | {"paused"}):
                 # The motor itself can make workReport busy while the printer is idle.
                 actions["finish"] = [finish[1]]
-            if "waiting" in result:
+            if ("waiting" in result or (pid in self._hardware_pending
+                                       and self._hardware_pending[pid][0] in hardware.PROFILES
+                                       and self._hardware_pending[pid][3] > now)):
                 actions = {k: v for k, v in actions.items() if k in ("finish", "stop")}
             boxes[str(box)] = actions
         if not boxes:
@@ -905,6 +1061,10 @@ class Runtime:
             self._updates[pid] = time.monotonic()
             if "printer_online" in update and update["printer_online"].value == "off":
                 self.values[pid] = {}
+                self._hardware_pending.pop(pid, None)
+                self._hardware_feedback.pop(pid, None)
+                self._hardware_views.pop(pid, None)
+                self._hardware.pop(pid, None)
                 self._ace_finish.pop(pid, None)
                 self._recent.pop(pid, None)
                 self._details.pop(pid, None)
@@ -935,6 +1095,8 @@ class Runtime:
             if status == "online":
                 if controls := self.ace_view(pid):
                     attrs["ace_control"] = controls
+                if controls := self.hardware_view(pid):
+                    attrs["hardware_control"] = controls
                 state = attrs.get("job_state")
                 if pid in self._last_result:
                     attrs["last_job_result"] = self._last_result[pid]

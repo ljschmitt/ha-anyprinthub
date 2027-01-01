@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 import aiohttp
 
+from custom_components.anyprinthub import hardware
 from custom_components.anyprinthub.cloud import Application, Cloud, CloudError
 from custom_components.anyprinthub.mqtt import Broker, make_client, routes
 from custom_components.anyprinthub.snapshot import project
@@ -198,6 +199,77 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(CloudError):
             await self.api.ace_control("5", "stop", 0, {})
         self.assertEqual(self.http.request.call_count, 8)
+
+    async def test_hardware_wire_formats_and_project_bounds(self):
+        self.api.token = "session"
+        self.http.request.side_effect = [
+            response({"code": 1}), response({"code": 1, "data": None}),
+            *[response({"code": 1, "data": {"msgid": "ok"}}) for _ in range(8)],
+            response({"code": 0}),
+        ]
+        for action, option, fields in [
+            ("nozzle_selection", "brass_025", {"hardware_settings": {"diameter": "0.25", "material": 1}}),
+            ("build_plate_selection", "textured_pei_plate", {"hotbed_settings": {"material": 1}}),
+        ]:
+            await self.api.adjust("5", action, option, count=4)
+            self.assertEqual(self.http.request.call_args.kwargs["json"],
+                             {"printer_id": 5, "order_id": 1253, "data": {"head_channel_count": 4, **fields}})
+        for action, kind, value in (("camera_light", 3, True), ("box_light", 2, False)):
+            await self.api.adjust("5", action, value, light=kind)
+            self.assertEqual(self.http.request.call_args.kwargs["json"], {
+                "printer_id": 5, "order_id": 1233, "project_id": 0,
+                "data": {"type": kind, "status": int(value), "brightness": int(value)*100}})
+        for key, value in zip(hardware.TUNING, (210, 60, 30, 50, 2, 4), strict=True):
+            await self.api.adjust("5", key, value, project="7")
+            self.assertEqual(self.http.request.call_args.kwargs["json"], {
+                "printer_id": 5, "order_id": 6, "project_id": 7, "data": {"settings": {key: value}}})
+        for action, value, context in [
+            ("nozzle_selection", "steel_025", {"count": 4}), ("build_plate_selection", "x", {"count": 4}),
+            ("nozzle_selection", "steel_04", {"count": True}), ("camera_light", True, {"light": 2}),
+            ("box_light", 1, {"light": 2}), ("fan_speed_pct", 101, {"project": "9"}),
+            ("target_nozzle_temp", 999, {"project": "9"}), ("print_speed_mode", 1, {"project": "0"}),
+        ]:
+            with self.assertRaises(ValueError):
+                await self.api.adjust("5", action, value, **context)
+        with self.assertRaises(CloudError):
+            await self.api.adjust("5", "camera_light", False, light=1)
+        self.assertEqual(self.http.request.call_count, 11)
+        self.api.profile = "web"
+        with self.assertRaises(CloudError):
+            await self.api.adjust("5", "camera_light", True, light=1)
+
+    async def test_temperature_limits_belong_to_one_project(self):
+        self.api.token = "session"
+        row = {"printer_id": 5, "id": 8, "print_status": 1, "pause": 0}
+        details = dict(row, temp={"target_nozzle_temp": 200, "limit": {"nozzle_temp_limit": [160, 260],
+                                                                       "ignored": "excluded"}})
+        self.http.request.side_effect = [
+            response({"code": 1, "data": [row]}), response({"code": 1, "data": details}),
+            response({"code": 1, "data": [row]}), response({"code": 1, "data": dict(details, printer_id=9)}),
+        ]
+        job = (await self.api.projects({"5"}, details_for={"5"}))["5"]
+        self.assertNotIn("excluded", str(job))
+        values = job_readings(job, "20030")
+        self.assertEqual(hardware.tuning(job, values), {"target_nozzle_temp": {"min": 160, "max": 260, "current": 200}})
+        for limit in ([1], [True, 270], [250, 220], [150, 999], [210, 250], None):
+            job["temp"]["limit"]["nozzle_temp_limit"] = limit
+            self.assertFalse(hardware.tuning(job, values))
+        self.assertNotIn("temp", (await self.api.projects({"5"}, details_for={"5"}))["5"])
+
+    def test_hardware_feedback_and_exact_profiles(self):
+        for option, (metal, size) in hardware.NOZZLES.items():
+            self.assertEqual(hardware.nozzle(metal, size), option)
+        for option, code in hardware.PLATE_CODES.items():
+            self.assertEqual(hardware.profile_value("build_plate_selection", {"hotbed_settings": {"material": code}}), option)
+        msg = {"type": "light", "action": "control", "state": "done", "data": {"status": 0, "type": 2}}
+        self.assertEqual(report(msg, "20029")["light_2"].value, "off")
+        self.assertFalse(report(dict(msg, state="failed"), "20029"))
+        self.assertFalse(report(dict(msg, data={"type": 2, "status": 1, "ret_code": -1}), "20029"))
+        self.assertEqual(report(dict(msg, action="query", data={"light": "on"}), "20030")["light_3"].value, "on")
+        msg = {"type": "properties", "action": "write", "state": "failed", "data": {"hotbed_settings": {"material": 3}}}
+        self.assertFalse(report(msg, "20030"))
+        self.assertEqual(report(dict(msg, state="done"), "20030")["build_plate_type"].value, "low_temperature_plate")
+        self.assertFalse(report(dict(msg, state="done"), "20023"))
 
     async def test_login_profile_printers(self):
         self.http.request.side_effect = [

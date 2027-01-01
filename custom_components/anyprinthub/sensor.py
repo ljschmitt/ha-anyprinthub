@@ -64,7 +64,7 @@ class SpoolSensor(PrinterEntity):
 
 class PrinterStatus(PrinterEntity):
     _attr_options = ["online", "offline"]
-    _unrecorded_attributes = frozenset({"filament", "job_name", "device_profile", "ace_control"})
+    _unrecorded_attributes = frozenset({"filament", "job_name", "device_profile", "ace_control", "hardware_control"})
 
     def __init__(self, entry, pid):
         super().__init__(entry, pid, "printer_status")

@@ -52,8 +52,8 @@ Alle V1-Schlüssel sind unten einzeln nachschlagbar. `Teilweise` bei Messwerten 
 | button | `drying_start_preset_1`, `drying_start_preset_2`, `drying_start_preset_3`, `drying_start_preset_4`, `drying_stop` | Teilweise · vier kontoweite Vorgaben, Start und Stopp für Box 0 simuliert |
 | button | `secondary_drying_start_preset_1`, `secondary_drying_start_preset_2`, `secondary_drying_start_preset_3`, `secondary_drying_start_preset_4`, `secondary_drying_stop` | Teilweise · separate Tasten und Dialog für Box 1 simuliert |
 | image | `job_image_url` | Teilweise · `image.py` liefert die Vorschau des aktiven Auftrags über eine HA-Bildentität. Geräteabnahme mit laufendem Druck offen. |
-| light | `camera_light` | Offen · Fähigkeiten und Rückmeldung |
-| select | `nozzle_selection`, `build_plate_selection` | Offen · nur im Leerlauf, Rücklesen und Schutz gegen gleichzeitige Änderungen |
+| light | `camera_light`, `box_light` | Teilweise · typgebundene Lichter in Card und HA, passive MQTT-Rückmeldung. Keine automatische Statusabfrage. |
+| select | `nozzle_selection`, `build_plate_selection` | Teilweise · Kobra X mit Leerlaufprüfung, Rücklesen und Schreibsperre simuliert |
 | switch | `multi_color_box_runout_refill`, `secondary_multi_color_box_runout_refill` | Teilweise · je Box eigener Schalter und Dialog, Zustandsrückmeldung simuliert |
 | switch | `manual_mqtt_connection_enabled` | Geprüft · temporärer Schalter für den Druckmodus |
 | update | `fw_version`, `multi_color_box_fw_version`, `secondary_multi_color_box_fw_version` | Offen · Versionen, Update, Fortschritt und Abschluss getrennt für Drucker und beide Boxen |
@@ -73,7 +73,7 @@ Die folgenden 34 Dienstnamen sind Migrationsziele. Es gibt noch keine gleichnami
 | Entfernen | `delete_file_local`, `delete_file_udisk`, `delete_file_cloud` | Eindeutige Datei, Berechtigung und Bestätigung. Keine destruktiven Tests am Gerät. |
 | Listen | `request_file_list_local`, `request_file_list_udisk` | Antworten je Speicher und Pfad zuordnen |
 | Migration | `migrate_entity_ids` | Vorschau, Konflikte, stabile englische IDs und Rückweg |
-| FDM | `change_print_speed_mode`, `change_print_target_nozzle_temperature`, `change_print_target_hotbed_temperature`, `change_print_fan_speed`, `change_print_aux_fan_speed`, `change_print_box_fan_speed` | Nur unterstützte Modi und Bereiche, Rückmeldung des Geräts |
+| FDM | `change_print_speed_mode`, `change_print_target_nozzle_temperature`, `change_print_target_hotbed_temperature`, `change_print_fan_speed`, `change_print_aux_fan_speed`, `change_print_box_fan_speed` | Card mit gemeldeten Modi, Temperaturgrenzen und vorhandenen Lüftern simuliert. HA-Dienstnamen und Gerätetest offen. |
 | Resin | `change_print_bottom_layers`, `change_print_bottom_time`, `change_print_off_time`, `change_print_on_time` | Modell, Einheit, Eingabegrenzen und Rückmeldung |
 
 ## Modelle und Gerätekombinationen
@@ -122,6 +122,16 @@ Nach dem freigegebenen Core-Neustart wurden alle verfügbaren Einzelaufträge un
 
 Die neuen Einzelentitäten und die Zuordnung zum Drucker prüft `test_ha.py` mit zwei simulierten Druckern, später erkannten ACE-Werten, Pause, Abschluss ohne MQTT, veralteter Task-ID, Fehler, Abbruch und Offline-Zustand. `test_transport.py` prüft das Lesen der Projektdetails, eingebettete Einstellungen und Namen. `card_browser.py` prüft den Wechsel zwischen Druck und Leerlauf bei 320 Pixeln. Beim passiven Praxistest nach dem HA-Neustart waren beide Drucker online. Der regelmäßige Cloud-Abruf und verarbeitete MQTT-Berichte waren je Gerät nachweisbar. Die aktivierten Namenssensoren meldeten im Leerlauf keinen Auftrag. Die gefilterten Live-Werte stimmten mit den Einzelentitäten und der kompakten Card im Browser überein. Ein laufender Druck, die Prognose und der tatsächliche Druckabschluss sowie weitere Firmwarevarianten und die Migration bestehender Automationen bleiben offen.
 
+### Hardware und Druckregler
+
+V2 übernimmt die V1-Zuordnung für den Kobra X. Die acht Düsenprofile kombinieren gehärteten Stahl oder Messing mit den jeweils unterstützten Durchmessern. Drei Druckplatten stehen zur Wahl. Vor Auftrag 1253 prüft V2 Geräteidentität, aktuelle Auswahl, Leerlauf und Kanalzahl über die Cloud-Eigenschaften. Die Rückmeldung erfordert ein erneutes Auslesen. Für Licht verwendet V2 Auftrag 1233 mit Typ 3 am Kobra X, sonst je nach Meldung Typ 1 oder 2. Die aktive Lichtabfrage aus V1 entfällt. Unbekannte Zustände bleiben sichtbar.
+
+Druckauftrag 6 überträgt genau einen Wert für das aktuell druckende FDM-Projekt. Die Temperaturgrenzen stammen aus `temp.limit`. Als zusätzliche Eingabegrenze verwirft V2 unplausible Bereiche oberhalb von 350 °C für die Düse und 150 °C für das Bett. Das sind keine Temperaturempfehlungen. Die Modi stammen aus `print_speed_model_des`. Lüfter benötigen einen gemeldeten Wert und folgen dem V1-Bereich 0 bis 100. Die Interpretation der Gehäuselüfterstufe ist noch pro Modell zu prüfen. Ein Auftrag wird bei fehlender Bestätigung nicht erneut gesendet.
+
+`test_transport.py` prüft Formate, Grenzwerte und Rückmeldungen. `test_ha.py` prüft konkurrierende Zustände, Rechte, Profile, die Bindung an den Auftrag und die Rückmeldung. `card_browser.py` prüft die Dialoge und Sperren auf schmalen Bildschirmen. Beaufsichtigte Geräteversuche und die V1-Dienstnamen bleiben offen.
+
+Nach dem HA-Neustart wurden beide Drucker im Leerlauf passiv geprüft. Beim Kobra X waren die beiden Profilwähler und das Kameralicht vorhanden, beim Kobra 3 nur das Kameralicht. Alle vier zusätzlichen HA-Entitäten waren standardmäßig deaktiviert. Ohne Lichtmeldung blieb der Zustand unbekannt. HA lieferte die Card und die lokal gebündelte WebP-Grafik unverändert aus. Eine isolierte Browseransicht mit gefilterten HA-Werten prüfte die Bildzuordnung und Dialoge bei 320 Pixeln. Beide Geräte lieferten verwertbare MQTT-Berichte. Es wurden keine Druckerbefehle gesendet.
+
 ### ACE-Steuerung
 
 `ace.py` beschreibt die erlaubten Felder der V1-Aufträge 1207, 1208, 1211 und 1212. Boxen 0 und 1 werden einzeln adressiert. Für Material und Einzug zählt ausschließlich das lokale Fach 1–4, auf der Leitung 0–3. Rückzug verwendet wie V1 den Index −1 und erfordert darum einen eindeutigen Filamentweg. Der Kobra-X-Halter −1 ist keine ACE. Unbekannte, leere oder automatisch erkannte Fächer erhalten keinen Materialeditor. Die Aktualisierung verwendet ausschließlich reguläre Cloud-Abfragen und eingehende MQTT-Berichte.
@@ -140,7 +150,7 @@ Nach dem HA-Neustart wurden Kobra X und Kobra 3 passiv geprüft. Beide meldeten 
 | Geräteverwaltung | Teilweise · pro Konto getrennte HA-Geräte und erneute Auswahl. Modell, Firmware und dynamische Fähigkeiten aus Cloud und vorhandenen MQTT-Berichten. Umbenennung, Druckerwechsel und Bereinigung nicht mehr gewählter Einträge prüfen. |
 | Firmwareberichte | Teilweise · Temperaturen, Lüfter und Auftragsphasen. Einzelne Kalibrierungs- und Filamentschritte werden angezeigt. Detaillierte Kalibrierwerte, OTA, Materialwege, Licht, Eigenschaften und Datei-Quittungen getrennt verarbeiten. Keine erfundenen Zustände bei unbekannten Codes. |
 | Optionen | Teilweise · MQTT und Geräteauswahl. Vier Trocknungsvorgaben in der Card. Diagnoseaufnahme, Debug-Optionen und Card-Konfiguration fehlen. |
-| Dashboard | Teilweise · eingebaute Card, Editor, Status, Offline-Anzeige, Verbindungsdiagnose, Deutsch und Englisch. Panel, Einzelgeräteansicht, Nebenansicht, Materialauswahl, Steuerung und Dateimanager fehlen. Die Card bietet bereits Modellvergrößerung, Druckbild, Verlauf und eine vergrößerbare HA-Kameraansicht. |
+| Dashboard | Teilweise · eingebaute Card, Editor, Status, Offline-Anzeige, Verbindungsdiagnose, Deutsch und Englisch. Panel, Einzelgeräteansicht, Nebenansicht, Materialzuordnung zum Druckstart und Dateimanager fehlen. Die Card bietet bereits Modellvergrößerung, Druckbild, Verlauf und eine vergrößerbare HA-Kameraansicht. |
 | Installation und Ablösung | Teilweise · ein Paket, Versionsabgleich und Installation ohne V1. Marketplace-Validierung, Upgrade, Übersetzungen, bestehende Automationen und Dashboard-Zuordnung mit Rückweg testen. Keine Freigabe zur automatischen Änderung von V1. |
 
 ## Tests und Werkzeuge der Referenz

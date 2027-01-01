@@ -111,6 +111,16 @@ Other models without ACE can report a single external holder as slot 1. The fill
 
 The three sensors `material_rack_spools`, `ace_spools` and `secondary_ace_spools` are created per detected source and report `active`. Registered sensors report `unavailable` when their source is missing or the printer is offline. This replaces the previous `inactive` state for missing sources. Check automations that depend on this state. For automations, `spool_info` lists each bay with `local_slot`, `display_slot`, `spool_loaded`, `fed`, `material_type`, `color` (RGB) and `consumables_percent`. The display number is empty when `reserved_by_ace` is true. The raw `loaded_slot` index starts at 0, with -1 indicating no fed bay. Check the HA device page for the actual entity names.
 
+### Hardware and live print settings
+
+**Hardware** shows controls supported by the printer. The images illustrate the options. Use the material, diameter and plate type to identify a part. Tap an item, choose a value, then review the printer and both values before confirming.
+
+- On the **Kobra X**, reported nozzle and plate profiles can be selected when idle. This changes the printer configuration. Check it matches the parts actually installed.
+- **Camera light** and **Enclosure light** depend on reported capabilities. Without a recent report the state remains unknown. Opening the card never sends a light query to the printer. On and off are separate actions.
+- **Adjust print** appears during a confirmed FDM print. Nozzle and bed targets require valid limits for that job. Speed options use the reported modes. Part, auxiliary and chamber fans appear individually when readings are available. Pausing, preparation and switching jobs lock print adjustments.
+
+The card distinguishes pending and confirmed values. If feedback is missing, check the device first. Additional HA lights and selectors are disabled by default. Once enabled they can send commands without card confirmation. All writes have only been tested with simulated devices.
+
 ### ACE controls
 
 Tap **Dry**, **Refill** or an occupied ACE spool. Check the printer, unit, display slot and local bay before confirming. The internal rack, external holder and reserved Kobra X inlet are display-only.
@@ -126,7 +136,7 @@ Four preset buttons, a stop button and a refill switch per unit are disabled by 
 
 ### Alpha print controls
 
-Three HA buttons per printer provide pause, resume and cancel. They are **disabled by default**. Once enabled, pressing one can change or cancel a real print. Use only in a supervised test environment. V2 checks printer identity, project and state again before sending an order. Failed orders are never retried automatically. Check the actual state on the printer. Tests use simulated cloud responses. Print start, plate and nozzle selection, cameras and a separate panel remain planned.
+Three HA buttons per printer provide pause, resume and cancel. They are **disabled by default**. Once enabled, pressing one can change or cancel a real print. Use only in a supervised test environment. V2 checks printer identity, project and state again before sending an order. Failed orders are never retried automatically. Check the actual state on the printer. Tests use simulated cloud responses. Print start, native camera sessions and a separate panel remain planned.
 
 ### Connection diagnostics
 

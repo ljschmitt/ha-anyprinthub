@@ -352,6 +352,37 @@
         "name": "Refresh MQTT connection"
       }
     },
+    "light": {
+      "camera_light": {
+        "name": "Camera light"
+      },
+      "box_light": {
+        "name": "Enclosure light"
+      }
+    },
+    "select": {
+      "nozzle_selection": {
+        "name": "Nozzle",
+        "state": {
+          "steel_04": "Hardened steel · 0.4 mm",
+          "steel_06": "Hardened steel · 0.6 mm",
+          "steel_08": "Hardened steel · 0.8 mm",
+          "brass_02": "Brass · 0.2 mm",
+          "brass_025": "Brass · 0.25 mm",
+          "brass_04": "Brass · 0.4 mm",
+          "brass_06": "Brass · 0.6 mm",
+          "brass_08": "Brass · 0.8 mm"
+        }
+      },
+      "build_plate_selection": {
+        "name": "Build plate",
+        "state": {
+          "textured_pei_plate": "Textured PEI plate",
+          "smooth_transfer_plate": "Smooth transfer plate",
+          "low_temperature_plate": "Low temperature plate"
+        }
+      }
+    },
     "switch": {
       "multi_color_box_runout_refill": {
         "name": "ACE 1 · Automatic refill"

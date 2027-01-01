@@ -113,6 +113,16 @@ Ein gemeldeter externer Einzelhalter erscheint bei anderen Modellen ohne ACE als
 
 Die drei Sensoren `material_rack_spools`, `ace_spools` und `secondary_ace_spools` entstehen je erkannter Quelle und melden `active`. Bereits registrierte Sensoren melden `unavailable`, wenn die Quelle fehlt oder der Drucker offline ist. Das ersetzt den früheren Zustand `inactive` bei fehlender Quelle. Bestehende Automationen gegebenenfalls anpassen. Für Automationen enthält `spool_info` die Fächer mit `local_slot`, `display_slot`, `spool_loaded`, `fed`, `material_type`, `color` (RGB) und `consumables_percent`. Bei `reserved_by_ace` ist die Anzeigenummer leer. `loaded_slot` ist der lokale Index ab 0, bei -1 ist kein Fach eingezogen. Die tatsächlichen Entitätsnamen stehen auf der HA-Geräteseite.
 
+### Hardware und laufender Druck
+
+Unter **Hardware** erscheinen die vom Modell unterstützten Bedienelemente. Die Bilder illustrieren die Auswahl. Maßgeblich sind Material, Durchmesser und Plattentyp. Tippe auf einen Eintrag, wähle den gewünschten Wert und prüfe vor dem Bestätigen den Drucker und beide Werte.
+
+- Beim **Kobra X** sind die gemeldeten Düsen- und Plattenprofile im Leerlauf wählbar. Die Auswahl ändert die Einstellung des Druckers. Prüfe, ob sie zu den tatsächlich montierten Teilen passt.
+- **Kameralicht** und **Gehäuselicht** erscheinen je nach Gerätefunktionen. Ohne aktuelle Lichtmeldung bleibt der Status unbekannt. Das Öffnen der Card löst keine Lichtabfrage am Drucker aus. Ein und Aus sind getrennte Aktionen.
+- **Laufenden Druck anpassen** erscheint bei bestätigtem FDM-Druck. Düsen- und Bettsollwerte benötigen gültige Temperaturgrenzen im Auftrag. Für die Geschwindigkeit gelten nur die gemeldeten Modi. Bauteil-, Zusatz- und Gehäuselüfter werden einzeln angeboten, wenn entsprechende Werte vorliegen. Pause, Vorbereitung und Auftragswechsel sperren die Druckregler.
+
+Die Card unterscheidet ausstehende und bestätigte Werte. Prüfe bei fehlender Rückmeldung zuerst das Gerät. Die zusätzlichen HA-Lichter und Auswahllisten sind standardmäßig deaktiviert. Aktivierte HA-Entitäten können Aktionen ohne Card-Bestätigung auslösen. Bisher sind alle Schreibvorgänge nur simuliert getestet.
+
 ### ACE bedienen
 
 Tippe auf **Trocknen**, auf **Nachfüllen** oder auf eine belegte ACE-Spule. Die Card zeigt Drucker und Box sowie bei Spulen die sichtbare Slotnummer und das Fach in der Box. Erst die Bestätigung löst eine Aktion aus. Interne und externe Halter sowie der ACE-Zulauf am Kobra X bleiben reine Anzeigen.
@@ -128,7 +138,7 @@ Pro ACE gibt es zusätzlich vier Vorgabetasten, eine Stopptaste und einen Nachf�
 
 ### Drucksteuerung in der Alpha
 
-Pro Drucker gibt es drei **standardmäßig deaktivierte** HA-Tasten für Pause, Fortsetzen und Abbrechen. Nach dem Aktivieren kann ein Tastendruck einen realen Auftrag verändern oder abbrechen. Nur in einer beaufsichtigten Testumgebung verwenden. V2 gleicht Gerät, Auftrag und Zustand vor jedem Befehl erneut ab. Bei einem Fehler wird der Befehl nicht wiederholt. Prüfe den tatsächlichen Zustand am Drucker. Getestet wurden simulierte Cloud-Antworten. Druckstart, Platten- und Düsenwechsel, Kamera und ein separates Panel bleiben Entwicklungsziele.
+Pro Drucker gibt es drei **standardmäßig deaktivierte** HA-Tasten für Pause, Fortsetzen und Abbrechen. Nach dem Aktivieren kann ein Tastendruck einen realen Auftrag verändern oder abbrechen. Nur in einer beaufsichtigten Testumgebung verwenden. V2 gleicht Gerät, Auftrag und Zustand vor jedem Befehl erneut ab. Bei einem Fehler wird der Befehl nicht wiederholt. Prüfe den tatsächlichen Zustand am Drucker. Getestet wurden simulierte Cloud-Antworten. Druckstart, native Kamerasitzungen und ein separates Panel bleiben Entwicklungsziele.
 
 ### Verbindungsdiagnose
 

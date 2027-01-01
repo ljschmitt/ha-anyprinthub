@@ -10,10 +10,11 @@ from homeassistant.components import frontend, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.helpers import config_validation as cv, entity_registry as er
 
-from . import DOMAIN, ace
+from . import DOMAIN, ace, hardware
 from .cloud import CloudError
 
 URL = "/anyprinthub-static/anyprinthub-card.js"
+HARDWARE_IMAGE = "/anyprinthub-static/hardware.webp"
 
 
 async def register_card(hass):
@@ -22,27 +23,18 @@ async def register_card(hass):
         if shared.get("card_registered"):
             return
         path = Path(__file__).with_name("anyprinthub-card.js")
-        await hass.http.async_register_static_paths(
-            [StaticPathConfig(URL, str(path), cache_headers=False)]
-        )
+        await hass.http.async_register_static_paths([
+            StaticPathConfig(URL, str(path), cache_headers=False),
+            StaticPathConfig(HARDWARE_IMAGE, str(path.with_name("hardware.webp")), cache_headers=False),
+        ])
         frontend.add_extra_js_url(hass, URL)
         websocket_api.async_register_command(hass, websocket_history)
         websocket_api.async_register_command(hass, websocket_ace)
+        websocket_api.async_register_command(hass, websocket_hardware)
         shared["card_registered"] = True
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): "anyprinthub/ace",
-    vol.Required("entity_id"): cv.entity_id,
-    vol.Required("revision"): str,
-    vol.Required("action"): vol.In((*ace.ORDERS, "preset")),
-    vol.Required("box"): int,
-    vol.Required("args"): dict,
-    vol.Required("confirmed"): bool,
-})
-@websocket_api.async_response
-async def websocket_ace(hass, connection, msg):
-    """Only control the status entity's printer. Recheck access after the refresh."""
+def _control_target(hass, connection, msg):
     entity_id = msg["entity_id"]
     registry = er.async_get(hass)
     row = registry.async_get(entity_id)
@@ -58,11 +50,55 @@ async def websocket_ace(hass, connection, msg):
 
     if not authorized():
         connection.send_error(msg["id"], "unauthorized", "Control unavailable")
-        return
+        return None
     pid = next((p for p in entry.data["printers"]
                 if row.unique_id == f"{entry.entry_id}_{p}_printer_status"), None)
+    if pid is None:
+        connection.send_error(msg["id"], "not_found", "Printer unavailable")
+        return None
+    return entry, runtime, pid, authorized
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "anyprinthub/hardware",
+    vol.Required("entity_id"): cv.entity_id,
+    vol.Required("revision"): str,
+    vol.Required("action"): vol.In(hardware.ACTIONS),
+    vol.Required("value"): vol.Any(str, bool, int),
+    vol.Required("confirmed"): bool,
+})
+@websocket_api.async_response
+async def websocket_hardware(hass, connection, msg):
+    target = _control_target(hass, connection, msg)
+    if not target:
+        return
+    _, runtime, pid, authorize = target
+    try:
+        await runtime.adjust(pid, msg["action"], msg["value"], msg["revision"], authorize)
+    except HomeAssistantError:
+        connection.send_error(msg["id"], "unconfirmed", "Hardware action unavailable or unconfirmed")
+        return
+    connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "anyprinthub/ace",
+    vol.Required("entity_id"): cv.entity_id,
+    vol.Required("revision"): str,
+    vol.Required("action"): vol.In((*ace.ORDERS, "preset")),
+    vol.Required("box"): int,
+    vol.Required("args"): dict,
+    vol.Required("confirmed"): bool,
+})
+@websocket_api.async_response
+async def websocket_ace(hass, connection, msg):
+    """Only control the status entity's printer. Recheck access after the refresh."""
+    target = _control_target(hass, connection, msg)
+    if not target:
+        return
+    entry, runtime, pid, authorized = target
     action, box, args, revision = (msg[k] for k in ("action", "box", "args", "revision"))
-    if pid is None or not ace.integer(box, 0, 1):
+    if not ace.integer(box, 0, 1):
         connection.send_error(msg["id"], "not_found", "ACE unavailable")
         return
     if action == "preset":
