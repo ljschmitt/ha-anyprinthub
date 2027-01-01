@@ -70,8 +70,16 @@ HA ruft die Druckerliste pro Konto nach 60 Sekunden erneut ab. Während Vorberei
 
 - Tippe auf die Modellillustration, um Drucker, Firmware und verfügbare Materialplätze größer zu sehen. Die schematischen Abbildungen der unterstützten Modelle sind Teil der Card.
 - Bei einem laufenden Auftrag zeigt die Card ein vergrößerbares Druckbild, wenn die Cloud dafür ein passendes Bild liefert. HA stellt pro Drucker eine Bildentität **Druckvorschau** bereit. Ohne eindeutige Zuordnung bleibt sie nicht verfügbar. Ein historisches Bild wird auch bei identischem Dateinamen nie ersatzweise verwendet.
-- **Druckverlauf** lädt beim Öffnen die abgeschlossenen und abgebrochenen Aufträge des gewählten Druckers aus der Cloud. Über **Ältere Aufträge** lassen sich bis zu fünf Kontoseiten mit je 50 Einträgen durchsuchen. Datum, Dateiname ohne Pfad, Dauer und Material werden nach Verfügbarkeit gezeigt. „≈“ kennzeichnet eine Slicer-Schätzung. Der Verlauf wird nur kurz im Arbeitsspeicher gehalten und ist für Benutzer mit Leserecht auf den Statussensor sichtbar.
+- **Druckverlauf** zeigt links den von Anycubic gemeldeten Druckerzähler und rechts die Anzahl lokal gespeicherter Aufträge mit bekanntem Ergebnis. Die Zahlen können voneinander abweichen. Die Cloud liefert für ältere Drucke teilweise keine Einzelaufträge mehr. Eine leere Ansicht erklärt diesen Fall. **Ältere Aufträge** lädt zwölf weitere lokale Einträge. Tippe auf ein Vorschaubild, um es zu vergrößern. „≈“ kennzeichnet eine Slicer-Schätzung.
 - Wähle im Card-Editor unter **Kamera für Livebild** eine bereits eingerichtete HA-Kamera. Nach dem Speichern öffnet **Livebild** die Kamera. Das Symbol oben rechts vergrößert die Ansicht auf das ganze Fenster. Die tatsächliche Liveübertragung hängt von der Kamera-Integration ab. Die Card entfernt die Kamerakomponente beim Schließen und beim Wechsel des Browser-Tabs. Beim Druckerwechsel im Editor wählst du die Kamera neu aus. Ohne Zuordnung bleibt die Schaltfläche ausgeblendet. Der direkte Anycubic-Kamerastart über einen Druckerbefehl ist nicht enthalten.
+
+### Lokaler Druckverlauf
+
+Die Integration übernimmt nach dem Start verfügbare Cloud-Projekte für die ausgewählten Drucker automatisch. Ein Abgleich folgt nach Auftragsende und regulär alle 15 Minuten. Ein Druckerwechsel oder ein fehlender Cloud-Eintrag löscht keine gespeicherten Aufträge. Die laufende Integration zeigt den lokalen Verlauf auch bei unterbrochener Cloud-Verbindung. Nach einem HA-Neustart muss das Konto zunächst erfolgreich geladen werden.
+
+Die Datei `anyprinthub/history.sqlite3` im HA-Konfigurationsverzeichnis enthält pro Konto und Drucker den zuletzt gemeldeten Zähler und verfügbare Auftragsdaten. Dazu gehören Dateinamen ohne Pfad, Datum, Dauer, Material, Ergebnis und lokal verkleinerte Druckbilder. Laufende Aufträge erscheinen im Verlauf erst mit bestätigtem Ergebnis. Drucker und Aufträge werden intern über abgeleitete Schlüssel zugeordnet. Anmeldedaten und Bildadressen werden nicht gespeichert. Benutzer mit Leserecht auf den Statussensor sehen den Verlauf des Druckers.
+
+Die Daten bleiben bis zur manuellen Entfernung erhalten, auch beim Entfernen der Integration. Plane Speicherplatz ein und schütze die Datei und ihre Sicherungen. Für eine manuelle Sicherung oder Wiederherstellung der Datei zuerst HA Core stoppen. Falls weder ein zuordenbarer Bericht noch ein Cloud-Projekt vorliegt, kann die Integration den Auftrag nicht rekonstruieren.
 
 ### Geräteinformationen
 

@@ -69,7 +69,7 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
     async def test_history_pages_are_read_only_and_bounded(self):
         self.api.token = "session"
         self.http.request.return_value = response({"code": 1, "data": []})
-        for bad in (0, 6, True, "2"):
+        for bad in (0, 1000001, True, "2"):
             with self.assertRaises(ValueError):
                 await self.api.project_page(bad)
         self.http.request.assert_not_called()
@@ -697,3 +697,23 @@ class ReadingTests(unittest.TestCase):
     def test_offline(self):
         _, attrs = project(report({"action": "onlineReport", "state": "offline"}, "20021"))
         self.assertEqual(attrs, {})
+
+
+class ArchiveTests(unittest.TestCase):
+    def test_task_merge_and_failed_job_after_reopen(self):
+        from custom_components.anyprinthub import archive
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "local" / "history.sqlite3"
+            scope = archive.fingerprint("sample", "device")
+            task = archive.fingerprint("task", "7")
+            key = archive.fingerprint("project", "8")
+            end = {"result": "failed", "name": "cube", "minutes": 5}
+            archive.save(path, [(scope, task, task, end, None)], {scope: 10})
+            cloud = {"result": "cancelled", "amount": 4, "unit": "g", "estimated": False}
+            archive.save(path, [(scope, key, task, cloud, None)], {})
+            archive.save(path, [(scope, key, task, {"result": "active"}, None)], {})
+            data = archive.page(path, scope, 1)
+            self.assertEqual(data["total"], 10)
+            self.assertEqual(data["saved"], 1)
+            self.assertEqual(data["jobs"], [{**cloud, **end}])

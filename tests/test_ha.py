@@ -32,6 +32,13 @@ async def start(hass):
     )
 
 
+@pytest.fixture(autouse=True)
+def local_history(tmp_path):
+    with patch("custom_components.anyprinthub.archive.database_path",
+               return_value=tmp_path / "anyprinthub" / "history.sqlite3"):
+        yield
+
+
 @pytest.fixture
 def app():
     with patch.object(Application, "load", return_value=Application("fixture", "dummy", "client")), \
@@ -1360,6 +1367,7 @@ async def test_history_and_image_lifecycle(hass, app, hass_ws_client):
         patch.object(Cloud, "printers", return_value={pid: row, other: {"device_status": 0}}),
         patch.object(Cloud, "projects", side_effect=lambda *a, **k: {pid: job.copy()}),
         patch.object(Cloud, "project_page", return_value=history) as pages,
+        patch("custom_components.anyprinthub.history.History._pictures", new_callable=AsyncMock),
         patch.object(Cloud, "info", return_value={}),
         patch.object(Cloud, "control", new_callable=AsyncMock) as send,
     ):
@@ -1398,13 +1406,15 @@ async def test_history_and_image_lifecycle(hass, app, hass_ws_client):
             assert get.call_args.kwargs["allow_redirects"] is False
             assert "headers" not in get.call_args.kwargs
         pages.assert_not_called()
+        await active.history.sync()
         for seq, target, valid in ((1, image, False), (2, status, True), (3, status, True)):
             await client.send_json({"id": seq, "type": "anyprinthub/history", "entity_id": target})
             msg = await client.receive_json()
             assert msg["success"] is valid
             if valid:
                 assert msg["result"] == {"jobs": [{"name": "cube.gcode", "result": "finished", "minutes": 15,
-                                                    "amount": 7, "unit": "g", "estimated": False}], "more": False}
+                                                    "amount": 7, "unit": "g", "estimated": False}], "more": False,
+                                         "total": None, "saved": 1, "sync": "ready"}
         pages.assert_awaited_once_with(1)
         job.update(id=14, img=None)
         await poll()
@@ -1413,4 +1423,95 @@ async def test_history_and_image_lifecycle(hass, app, hass_ws_client):
             await async_get_image(hass, image)
         send.assert_not_awaited()
         await client.close()
+        await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_archive_survives_reload_cloud_failure_and_matching_mqtt(hass, app):
+    from custom_components.anyprinthub import archive
+
+    entry = fixture_entry(hass)
+    pid, other = entry.data["printers"]
+    row = {"device_status": 1, "key": "fixture", "model": "Kobra 3", "is_printing": 2, "print_count": 8}
+    job = {"printer_id": pid, "id": 13, "taskid": 23, "print_status": 1, "print_time": 14,
+           "gcode_name": "demo/cube.gcode", "material": "4g"}
+    cloud_jobs = [dict(job, id=12, taskid=22, print_status=2,
+                       img="https://cdn.anycubic.com/test.png?excluded"), dict(job)]
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value={pid: row, other: {"device_status": 1, "print_count": 5}}),
+        patch.object(Cloud, "projects", side_effect=lambda *a, **k: {pid: job.copy()}),
+        patch.object(Cloud, "project_page", return_value=cloud_jobs) as pages,
+        patch.object(Cloud, "info", return_value={}),
+        patch.object(Cloud, "control", new_callable=AsyncMock) as send,
+        patch("custom_components.anyprinthub.image.load_picture", return_value=b"synthetic-image") as download,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        active = entry.runtime_data
+        history = active.history
+        history.timer.cancel()
+        history._launch()
+        await history.importer
+        await history.downloader
+        await history.sync()
+        await hass.async_block_till_done()
+        download.assert_awaited_once()
+        data = await history.read(pid, 1)
+        assert data["total"] == 8 and data["saved"] == 1
+        assert data["jobs"][0]["thumbnail"]
+        assert (await history.read(other, 1))["saved"] == 0
+        assert (await history.read(other, 1))["total"] == 5
+        active._mqtt_event("ready")
+        active._mqtt_event("report", pid, report({"type": "print", "state": "finished",
+                                                "data": {"taskid": 999}}, "20024"))
+        await hass.async_block_till_done()
+        assert (await history.read(pid, 1))["saved"] == 1
+        active._mqtt_event("report", pid, report({"type": "print", "state": "finished",
+                                                "data": {"taskid": 23, "print_time": 25}}, "20024"))
+        await hass.async_block_till_done()
+        data = await history.read(pid, 1)
+        assert data["saved"] == 2 and data["jobs"][0]["minutes"] == 25
+        assert data["jobs"][0]["amount"] == 4 and data["jobs"][0]["name"] == "cube.gcode"
+        cloud_jobs[-1].update(print_status=2, print_time=25)
+        await history.sync()
+        assert (await history.read(pid, 1))["saved"] == 2
+        row.update(is_printing=1, print_count=9)
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        new_history = entry.runtime_data.history
+        assert new_history is not history and history.timer.cancelled()
+        pages.side_effect = CloudError()
+        await new_history.sync()
+        data = await new_history.read(pid, 1)
+        assert data["sync"] == "offline" and data["saved"] == 2 and data["total"] == 9
+        assert any(j.get("thumbnail") for j in data["jobs"])
+        assert "excluded" not in str(data)
+        assert b"excluded" not in await hass.async_add_executor_job(new_history.path.read_bytes)
+        assert (await hass.async_add_executor_job(
+            archive.page, new_history.path, archive.fingerprint("43", pid), 1))["saved"] == 0
+        send.assert_not_awaited()
+        await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_history_import_multiple_pages_and_local_paging(hass, app):
+    entry = fixture_entry(hass)
+    pid, other = entry.data["printers"]
+    rows = [{"printer_id": pid, "id": i, "print_status": 2, "gcode_name": "cube.gcode"}
+            for i in range(1, 54)]
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value={pid: {"device_status": 1}, other: {"device_status": 0}}),
+        patch.object(Cloud, "project_page", side_effect=lambda page: rows[:50] if page == 1 else rows[49:]) as pages,
+        patch.object(Cloud, "info", return_value={}),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        history = entry.runtime_data.history
+        await history.sync()
+        assert pages.await_count == 2
+        first = await history.read(pid, 1)
+        assert first["saved"] == 53 and first["more"] and len(first["jobs"]) == 12
+        last = await history.read(pid, 5)
+        assert not last["more"] and len(last["jobs"]) == 5
+        rows.clear()
+        await history.sync()
+        assert (await history.read(pid, 1))["saved"] == 53
         await hass.config_entries.async_unload(entry.entry_id)

@@ -26,6 +26,7 @@ from . import DOMAIN, cooldowns, spools, storage
 from .ca_store import CACHE_FILENAME, CONSENT_VERSION, valid_cache
 from .capabilities import Profile, detect
 from .models import KOBRA_X, model_number
+from .history import History
 from .cloud import Application, Cloud, CloudError
 from .mqtt import MESSAGE_KINDS, Broker
 from .snapshot import DRYING_KEYS, Reading, project
@@ -90,7 +91,7 @@ class Runtime:
         self._recent = {}
         self._routes = {}
         self.jobs = {}
-        self.history = {}
+        self.history = History(self)
         self._tracked = {}
         self._last_result = {}
         self._closing = {}
@@ -281,6 +282,7 @@ class Runtime:
         # would already have been removed by HA before shutdown runs.
         self._remove.append(self.hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, self.shutdown))
         self._schedule_poll()
+        self.history.start()
         if self.broker:
             self.broker.start()
 
@@ -288,7 +290,7 @@ class Runtime:
         if self._closed:
             return
         self._closed = True
-        self.history.clear()
+        await self.history.close()
         if self._cancel_poll:
             self._cancel_poll()
             self._cancel_poll = None
@@ -480,11 +482,12 @@ class Runtime:
         self._set_profiles(profiles)
         self._snapshots.clear()
         self._routes = routes
-        if self._busy != busy:
-            self.history.clear()
+        if self._busy - busy:
+            self.history.schedule(8)
         self._busy = busy
         self.jobs = jobs
         self.values = fresh
+        self.history.capture()
         self._last_poll = time.monotonic()
         self.last_cloud_success = _utc()
         self.cloud_status = "partial" if partial else "connected"
@@ -742,6 +745,7 @@ class Runtime:
                 stats.record(kind, False)
                 self._notify()
                 return
+            task = None
             if "_task" in update:
                 update = dict(update)
                 task = update.pop("_task").value
@@ -789,6 +793,8 @@ class Runtime:
                 key: (self._updates[pid], item) for key, item in update.items()
             })
             self.values[pid].update(update)
+            if "job_state" in update and state and state.value in TERMINAL:
+                self.history.finish(pid, task, state.value)
         else:
             if self.mqtt_status == "ready" and event != "ready":
                 self._last_poll = None

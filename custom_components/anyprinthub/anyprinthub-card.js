@@ -8,6 +8,7 @@ const label = (hass, de, en) => german(hass) ? de : en;
 
 // Static, local line art. The adjacent text also labels each symbol for assistive technology.
 const artwork = {
+  archive: "M3 4h18v5H3ZM5 9v11h14V9M10 13h4",
   expand: "M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6",
   shrink: "M9 3v6H3M21 9h-6V3M15 21v-6h6M3 15h6v6",
   close: "M5 5l14 14M5 19 19 5",
@@ -227,6 +228,7 @@ class AnyPrintHubCard extends HTMLElement {
   dismiss() {
     const modal = this.modal;
     if (!modal) return;
+    clearTimeout(this.refreshHistory);
     this.modal = null;
     this.stream = null;
     document.removeEventListener("visibilitychange", this.visibility);
@@ -297,37 +299,97 @@ class AnyPrintHubCard extends HTMLElement {
     const entity = this.config.entity;
     const date = new Intl.DateTimeFormat(german(this.source) ? "de-DE" : "en-US",
       {dateStyle:"medium",timeStyle:"short",timeZone:this.source.config?.time_zone});
+    const totals = add(body, "dl");
+    totals.className = "counts";
+    const count = (title, symbol) => {
+      const field = add(totals, "div");
+      add(field, "dt", title).prepend(icon(symbol));
+      return add(field,"dd","—");
+    };
+    const reported = count(tr("Druckerzähler","Printer count"),"cube");
+    const saved = count(tr("Lokal gesichert","Saved locally"),"archive");
+    const sync = add(body, "p");
+    sync.role = "status";
+    const empty = add(body, "div");
+    empty.className = "emptyHistory";
     const list = add(body, "ol");
     const note = add(body, "p");
     note.role = "status";
     const load = add(body, "button");
+    const show = job => {
+      const item = add(list,"li");
+      const picture = job.thumbnail && /^[A-Za-z0-9+/]+=*$/.test(job.thumbnail);
+      if (picture) {
+        const button = add(item,"button");
+        button.className = "thumbnail";
+        button.setAttribute("aria-label",tr("Druckbild vergrößern","Enlarge preview"));
+        button.setAttribute("aria-expanded","false");
+        button.onclick = () => {
+          const large = item.classList.toggle("enlarged");
+          button.setAttribute("aria-expanded",String(large));
+          button.setAttribute("aria-label",large ? tr("Druckbild verkleinern","Shrink preview")
+            : tr("Druckbild vergrößern","Enlarge preview"));
+        };
+        const image = add(button,"img");
+        image.alt = "";
+        image.src = "data:image/png;base64," + job.thumbnail;
+      } else {
+        const placeholder = add(item,"div");
+        placeholder.className = "placeholder";
+        placeholder.append(icon("cube"));
+      }
+      const text = add(item,"div");
+      text.className = "record";
+      add(text,"b",job.name || tr("Druckauftrag", "Print job")).dir = "auto";
+      if (job.date) add(text,"small",date.format(new Date(job.date)));
+      const metrics = add(text,"div");
+      metrics.className = "figures";
+      const outcome = add(metrics,"span",states[job.result]);
+      outcome.className = job.result;
+      outcome.prepend(icon(job.result === "finished" ? "yes" : "close"));
+      if (Number.isFinite(job.minutes)) {
+        const n = Math.round(job.minutes);
+        add(metrics,"span",(n >= 60 ? Math.floor(n/60)+" h " : "") + n%60 + " min").prepend(icon("clock"));
+      }
+      if (Number.isFinite(job.amount)) {
+        const value = add(metrics,"span",(job.estimated ? "≈ " : "") + number.format(job.amount) + " " + job.unit);
+        value.prepend(icon("reel"));
+        if (job.estimated) value.title = tr("Slicer-Schätzung","Slicer estimate");
+      }
+    };
     const fetchPage = async page => {
       load.hidden = true;
       note.textContent = tr("Verlauf wird geladen …","Loading history …");
       try {
         const result = await this.source.callWS({type:"anyprinthub/history", entity_id:entity, page});
         if (!body.isConnected || this.config.entity !== entity) return;
-        for (const job of result.jobs) {
-          const item = add(list,"li");
-          item.append(icon(job.result === "finished" ? "yes" : "close"));
-          const text = add(item,"div");
-          add(text,"b",job.name || tr("Druckauftrag", "Print job")).dir = "auto";
-          const line = [states[job.result]];
-          if (job.date) line.push(date.format(new Date(job.date)));
-          add(text,"small",line.join(" · "));
-          const metrics = [];
-          if (Number.isFinite(job.minutes)) {
-            const n = Math.round(job.minutes);
-            metrics.push((n >= 60 ? Math.floor(n/60)+" h " : "") + n%60 + " min");
-          }
-          if (Number.isFinite(job.amount)) metrics.push((job.estimated ? "≈ " : "") + number.format(job.amount) + " " + job.unit);
-          if (metrics.length) add(text,"span",metrics.join("   ·   "));
+        const total = this.source.states[entity]?.attributes.print_count ?? result.total;
+        reported.textContent = Number.isFinite(total) ? number.format(total) : "—";
+        saved.textContent = number.format(result.saved ?? result.jobs.length);
+        const waiting = ["pending","syncing"].includes(result.sync);
+        sync.textContent = waiting ? tr("Cloud-Aufträge werden übernommen …","Importing cloud jobs …")
+          : result.sync === "offline" ? tr("Cloud-Abgleich ausstehend. Lokale Daten bleiben verfügbar.",
+            "Cloud sync pending. Local records are still available.")
+          : result.sync === "storage_error" ? tr("Speichern fehlgeschlagen. Prüfe den HA-Speicher.",
+            "Could not save. Check Home Assistant storage.") : "";
+        if (page === 1) list.replaceChildren();
+        empty.replaceChildren();
+        for (const job of result.jobs) show(job);
+        if (!list.childElementCount && !waiting) {
+          empty.append(icon("history"));
+          add(empty,"b",tr("Noch keine lokalen Aufträge","No local jobs yet"));
+          if (total > 0 && result.sync === "ready")
+            add(empty,"p",tr("Der Drucker meldet frühere Drucke. Die Cloud liefert dazu keine Einzelaufträge.",
+              "The printer reports past prints. The cloud has no individual jobs for them."));
+          add(empty,"p", tr("Neue Aufträge werden automatisch gespeichert, sobald ihr Ergebnis vorliegt.",
+            "New jobs are saved automatically when their outcome is known."));
         }
-        note.textContent = list.childElementCount ? "" : tr("Keine abgeschlossenen Aufträge auf diesen Seiten.",
-          "No completed jobs on these pages.");
+        note.textContent = "";
         load.hidden = !result.more;
         load.textContent = tr("Ältere Aufträge", "Older jobs");
         load.onclick = () => fetchPage(page + 1);
+        if (page === 1 && waiting && !list.childElementCount)
+          this.refreshHistory = setTimeout(() => { if (body.isConnected) fetchPage(1); }, 4000);
       } catch {
         note.textContent = tr("Verlauf zurzeit nicht verfügbar.", "History currently unavailable.");
         load.hidden = false;
@@ -481,15 +543,42 @@ class AnyPrintHubCard extends HTMLElement {
       dialog .view p { color:var(--secondary-text-color); font-size:.9rem; }
       dialog .view p:empty { display:none; }
       dialog .view button { width:100%; margin-top:8px; background:var(--secondary-background-color,#8882); }
+      .counts { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+      .counts > div { background:color-mix(in srgb,var(--primary-color,#1688ab) 9%,transparent);
+        padding:12px; border-radius:14px; }
+      .counts dt { display:flex; gap:5px; align-items:center; overflow-wrap:anywhere; }
+      .counts svg { width:17px; color:var(--primary-color,#1688ab); }
+      .counts dd { font-size:1.55rem; font-weight:600; }
+      .emptyHistory:not(:empty) { text-align:center; padding:24px 4px 8px; line-height:1.45; }
+      .emptyHistory b { display:block; margin-top:10px; }
+      .emptyHistory svg { width:32px; height:32px; color:var(--primary-color,#1688ab); }
       dialog ol { margin:0; padding:0; }
-      dialog li { display:flex; gap:12px; padding:14px 0; align-items:flex-start; line-height:1.45; overflow-wrap:anywhere; }
+      dialog li { display:flex; gap:12px; padding:14px 0; align-items:center; line-height:1.45; overflow-wrap:anywhere; }
       dialog li + li { border-top:1px solid var(--divider-color,#8883); }
-      dialog li svg { border-radius:50%; padding:5px; background:color-mix(in srgb,currentColor 12%,transparent);
-        color:var(--warning-color,#b87118); }
-      dialog li .yes { color:var(--success-color,#279565); }
-      dialog li b, dialog li small { display:block; }
-      dialog li small { color:var(--secondary-text-color); margin:2px 0 4px; }
-      dialog li span { font-size:.9rem; font-variant-numeric:tabular-nums; }
+      dialog .view .thumbnail, .placeholder { flex:none; width:58px; height:58px; border-radius:12px;
+        margin:0; padding:4px; display:grid; place-items:center; box-sizing:border-box;
+        background:color-mix(in srgb,var(--secondary-text-color,#888) 11%,transparent); }
+      .thumbnail img { width:100%; height:100%; max-height:50px; object-fit:contain; }
+      .enlarged { flex-direction:column; }
+      dialog .view .enlarged .thumbnail { width:100%; height:160px; }
+      .enlarged .thumbnail img { max-height:144px; }
+      .placeholder svg { color:var(--secondary-text-color); width:25px; height:25px; }
+      .record { min-width:0; flex:1; }
+      .record b, .record small { display:block; }
+      .record small { color:var(--secondary-text-color); margin:2px 0 6px; }
+      .figures { display:flex; flex-wrap:wrap; align-items:center; gap:5px 12px; }
+      .figures span { display:inline-flex; align-items:center; gap:4px; font-size:.84rem; font-variant-numeric:tabular-nums; }
+      .figures svg { width:15px; height:15px; color:var(--secondary-text-color); }
+      .figures span[class] { border-radius:7px; padding:2px 6px; background:var(--secondary-background-color,#8882); }
+      .figures .finished svg { color:var(--success-color,#279565); }
+      .figures .cancelled svg { color:var(--warning-color,#b87118); }
+      .figures .failed svg { color:var(--error-color,#c63e3e); }
+      @media(max-width:370px) {
+        dialog .view { padding-inline:12px; }
+        .counts > div { padding:9px; }
+        .counts dt { flex-wrap:wrap; gap:3px; }
+        dialog li { gap:9px; }
+      }
       dialog.full { width:100vw; height:100dvh; max-height:100dvh; border-radius:0; margin:0; }
       dialog.full header { padding-top:max(8px,env(safe-area-inset-top)); }
       dialog[data-action=live] .view, dialog[data-action=zoom] .view {

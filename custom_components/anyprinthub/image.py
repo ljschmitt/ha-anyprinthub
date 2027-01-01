@@ -1,4 +1,4 @@
-"""Lazy HA image for the active job only. No Cloud token on image requests."""
+"""Load HA previews and small local thumbnails without Cloud credentials on image requests."""
 
 import asyncio
 from datetime import UTC, datetime
@@ -15,6 +15,9 @@ from homeassistant.core import callback
 from .telemetry import ACTIVE
 
 MAX_IMAGE = 3 * 1024 * 1024
+# Exact HTTPS origins observed in the manufacturer's signed project list.
+IMAGE_HOSTS = {f"{name}.s3.us-east-2.amazonaws.com"
+               for name in ("cloud-slice-prod", "cloud-service-private", "workbentch")}
 
 
 def allowed_image(url):
@@ -22,27 +25,46 @@ def allowed_image(url):
         return False
     try:
         parts = urlsplit(url)
+        manufacturer = r"(?:[a-z0-9-]+\.)*(?:anycubic\.com|anycubic3d\.com|makeronline\.com)"
         return bool(parts.scheme == "https" and parts.hostname and not parts.fragment
                     and parts.username is None and parts.port in (None, 443)
-                    and re.fullmatch(r"(?:[a-z0-9-]+\.)*(?:anycubic\.com|anycubic3d\.com|makeronline\.com)",
-                                     parts.hostname))
+                    and (parts.hostname in IMAGE_HOSTS or re.fullmatch(manufacturer, parts.hostname)))
     except ValueError:
         return False
 
 
-def thumbnail(data):
+def thumbnail(data, small=False):
     """Strip metadata, bound decoded size and accept only single raster images."""
     try:
         with Image.open(BytesIO(data), formats=["PNG", "JPEG", "WEBP"]) as img:
             if img.width * img.height > 8_000_000 or getattr(img, "is_animated", False):
                 return None
-            img.thumbnail((768, 768))
+            img.thumbnail((144, 144) if small else (768, 768))
             clean = img.convert("RGBA")
             clean.info.clear()
             out = BytesIO()
             clean.save(out, format="PNG")
             return out.getvalue()
     except (OSError, ValueError, SyntaxError, UnidentifiedImageError, Image.DecompressionBombError):
+        return None
+
+
+async def load_picture(runtime, url, small=False):
+    if not allowed_image(url) or runtime._closed:
+        return None
+    try:
+        async with runtime.session.get(
+            url, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=10)
+        ) as response:
+            if response.status != 200 or (response.content_length or 0) > MAX_IMAGE:
+                return None
+            data = bytearray()
+            async for chunk in response.content.iter_chunked(16384):
+                data.extend(chunk)
+                if len(data) > MAX_IMAGE:
+                    return None
+        return await runtime.hass.async_add_executor_job(thumbnail, data, small)
+    except (aiohttp.ClientError, OSError, TimeoutError, ValueError, RuntimeError):
         return None
 
 
@@ -105,20 +127,7 @@ class JobImage(ImageEntity):
             if self._data or time.monotonic() < self._retry:
                 return self._data
             self._retry = time.monotonic() + 60
-            try:
-                async with self.runtime.session.get(
-                    source[1], allow_redirects=False, timeout=aiohttp.ClientTimeout(total=10)
-                ) as response:
-                    if response.status != 200 or (response.content_length or 0) > MAX_IMAGE:
-                        return None
-                    data = bytearray()
-                    async for chunk in response.content.iter_chunked(16384):
-                        data.extend(chunk)
-                        if len(data) > MAX_IMAGE:
-                            return None
-                clean = await self.hass.async_add_executor_job(thumbnail, data)
-            except (aiohttp.ClientError, OSError, TimeoutError, ValueError, RuntimeError):
-                return None
+            clean = await load_picture(self.runtime, source[1])
             if source != self._source or source != self._active():
                 return None
             self._data = clean

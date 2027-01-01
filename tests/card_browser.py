@@ -255,6 +255,27 @@ def main():
         modal.locator(".view button").click()
         assert modal.locator("li").count() == 2
         modal.locator("button.close").click()
+        page.evaluate("""() => {
+          card.source.callWS = async () => ({total:8,saved:0,sync:"ready",jobs:[],more:false});
+        }""")
+        card.locator("button.history").click()
+        assert modal.locator(".counts dd").all_inner_texts() == ["8", "0"]
+        assert "keine Einzelaufträge" in modal.inner_text()
+        assert "automatisch gespeichert" in modal.inner_text()
+        assert modal.evaluate("el=>el.scrollWidth<=el.clientWidth")
+        page.keyboard.press("Escape")
+        page.evaluate("""() => {
+          const preview = document.createElement('canvas').toDataURL().split(',')[1];
+          card.source.callWS = async () => ({total:10,saved:1,sync:"offline",jobs:[
+            {name:"Test",result:"failed",thumbnail:preview,minutes:120}],more:false});
+        }""")
+        card.locator("button.history").click()
+        assert "Lokale Daten bleiben verfügbar" in modal.inner_text()
+        assert "Fehlgeschlagen" in modal.inner_text()
+        modal.locator("button.thumbnail").click()
+        assert modal.locator(".enlarged img").count() == 1
+        assert modal.evaluate("el=>el.scrollWidth<=el.clientWidth")
+        page.keyboard.press("Escape")
         card.locator("button.live").click()
         assert modal.locator("test-stream").count() == 1
         modal.locator("button.expand").click()

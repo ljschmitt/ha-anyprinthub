@@ -6,6 +6,7 @@ __pycache__/
 .coverage
 .env*
 .storage/
+history.sqlite3*
 config/
 *.log
 *.key

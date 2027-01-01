@@ -245,7 +245,7 @@ class Cloud:
         return row
 
     async def project_page(self, page: int) -> list:
-        if type(page) is not int or not 1 <= page <= 5:
+        if type(page) is not int or not 1 <= page <= 1000000:
             raise ValueError("Invalid history page")
         rows = await self._request(PROJECTS, page=page)
         if rows is None:
@@ -270,6 +270,7 @@ class Cloud:
                 result[pid] = {key: row[key] for key in (
                     "printer_id", "id", "print_status", "pause", "print_time", "remain_time",
                     "progress", "curr_layer", "total_layers", "gcode_name", "taskid", "img",
+                    "create_time", "start_time", "end_time", "material", "material_unit", "slice_param", "delete",
                     "print_speed_pct", "fan_speed_pct", "aux_fan_speed_pct", "box_fan_level", "print_speed_mode",
                 ) if key in row}
                 job = result[pid]

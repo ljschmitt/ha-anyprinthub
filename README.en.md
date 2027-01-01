@@ -68,8 +68,16 @@ HA checks the printer list again after 60 seconds per account, or 30 seconds dur
 
 - Tap the local model illustration for a larger view of the printer, firmware and available material slots. The card includes schematic artwork for supported models.
 - During an active print the card shows a zoomable preview when the cloud provides an image for that exact job. The **Print preview** image entity is unavailable without an unambiguous match. A previous job's image is never substituted based on the filename.
-- **Print history** loads completed and cancelled jobs for the selected printer on demand. **Older jobs** looks through up to five account pages of 50 projects each. The date, filename without path, duration and material appear when available. “≈” identifies a slicer estimate. History is cached briefly in memory and visible to users who can read the status sensor.
+- **Print history** shows the printer count reported by Anycubic on the left and locally saved jobs with a known outcome on the right. Counts can differ if the cloud no longer provides individual records. An empty view explains this case. **Older jobs** loads another twelve local entries. Tap a thumbnail to enlarge it. “≈” identifies a slicer estimate.
 - In the card editor select an existing HA camera under **Camera for live view**. Save and tap **Live view** to open it. The top right icon expands the view to the entire window. Live streaming depends on the camera integration. Closing the view or hiding the tab removes the camera component. Selecting a different printer in the editor clears the camera assignment. Without an assignment the live button stays hidden. Direct Anycubic camera startup via a printer command is not included.
+
+### Local print history
+
+After startup the integration imports available cloud projects for selected printers. It reconciles records after a print and every 15 minutes. Changing the printer selection or losing a cloud record does not erase stored jobs. Once the account has loaded, local history remains available during a cloud outage. After an HA restart, account setup must first succeed.
+
+The file `anyprinthub/history.sqlite3` in the HA configuration directory contains the last reported count and available job details per account and printer. Details include filenames without paths, dates, duration, material, outcome and small local preview images. Active jobs appear in history only after their outcome is confirmed. Internal derived keys identify devices and jobs. Credentials and image URLs are excluded. Users who can read the printer status sensor can view its history.
+
+Data is retained until manually removed, including after uninstalling the integration. Allow space for it and protect the file and backups. Stop HA Core before manually copying or restoring the file. A job cannot be reconstructed without an identifiable report or a cloud project.
 
 ### Device information
 

@@ -11,7 +11,6 @@ from homeassistant.helpers import config_validation as cv, entity_registry as er
 
 from . import DOMAIN
 from .cloud import CloudError
-from .history import recent_jobs
 
 URL = "/anyprinthub-static/anyprinthub-card.js"
 
@@ -33,7 +32,7 @@ async def register_card(hass):
 @websocket_api.websocket_command({
     vol.Required("type"): "anyprinthub/history",
     vol.Required("entity_id"): cv.entity_id,
-    vol.Optional("page", default=1): vol.All(int, vol.Range(min=1, max=5)),
+    vol.Optional("page", default=1): vol.All(int, vol.Range(min=1, max=1000000)),
 })
 @websocket_api.async_response
 async def websocket_history(hass, connection, msg):
@@ -54,7 +53,7 @@ async def websocket_history(hass, connection, msg):
         connection.send_error(msg["id"], "not_found", "Printer unavailable")
         return
     try:
-        data = await recent_jobs(runtime, pid, msg["page"])
+        data = await runtime.history.read(pid, msg["page"])
     except CloudError:
         connection.send_error(msg["id"], "unavailable", "History unavailable")
         return
