@@ -1642,6 +1642,69 @@ async def test_ace_permissions_presets_dual_box_and_changed_state(hass, app, has
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 
+async def test_camera_requires_explicit_current_printer_and_keeps_secrets_out_of_state(hass, app, hass_ws_client):
+    import base64
+
+    entry = fixture_entry(hass)
+    pid, other = entry.data["printers"]
+    row = {"machine_type": 20030, "key": "fixture", "device_status": 1, "type_function_ids": [22]}
+    twin = {"machine_type": 20023, "key": "fixture-two", "device_status": 1, "type_function_ids": [22]}
+    agora = dict(appid="fixture", channel="demo", rtc_token="example-video",
+                 encryption_key="example-encryption", encryption_mode="AES_128_GCM2",
+                 encryption_kdf_salt=base64.b64encode(bytes(range(32))).decode(), client_uid="5")
+    reply = {"shengwang": agora, "shengwang_device": {"uid": 6}, "unused": "ignored"}
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value={pid: row, other: twin}),
+        patch.object(Cloud, "info", return_value={}),
+        patch.object(Cloud, "projects", return_value={}),
+        patch.object(Cloud, "project_page", return_value=[]),
+        patch.object(Cloud, "hardware", return_value={}),
+        patch.object(Cloud, "camera_order", return_value=reply) as send,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        client = await hass_ws_client(hass)
+        active = entry.runtime_data
+        registry = er.async_get(hass)
+        status = registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_{pid}_printer_status")
+        view = hass.states.get(status).attributes["native_camera"]
+        assert not view["legacy"] and not view["detected"]
+        assert active.camera_view(other)["legacy"]
+        seq = 0
+
+        async def request(**extra):
+            nonlocal seq
+            seq += 1
+            msg = {"id": seq, "type": "anyprinthub/camera", "entity_id": status,
+                   "revision": view["revision"], "confirmed": True}
+            await client.send_json(dict(msg, **extra))
+            return await client.receive_json()
+
+        assert not (await request(confirmed=False))["success"]
+        assert not (await request(legacy=True))["success"]
+        assert not (await request(revision=active.camera_view(other)["revision"]))["success"]
+        async with active._lock:
+            assert not (await request())["success"]
+        send.assert_not_awaited()
+        result = await request()
+        assert result["success"]
+        session = result["result"]
+        assert session["transport"] == "agora" and session["client_uid"] == 5 and session["printer_uid"] == 6
+        assert "unused" not in session
+        send.assert_awaited_once_with(pid, False)
+        send.return_value = {"shengwang": dict(agora, encryption_kdf_salt="bad")}
+        failure = await request()
+        assert not failure["success"]
+        diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+        for item in (diagnostics, failure, hass.states.get(status).attributes):
+            assert "example-video" not in str(item) and "example-encryption" not in str(item)
+        active.cloud_status = "disconnected"
+        assert not (await request())["success"]
+        assert send.await_count == 2
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_hardware_controls_recheck_identity_idle_and_feedback(hass, app, hass_ws_client):
     from custom_components.anyprinthub.light import PrinterLight
     from custom_components.anyprinthub.select import HardwareSelect
@@ -1970,7 +2033,7 @@ async def test_upload_and_delete_are_explicit_and_scoped(hass, app, hass_ws_clie
     Image.new("RGB", (4, 4), "red").save(pic, "PNG")
     content = (b";TIME:123\n; printer_model = Anycubic Kobra S1\n; filament used [g] = 18.5\n"
                b"; filament_type = PLA\n; thumbnail begin 4x4 100\n; "+b64encode(pic.getvalue())+
-               b"\n; thumbnail end\nG1 X12 Y12 E0.5\n")
+               b"\n; thumbnail end\nG1 X12 Y12 E0.5\nG1 X13 E1\nG1 Y10 E2\n")
 
     async def simulate_upload(transfer, temporary):
         assert b"".join([data async for data in transfer.chunks()]) == content
@@ -2052,6 +2115,32 @@ async def test_upload_and_delete_are_explicit_and_scoped(hass, app, hass_ws_clie
         data = send.await_args.args[0]["data"]
         assert data["filetype"] == 0 and data["is_delete_file"] == 1 and data["file_id"] == 12
         assert upload.await_count == 2 and upload.await_args.args[1]
+        row["is_printing"] = 2
+        job = {"id": 123, "printer_id": pid, "gcode_name": "Example.gcode", "file_id": 12,
+               "print_status": 1, "progress": 10}
+        with patch.object(Cloud, "projects", return_value={pid: job}):
+            await rt._sync_account()
+            view = rt.files.job_preview(pid)
+            geometry = (await request("object", key=view["key"]))["paths"]
+            assert geometry and geometry not in str(rt.snapshot(pid))
+            assert not rt.files.job_preview(other)
+            job["id"] = 456
+            await rt._sync_account()
+            await request("object", False, key=view["key"])
+            second = rt.files.job_preview(pid)
+            assert not second["data"]
+            key = await stage()
+            await request("inspect", False, key=key, preview_job=second["key"])
+            assert not rt.files.transfer.fp
+            result = await request("begin", name="Example.gcode", size=len(content))
+            headers = {"X-Offset": "0", "X-Transfer": result["key"]}
+            assert (await http.post("/api/anyprinthub/transfer", data=content, headers=headers)).status == 200
+            assert (await request("inspect", key=result["key"], preview_job=second["key"]))["paths"] == geometry
+            assert not rt.files.transfer.fp
+            row["is_printing"] = 1
+            await rt._sync_account()
+            assert not rt.files.job_preview(pid)
+            assert send.await_count == 1 and upload.await_count == 2
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -2078,7 +2167,7 @@ async def test_abort_during_transfer_releases_reservation_and_closes_file(hass, 
     rt = SimpleNamespace(hass=hass, api=Cloud(None, app), _closed=False)
     tx = Transfer(rt, (("demo",1),"1"), lambda: True, "test.gcode", 10)
     await tx.append(0, b"G1 X3 E2  ")
-    await tx.inspect(SimpleNamespace(label="Kobra X"))
+    await tx.inspect(SimpleNamespace(label="Kobra X", technology="fdm"))
     with patch.object(Cloud, "_request", side_effect=transport), patch.object(Cloud, "_put_file", side_effect=waiting):
         task = asyncio.create_task(tx.send(True))
         await asyncio.wait_for(entered.wait(), 3)

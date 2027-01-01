@@ -43,6 +43,92 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
         self.http = Mock()
         self.api = Cloud(self.http, Application("fixture", "dummy-value"))
 
+    def test_toolpath_preview_omits_travel_and_handles_modes_arcs_and_gzip(self):
+        import base64
+        import gzip
+        import io
+        import struct
+        from custom_components.anyprinthub.toolpath import preview
+
+        source = (b"G90\nM82\nG0 X10 Y10 Z1\nG1 X20 E5\nG1 Y60 E3\nG92 E0\n"
+                  b"G91\nM83\nG1 X10 E1\nG90\nM83\nG3 X32 Y60 I1 J0 E1\n")
+        data = preview(io.BytesIO(source), "part.gcode")
+        self.assertEqual(preview(io.BytesIO(gzip.compress(source)), "part.gcode.gz"), data)
+        lines = list(struct.iter_unpack("<6f", base64.b64decode(data)))
+        self.assertEqual(lines[0], (10, 10, 1, 20, 10, 1))
+        self.assertEqual(lines[1], (20, 60, 1, 30, 60, 1))
+        self.assertEqual(lines[-1][3:], (32, 60, 1))
+        self.assertIsNone(preview(io.BytesIO(b"G1 X8 Y3\n"), "part.gcode"))
+        self.assertIsNone(preview(io.BytesIO(b"G20\n"+source), "part.gcode"))
+        self.assertIsNone(preview(io.BytesIO(source), "bad.gcode.gz"))
+
+    def test_camera_support_is_passive_and_model_specific(self):
+        from custom_components.anyprinthub.camera_session import support
+        from custom_components.anyprinthub.capabilities import detect
+        from custom_components.anyprinthub.models import PRODUCTS
+
+        for model, technology in PRODUCTS.items():
+            video = 7 if technology == "resin" else 22
+            profile = detect({"model": model, "type_function_ids": [video]})
+            self.assertFalse(support(profile, {})["detected"])
+            self.assertTrue(support(profile, {"peripheral_camera": SimpleNamespace(value="on")})["detected"])
+            self.assertIsNone(support(profile, {"peripheral_camera": SimpleNamespace(value="off")}))
+            self.assertIsNone(support(detect({"model": model, "type_function_ids": [29-video]}), {}))
+        self.assertTrue(support(detect({"machine_type": 20023}), {})["legacy"])
+        self.assertIsNone(support(detect({"model": "Kobra 3"}), {}))
+        self.assertIsNone(support(detect({"machine_type": 20030, "model": "Kobra 2 Max"}), {}))
+
+    async def test_camera_order_is_explicit_and_never_automatically_retried(self):
+        from custom_components.anyprinthub.camera_session import prepare
+
+        self.api.token = "session"
+        self.http.request.side_effect = [response({"code": "200", "data": {}}), response({"code": 1, "data": {}})]
+        data = await self.api.camera_order("9")
+        self.assertEqual(self.http.request.call_count, 1)
+        self.assertEqual(self.http.request.call_args.kwargs["json"],
+                         {"order_id": 1001, "printer_id": 9, "shengwang_rtc_support": True})
+        self.assertEqual(await prepare(self.http, data, True, "fixture"), {"transport": "legacy_required"})
+        with self.assertRaises(ValueError):
+            await prepare(self.http, data, False, "fixture")
+        await self.api.camera_order("9", True)
+        self.assertEqual(self.http.request.call_args.kwargs["json"], {"order_id": 1001, "printer_id": 9})
+        self.api.profile = "web"
+        with self.assertRaises(CloudError):
+            await self.api.camera_order("9")
+        self.assertEqual(self.http.request.call_count, 2)
+
+    async def test_kinesis_viewer_restricts_endpoints_and_credentials(self):
+        from custom_components.anyprinthub.camera_session import prepare
+
+        token = dict(region="us-east-2", tmpSecretId="viewer", tmpSecretKey="fixture-only", sessionToken="sample")
+        domain = "example.kinesisvideo.us-east-2.amazonaws.com"
+        endpoints = [{"Protocol": proto, "ResourceEndpoint": proto.lower() + "://" + domain}
+                     for proto in ("WSS", "HTTPS")]
+
+        def replies():
+            return [response({"ChannelInfo": {"ChannelARN": "fixture-channel"}}),
+                    response({"ResourceEndpointList": endpoints}),
+                    response({"IceServerList": [dict(Uris=["turn:" + domain + ":443?transport=udp"],
+                                                     Username="fixture", Password="temporary")]})]
+
+        self.http.post.side_effect = replies()
+        view = await prepare(self.http, {"token": token}, True, "fixture")
+        self.assertEqual(view["transport"], "kinesis")
+        self.assertEqual(len(view["ice_servers"]), 2)
+        self.assertTrue(view["signaling_url"].startswith("wss://" + domain + "/?"))
+        self.assertIn("X-Amz-Expires=60", view["signaling_url"])
+        self.assertNotIn("fixture-only", json.dumps(view))
+        self.assertTrue(all(not call.kwargs["allow_redirects"] for call in self.http.post.call_args_list))
+        self.assertEqual(self.http.post.call_count, 3)
+        for endpoint in ("https://example.invalid", "https://user@" + domain, "https://" + domain + "/extra"):
+            endpoints[1]["ResourceEndpoint"] = endpoint
+            self.http.post.side_effect = replies()
+            with self.assertRaises(ValueError):
+                await prepare(self.http, {"token": token}, True, "fixture")
+        self.assertEqual(self.http.post.call_count, 9)
+        with self.assertRaises(ValueError):
+            await prepare(self.http, {"token": token}, False, "fixture")
+
     async def test_session_profiles_use_distinct_headers_and_limit_web_access(self):
         app = self.api.application
         android = app.headers("sample", "android", "fixture-phone")

@@ -4,6 +4,7 @@ import asyncio
 import sqlite3
 from pathlib import Path
 
+import aiohttp
 import voluptuous as vol
 from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
 from homeassistant.exceptions import HomeAssistantError
@@ -27,11 +28,14 @@ async def register_card(hass):
         path = Path(__file__).with_name("anyprinthub-card.js")
         await hass.http.async_register_static_paths([
             StaticPathConfig(URL, str(path), cache_headers=False),
+            *(StaticPathConfig("/anyprinthub-static/" + name, str(path.with_name(name)), cache_headers=False)
+              for name in ("viewer.js", "agora-4.24.4.js")),
             StaticPathConfig(HARDWARE_IMAGE, str(path.with_name("hardware.webp")), cache_headers=False),
         ])
         hass.http.register_view(UploadView())
         frontend.add_extra_js_url(hass, URL)
         websocket_api.async_register_command(hass, websocket_history)
+        websocket_api.async_register_command(hass, websocket_camera)
         websocket_api.async_register_command(hass, websocket_files)
         websocket_api.async_register_command(hass, websocket_spools)
         websocket_api.async_register_command(hass, websocket_ace)
@@ -62,6 +66,33 @@ def _control_target(hass, connection, msg, *, reading=False):
         connection.send_error(msg["id"], "not_found", "Printer unavailable")
         return None
     return entry, runtime, pid, authorized
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "anyprinthub/camera",
+    vol.Required("entity_id"): cv.entity_id,
+    vol.Required("revision"): vol.Match(r"^[0-9a-f]{32}$"),
+    vol.Required("confirmed"): bool,
+    vol.Optional("legacy", default=False): bool,
+})
+@websocket_api.async_response
+async def websocket_camera(hass, connection, msg):
+    """Reply only to the requesting admin. Never forward provider errors or raw order data."""
+    if not connection.user.is_admin:
+        connection.send_error(msg["id"], "unauthorized", "Administrator required")
+        return
+    target = _control_target(hass, connection, msg)
+    if not target:
+        return
+    _, runtime, pid, authorize = target
+    try:
+        session = await runtime.open_camera(
+            pid, msg["revision"], msg["legacy"], lambda: connection.user.is_admin and authorize()
+        )
+    except (CloudError, aiohttp.ClientError, OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        connection.send_error(msg["id"], "camera_unavailable", "Camera unavailable")
+        return
+    connection.send_result(msg["id"], session)
 
 
 @websocket_api.websocket_command({
@@ -105,7 +136,8 @@ async def websocket_spools(hass, connection, msg):
 @websocket_api.websocket_command({
     vol.Required("type"): "anyprinthub/files",
     vol.Required("entity_id"): cv.entity_id,
-    vol.Required("action"): vol.In(("cloud", "more", "directory", "preview", "detail", "review", "start",
+    vol.Optional("preview_job"): vol.All(str, vol.Length(min=1, max=48)),
+    vol.Required("action"): vol.In(("object", "cloud", "more", "directory", "preview", "detail", "review", "start",
                                     "begin", "inspect", "save", "progress", "abort", "delete_review", "delete")),
     vol.Optional("name"): vol.All(str, vol.Length(min=1, max=255)),
     vol.Optional("size"): int,

@@ -206,7 +206,9 @@ class Cloud:
         if not isinstance(body, dict):
             raise CloudError()
         code = body.get("code")
-        if type(code) is not int or code != 1:
+        camera_reply = (path == ORDER and isinstance(payload, dict) and payload.get("order_id") == 1001
+                        and type(code) in (str, int) and str(code) in ("0", "1", "200"))
+        if not camera_reply and (type(code) is not int or code != 1):
             denied = code in (401, "401") or (
                 path == LOGIN and type(code) is int and code == 0
                 and str(body.get("msg", "")).strip().casefold() != "request error"
@@ -284,7 +286,7 @@ class Cloud:
             if pid in selected and pid not in result:
                 result[pid] = {key: row[key] for key in (
                     "printer_id", "id", "print_status", "pause", "print_time", "remain_time",
-                    "progress", "curr_layer", "total_layers", "gcode_name", "gcode_id", "taskid", "img",
+                    "progress", "curr_layer", "total_layers", "gcode_name", "gcode_id", "file_id", "taskid", "img",
                     "create_time", "start_time", "end_time", "material", "material_unit", "slice_param", "delete",
                     "print_speed_pct", "fan_speed_pct", "aux_fan_speed_pct", "box_fan_level", "print_speed_mode",
                 ) if key in row}
@@ -406,6 +408,14 @@ class Cloud:
         finally:
             await self._request(UNLOCK, payload={"id": reservation, "is_delete_cos": int(not claimed)})
         return claimed
+
+    async def camera_order(self, printer, legacy=False):
+        if self.profile not in ("android", "slicer"):
+            raise CloudError("invalid_auth")
+        payload = {"printer_id": int(printer), "order_id": 1001}
+        if not legacy:
+            payload["shengwang_rtc_support"] = True
+        return await self._request(ORDER, payload=payload)
 
     async def file_order(self, payload):
         if self.profile not in ("android", "slicer") or payload.get("order_id") not in (1, 101, 102, 103, 104):

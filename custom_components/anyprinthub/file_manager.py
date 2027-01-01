@@ -54,6 +54,8 @@ class FileManager:
         self.deletions = {}
         self.transfer = None
         self.cooldown = {}
+        self.objects = {}
+        self.upcoming = {}
         self.images = asyncio.Semaphore(3)
         self.timer = None
 
@@ -70,6 +72,8 @@ class FileManager:
         if self.transfer:
             await self.transfer.close()
         self.browsers.clear()
+        self.objects.clear()
+        self.upcoming.clear()
         if self.timer:
             self.timer.cancel()
 
@@ -226,6 +230,27 @@ class FileManager:
             finally:
                 self.deletions.pop(pid, None)
 
+    def job_preview(self, pid):
+        """One short-lived preview per printer, invalidated on a different route or job."""
+        rt = self.rt
+        job = rt.jobs.get(pid, {})
+        route = rt._routes.get(pid)
+        active = (pid in rt._busy and str(job.get("printer_id")) == pid and job.get("id")
+                  and pid not in rt._last_result and rt.profile(pid).model.technology == "fdm")
+        context = (route, str(job.get("id")), job.get("gcode_name"))
+        if not active:
+            self.objects.pop(pid, None)
+        elif self.objects.get(pid, {}).get("context") != context:
+            self.objects[pid] = {"context": context, "key": token(), "data": None}
+        pending = self.upcoming.get(pid)
+        if pending and (pending["expires"] < time.monotonic() or pending["route"] != route):
+            self.upcoming.pop(pid, None)
+        elif pending and active and context[2]:
+            self.upcoming.pop(pid, None)
+            if (pending["name"] == context[2] and str(job.get("file_id") or pending["file"]) == str(pending["file"])):
+                self.objects[pid]["data"] = pending["data"]
+        return self.objects.get(pid, {})
+
     async def transfer_action(self, identity, msg, authorize):
         action = msg["action"]
         pid = identity[1]
@@ -263,6 +288,16 @@ class FileManager:
         except (ValueError, OSError):
             await tx.close()
             raise
+        if msg.get("preview_job"):
+            try:
+                view = self.job_preview(pid)
+                if (not view or view["key"] != msg["preview_job"] or not item.get("_paths")
+                        or view["context"][2] != item["name"] or not authorize()):
+                    raise ValueError
+                view["data"] = item["_paths"]
+                return {"paths": view["data"]}
+            finally:
+                await tx.close()
         browser = Browser("upload", dict(rt._routes.get(pid) or {}), more=False)
         browser.items[tx.key] = item
         self.browsers[identity] = browser
@@ -272,6 +307,11 @@ class FileManager:
         rt = self.rt
         action = msg["action"]
         identity = owner, pid
+        if action == "object":
+            view = self.job_preview(pid)
+            if not view or view["key"] != msg.get("key"):
+                raise ValueError
+            return {"paths": view["data"]}
         if action in ("begin", "inspect", "save", "progress", "abort"):
             return await self.transfer_action(identity, msg, authorize)
         b = self.browsers.get(identity)
@@ -370,6 +410,10 @@ class FileManager:
                 self.cooldown[pid] = time.monotonic() + 90
                 rt._confirm(pid)
                 await rt.api.file_order(payload)
+                self.upcoming.pop(pid, None)
+                if b.source == "upload" and item.get("_paths"):
+                    self.upcoming[pid] = dict(route=route, name=item["name"], data=item["_paths"],
+                                              file=payload["data"]["file_id"], expires=time.monotonic()+300)
                 rt.rolls.remember(pid, item, payload)
                 return {"accepted": True}
 
@@ -383,7 +427,10 @@ class FileManager:
             b.review = None
             return dict(ticket=b.deletion[0], source=b.source, path=b.path, name=item["name"], size=item["size"])
         if action == "preview":
-            return {"image": await self.preview(pid, item, msg.get("small", True))}
+            result = {"image": await self.preview(pid, item, msg.get("small", True))}
+            if not msg.get("small", True) and item.get("_paths"):
+                result["paths"] = item["_paths"]
+            return result
         if action == "detail":
             b.review = b.selected = None
             try:

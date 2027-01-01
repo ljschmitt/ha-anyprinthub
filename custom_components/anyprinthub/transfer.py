@@ -8,7 +8,7 @@ import time
 from aiohttp import web
 from homeassistant.components.http import HomeAssistantView, KEY_HASS, KEY_HASS_USER
 
-from . import DOMAIN, files, gcode
+from . import DOMAIN, files, gcode, toolpath
 
 CHUNK = 512 * 1024
 
@@ -79,6 +79,9 @@ class Transfer:
             self.phase = "analyzing"
             result = await self.rt.hass.async_add_executor_job(gcode.analyze, self.fp, self.name, self.size, model)
             self.check()
+            if not result["reason"] and model.technology == "fdm":
+                result["_paths"] = await self.rt.hass.async_add_executor_job(toolpath.preview, self.fp, self.name)
+                self.check()
             self.phase = "ready"
             return result
 

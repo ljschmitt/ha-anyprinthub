@@ -69,7 +69,11 @@ HA checks the printer list again after 60 seconds per account, or 30 seconds dur
 - Tap the local model illustration for a larger view of the printer, firmware and available material slots. The card includes schematic artwork for supported models.
 - During an active print the card shows a zoomable preview when the cloud provides an image for that exact job. The **Print preview** image entity is unavailable without an unambiguous match. A previous job's image is never substituted based on the filename.
 - **Print history** shows the printer count reported by Anycubic on the left and locally saved jobs with a known outcome on the right. Counts can differ if the cloud no longer provides individual records. An empty view explains this case. **Older jobs** loads another twelve local entries. Tap a thumbnail to enlarge it. “≈” identifies a slicer estimate.
-- In the card editor select an existing HA camera under **Camera for live view**. Save and tap **Live view** to open it. The top right icon expands the view to the entire window. Live streaming depends on the camera integration. Closing the view or hiding the tab removes the camera component. Selecting a different printer in the editor clears the camera assignment. Without an assignment the live button stays hidden. Direct Anycubic camera startup via a printer command is not included.
+- **Printer camera** opens a preview for administrators with a recognized model, a video capability or detected camera and a connected cloud session. An explicitly absent camera stays hidden. A video capability alone does not confirm camera presence.
+- While idle the preview shows the printer. For direct prints from a local G-code file it shows extrusion paths once the job matches. Drag to rotate, use the mouse wheel to zoom or use arrow keys and +/−. Double-click or press Home to reset. The file manager also previews local files before printing. The simplified view may include support material.
+- For a print started elsewhere, choose **3D from local file** when the current job is known. Select the actual matching .gcode or .gcode.gz file. A matching name cannot verify identical contents. HA processes the file locally and keeps the preview in memory. A missing preview falls back to the print image or an icon. No files are requested from the printer.
+- Only **Start live view** sends a camera command via Anycubic. The browser receives video over Agora or, on the Kobra 2 Max, also Kinesis. The bundled Agora module loads on demand. **Start legacy mode** and **Reconnect** each issue a new camera command. Check HTTPS and browser WebRTC support if the stream fails. Use the top-right button to expand the view. Closing the view, switching printers or hiding the tab stops playback. The card requests no microphone or webcam access.
+- Optionally select an existing HA camera in the card editor under **Camera for live view**. **HA camera** or **Live view** opens it independently of the printer camera. Changing printers in the editor clears this assignment.
 
 ### Local print history
 
@@ -169,7 +173,7 @@ Open **Files → Cloud** and select or drop a print-ready `.gcode` or `.gcode.gz
 
 ### Alpha print controls
 
-Three HA buttons per printer provide pause, resume and cancel. They are **disabled by default**. Once enabled, pressing one can change or cancel a real print. Use only in a supervised test environment. V2 checks printer identity, project and state again before sending an order. Failed orders are never retried automatically. Check the actual state on the printer. Tests use simulated cloud responses. Native camera sessions and a separate panel remain planned.
+Three HA buttons per printer provide pause, resume and cancel. They are **disabled by default**. Once enabled, pressing one can change or cancel a real print. Use only in a supervised test environment. V2 checks printer identity, project and state again before sending an order. Failed orders are never retried automatically. Check the actual state on the printer. Tests use simulated cloud responses. Native camera hardware validation and a separate panel remain pending.
 
 ### Connection diagnostics
 

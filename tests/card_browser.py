@@ -6,6 +6,150 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 
+def native_camera(browser, script):
+    """Run the actual viewer with synthetic video and isolated signaling peers."""
+    page = browser.new_page(viewport={"width": 320, "height": 660})
+    page.set_default_timeout(4500)
+    errors = []
+    page.on("pageerror", lambda e: errors.append(e.name))
+    page.route("**/*", lambda route: route.abort())
+    page.route("https://example.test/", lambda route: route.fulfill(content_type="text/html", body="<body></body>"))
+    page.goto("https://example.test/")
+    base = Path("custom_components/anyprinthub")
+    page.route("**/viewer.js", lambda route: route.fulfill(content_type="text/javascript", path=base / "viewer.js"))
+    page.route("**/agora-4.24.4.js", lambda route: route.fulfill(
+        content_type="text/javascript", body="export default window.sdk;"))
+    page.add_script_tag(content=script, type="module")
+    page.wait_for_function("() => !!customElements.get('anyprinthub-card')")
+    page.evaluate("""() => {
+      window.card = document.createElement('anyprinthub-card');
+      document.body.append(card);
+      card.setConfig({entity:"sensor.test"});
+      window.calls = [];
+      window.next = "agora";
+      window.leaves = 0;
+      window.track = () => {
+        const canvas = document.createElement('canvas');
+        const context = canvas.getContext("2d");
+        const stream = canvas.captureStream(10);
+        setTimeout(() => context.fillRect(0,0,20,20),100);
+        return stream.getVideoTracks()[0];
+      };
+      window.sdk = {setLogLevel(){},disableLogUpload(){},createClient:() => ({
+        on(name,cb){this[name]=cb;}, removeAllListeners(){}, async leave(){leaves++;},
+        setEncryptionConfig(mode,key,salt){if(mode!=="aes-128-gcm2" || salt.length!==32)throw Error();},
+        async join(){window.client=this;}, remoteUsers:[{uid:7,hasVideo:true},{uid:5,hasVideo:true}],
+        async subscribe(user,type){
+          if(user.uid!==5 || type!=="video") throw Error();
+          return {getMediaStreamTrack:track,stop(){}};
+        }
+      })};
+      window.WebSocket = class extends EventTarget {
+        constructor(){super(); window.sock=this; this.sent=[]; setTimeout(()=>this.dispatchEvent(new Event('open')),10);}
+        close(){this.closed=true;}
+        send(payload){this.sent.push(JSON.parse(payload).action);}
+        receive(type,body) {this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({
+          messageType:type,messagePayload:btoa(JSON.stringify(body))})}));}
+      };
+      window.RTCPeerConnection = class extends EventTarget {
+        constructor(){super(); window.peer=this;}
+        close(){this.closed=true;}
+        addTransceiver(type,opts){if(type!=="video"||opts.direction!=="recvonly")throw Error();}
+        async createOffer(){return {type:"offer"};}
+        async setLocalDescription(d){this.localDescription=d;
+          this.dispatchEvent(Object.assign(new Event("icecandidate"),{candidate:{}}));}
+        async setRemoteDescription(d){this.remoteDescription=d;}
+        async addIceCandidate(){if (!this.remoteDescription) throw Error();
+          this.dispatchEvent(Object.assign(new Event("track"),{track:track()}));}
+      };
+      window.show = (admin=true,model="Kobra X",revision="one") => {
+        card.hass={language:model==="Kobra X"?"de":"en",user:{is_admin:admin},
+          states:{"sensor.test":{entity_id:"sensor.test",state:"online",attributes:{
+            anyprinthub:true,device_profile:{model,technology:"fdm",online:true},
+            native_camera:{revision,legacy:model==="Kobra 2 Max"}}}},
+          callWS:async msg=>{
+            calls.push(msg);
+            if(next==="delayed")return new Promise(resolve=>window.finish=resolve);
+            return {transport:next,printer_uid:5,encryption_mode:"AES_128_GCM2",encryption_kdf_salt:btoa("x".repeat(32))};
+          }};
+      };
+      show(false);
+    }""")
+    assert page.locator("button.camera").count() == 0
+    page.evaluate("show()")
+    button = page.locator("button.camera")
+    modal = page.locator("dialog")
+    play = modal.locator("button.play")
+    page.evaluate("""() => {
+      const current = card.source.states["sensor.test"];
+      window.ordinary = card.source;
+      const coords=[];
+      for(let z=0;z<20;z+=.5) {
+        coords.push(0,0,z,40,0,z, 40,0,z,40,25,z, 40,25,z,0,25,z, 0,25,z,0,0,z);
+      }
+      const paths=btoa(String.fromCharCode(...new Uint8Array(new Float32Array(coords).buffer)));
+      window.objectRequests=0;
+      card.hass={...ordinary,states:{"sensor.test":{...current,attributes:{...current.attributes,
+        job_name:"Fixture.gcode",job_state:"printing",native_camera:{revision:"one",job:"object"}}}},
+        callWS:async msg=>{
+          if(msg.type!=="anyprinthub/files" || msg.action!=="object")throw Error();
+          objectRequests++;return {paths};
+        }};
+    }""")
+    button.click()
+    canvas = modal.locator("canvas.pathView")
+    canvas.wait_for()
+    page.wait_for_function("() => card.shadowRoot.querySelector('canvas').width !== 300")
+    before = canvas.evaluate("el=>el.toDataURL()")
+    canvas.press("ArrowRight")
+    page.wait_for_function("img=>card.shadowRoot.querySelector('canvas').toDataURL()!==img", arg=before)
+    assert page.evaluate("objectRequests===1 && calls.length===0")
+    page.evaluate("card.hass=ordinary")
+    modal.get_by_text("Modellansicht").wait_for()
+    assert canvas.count() == 0
+    modal.locator("button.close").click()
+    button.click()
+    assert "Modellansicht" in modal.inner_text() and "Livebild starten" in modal.inner_text()
+    assert modal.evaluate("el=>el.scrollWidth <= el.clientWidth")
+    assert page.evaluate("calls.length") == 0
+    modal.locator("button.expand").click()
+    assert modal.evaluate("el=>el.classList.contains('full')")
+    play.click()
+    modal.locator('[data-state=live]').wait_for()
+    assert page.evaluate("calls.length===1 && calls[0].confirmed && !calls[0].legacy")
+    page.evaluate('client["connection-state-change"]("DISCONNECTED")')
+    modal.get_by_text("Erneut verbinden").wait_for()
+    assert page.evaluate("leaves===1 && calls.length===1")
+    play.click()
+    modal.locator('[data-state=live]').wait_for()
+    page.evaluate('show(true,"Kobra 2 Max","two")')
+    assert page.evaluate("leaves===2") and modal.count() == 0
+    page.evaluate('next="legacy_required"')
+    button.click()
+    play.click()
+    modal.get_by_text("Start legacy mode").wait_for()
+    assert page.evaluate("calls.length===3")
+    page.evaluate('next="kinesis"')
+    play.click()
+    page.wait_for_function("() => window.sock?.sent.length===2")
+    assert page.evaluate("calls[3].legacy && sock.sent.join()==='SDP_OFFER,ICE_CANDIDATE'")
+    page.evaluate("""() => {
+      sock.receive("ICE_CANDIDATE",{candidate:"demo"});
+      sock.receive("SDP_ANSWER",{type:"answer"});
+    }""")
+    modal.locator('[data-state=live]').wait_for()
+    modal.locator("button.close").click()
+    assert page.evaluate("peer.closed && sock.closed")
+    page.evaluate('next="delayed"')
+    button.click()
+    play.click()
+    page.wait_for_function("() => !!window.finish")
+    page.evaluate("""() => {card.remove();finish({transport:"kinesis"});}""")
+    assert page.evaluate("peer.closed && sock.closed && calls.length===5")
+    assert not errors, errors
+    page.close()
+
+
 def main():
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel=os.getenv("BROWSER_CHANNEL"), headless=True)
@@ -586,6 +730,7 @@ def main():
             assert card.locator("button.model svg.machine").count() == 1
             assert page.evaluate("document.documentElement.scrollWidth <= 320")
         assert not errors, errors
+        native_camera(browser, script)
         browser.close()
         print("Card render, updates, offline, editor, duplicate load and narrow viewport passed")
 

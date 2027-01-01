@@ -35,6 +35,7 @@ const artwork = {
   save: "M4 3h12l4 4v14H4ZM8 3v6h7V3M8 20v-6h8v6",
   down: "M12 3v17m-7-7 7 7 7-7",
   up: "M12 21V4m-7 7 7-7 7 7",
+  play: "M7 4v16l13-8Z",
   stop: "M5 5h14v14H5Z",
   refill: "M3 11a9 9 0 0 1 16-5l2 3m0-5v5h-5M21 13a9 9 0 0 1-16 5l-2-3m0 5v-5h5",
   archive: "M3 4h18v5H3ZM5 9v11h14V9M10 13h4",
@@ -291,6 +292,96 @@ class AnyPrintHubEditor extends HTMLElement {
       }));
     };
   }
+}
+
+// Orthographic projection of sampled extrusion paths. No macros or printer instructions.
+function paths3D(parent, encoded, tr) {
+  const bytes = Uint8Array.from(atob(encoded), c=>c.charCodeAt(0));
+  if (!bytes.length || bytes.length%24 || bytes.length>32000*24) throw Error();
+  const data = new Float32Array(bytes.buffer);
+  const lo = [Infinity,Infinity,Infinity], hi = lo.map(x=>-x);
+  data.forEach((v,i)=>{
+    if (!Number.isFinite(v) || Math.abs(v)>8192) throw Error();
+    lo[i%3]=Math.min(lo[i%3],v);
+    hi[i%3]=Math.max(hi[i%3],v);
+  });
+  const mid = lo.map((v,i)=>(v+hi[i])/2);
+  const span = lo.map((v,i)=>hi[i]-v);
+  const size = Math.max(1,Math.hypot(...span));
+  const canvas = add(parent,"canvas");
+  canvas.className = "pathView";
+  canvas.tabIndex = 0;
+  canvas.setAttribute("aria-label",tr("3D-Druckvorschau. Ziehen oder Pfeiltasten zum Drehen, Doppelklick zum Zurücksetzen.",
+    "3D print preview. Drag or use arrow keys to rotate, double-click to reset."));
+  const ctx=canvas.getContext("2d");
+  let yaw=.62, tilt=.5, zoom=1, drag, frame;
+  function paint() {
+    frame = null;
+    const density=Math.min(2,window.devicePixelRatio || 1);
+    const w=canvas.width=Math.round(canvas.clientWidth*density), h=canvas.height=Math.round(canvas.clientHeight*density);
+    if (!w || !h) return;
+    const scale=zoom*Math.min(w*.92,h*1.04)/size;
+    const cx=Math.cos(yaw), sx=Math.sin(yaw), cy=Math.cos(tilt), sy=Math.sin(tilt);
+    function project(x,y,z) {
+      return [w/2+(x*cx-y*sx)*scale,h*.52+((x*sx+y*cx)*sy-z*cy)*scale];
+    }
+    const floor=-span[2]/2;
+    ctx.lineWidth=density*.7;
+    ctx.strokeStyle="#88b9d530";
+    ctx.beginPath();
+    for(let i=-5;i<=5;i++){
+      const n=size*i/10, edge=size*.5;
+      ctx.moveTo(...project(n,-edge,floor)); ctx.lineTo(...project(n,edge,floor));
+      ctx.moveTo(...project(-edge,n,floor)); ctx.lineTo(...project(edge,n,floor));
+    }
+    ctx.stroke();
+    const bands=Array.from({length:32},()=>new Path2D());
+    for (let i=0;i<data.length;i+=6) {
+      const x=data[i]-mid[0], y=data[i+1]-mid[1], z=data[i+2]-mid[2];
+      const u=data[i+3]-mid[0], v=data[i+4]-mid[1], t=data[i+5]-mid[2];
+      const depth=((x+u)*sx+(y+v)*cx)*cy+(z+t)*sy;
+      const path=bands[Math.max(0,Math.min(31,Math.floor(16+16*depth/size)))];
+      path.moveTo(...project(x,y,z));
+      path.lineTo(...project(u,v,t));
+    }
+    ctx.lineWidth=Math.max(1.25*density,Math.min(3*density,.55*scale));
+    ctx.lineCap="round";
+    bands.forEach((band,i)=>{
+      ctx.strokeStyle="hsl("+(206-i*.95)+" 75% "+(31+i*1.45)+"%)";
+      ctx.stroke(band);
+    });
+  }
+  const render=()=>{
+    tilt=Math.max(-1.5,Math.min(1.5,tilt));
+    zoom=Math.max(.6,Math.min(3,zoom));
+    if(!frame) frame=requestAnimationFrame(paint);
+  };
+  canvas.onpointerdown=e=>{
+    canvas.setPointerCapture(e.pointerId);
+    drag=[e.clientX,e.clientY,yaw,tilt];
+  };
+  canvas.onlostpointercapture=()=>{drag=null;};
+  canvas.onpointermove=e=>{
+    if(!drag) return;
+    yaw=drag[2]+(e.clientX-drag[0])*.012;
+    tilt=drag[3]+(e.clientY-drag[1])*.012;
+    render();
+  };
+  canvas.onwheel=e=>{e.preventDefault();zoom*=e.deltaY<0?1.12:.89;render();};
+  canvas.ondblclick=()=>{yaw=.62;tilt=.5;zoom=1;render();};
+  canvas.onkeydown=e=>{
+    if(!["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","+","-","Home"].includes(e.key))return;
+    e.preventDefault();
+    if(e.key==="Home") return canvas.ondblclick();
+    yaw+=e.key==="ArrowLeft"?-.15:e.key==="ArrowRight"?.15:0;
+    tilt+=e.key==="ArrowUp"?-.12:e.key==="ArrowDown"?.12:0;
+    zoom*=e.key==="+"?1.12:e.key==="-"?.89:1;
+    render();
+  };
+  const observer=new ResizeObserver(render);
+  observer.observe(canvas);
+  render();
+  return ()=>{observer.disconnect();cancelAnimationFrame(frame);canvas.remove();};
 }
 
 class AnyPrintHubCard extends HTMLElement {
@@ -728,7 +819,7 @@ class AnyPrintHubCard extends HTMLElement {
     modal.setAttribute("aria-label", title);
     const top = add(modal, "header");
     add(top, "strong", title);
-    if (action === "live" || action === "zoom") {
+    if (action === "live" || action === "native" || action === "zoom") {
       const expand = iconButton(top, "expand", tr("Vollbild", "Full screen"), () => {
         const full = modal.classList.toggle("full");
         expand.setAttribute("aria-pressed", String(full));
@@ -959,7 +1050,8 @@ class AnyPrintHubCard extends HTMLElement {
       if (symbol) b.prepend(icon(symbol));
       return b;
     };
-    const reset = () => { body.replaceChildren(); body.scrollTop=0; };
+    let clearPaths;
+    const reset = () => { clearPaths?.(); clearPaths=null; body.replaceChildren(); body.scrollTop=0; };
     const run = async (action,data,done) => {
       reset();
       const p=add(body,"p",tr("Wird geladen …","Loading …"));
@@ -1004,8 +1096,16 @@ class AnyPrintHubCard extends HTMLElement {
       try {
         const key=item.key+small;
         if (!cache.has(key)) cache.set(key,request("preview",{key:item.key,small}));
-        const {image}=await cache.get(key);
-        if (!box.isConnected || !image) return;
+        const {image,paths}=await cache.get(key);
+        if (!box.isConnected) return;
+        if (paths && !small) {
+          box.replaceChildren();
+          box.classList.add("objectPreview");
+          clearPaths=paths3D(box,paths,tr);
+          add(box,"small",tr("3D · Drehen","3D · Rotate"));
+          return;
+        }
+        if (!image) return;
         box.replaceChildren();
         const img=add(box,"img");
         img.alt=""; img.src="data:image/png;base64,"+image;
@@ -1028,7 +1128,7 @@ class AnyPrintHubCard extends HTMLElement {
       tx.controller.abort();
       if(tx.key) await request("abort",{key:tx.key}).catch(()=>{});
     };
-    this.modal.onDismiss=()=>{void discard();};
+    this.modal.onDismiss=()=>{clearPaths?.();void discard();};
     const backCloud=()=>{discard().then(cloud);};
     const meter=(name,text,tx)=>{
       reset();
@@ -1114,15 +1214,7 @@ class AnyPrintHubCard extends HTMLElement {
         const result=await request("begin",{name:file.name,size:file.size});
         tx.key=result.key;
         if(transfer!==tx){await request("abort",{key:tx.key});return;}
-        for(let offset=0;offset<file.size;){
-          const block=file.slice(offset,offset+524288);
-          const response=await this.source.fetchWithAuth("/api/anyprinthub/transfer",{method:"POST",
-            headers:{"X-Transfer":tx.key,"X-Offset":String(offset),"Content-Type":"application/octet-stream"},
-            body:block,signal:tx.controller.signal});
-          if(!response.ok || (await response.json()).received!==offset+block.size) throw Error();
-          offset+=block.size;
-          update(offset);
-        }
+        await this.stageFile(file,tx.key,tx.controller.signal,update);
         update(file.size,"analyzing");
         const item=await request("inspect",{key:tx.key});
         const detail=await request("detail",{key:tx.key});
@@ -1391,6 +1483,215 @@ class AnyPrintHubCard extends HTMLElement {
       validate();
     };
     cloud();
+  }
+
+  async stageFile(file, key, signal, update) {
+    for(let offset=0;offset<file.size;){
+      const block=file.slice(offset,offset+524288);
+      const response=await this.source.fetchWithAuth("/api/anyprinthub/transfer",{method:"POST",
+        headers:{"X-Transfer":key,"X-Offset":String(offset),"Content-Type":"application/octet-stream"},
+        body:block,signal});
+      if(!response.ok || (await response.json()).received!==offset+block.size) throw Error();
+      offset+=block.size;
+      update(offset);
+    }
+  }
+
+  nativeView(tr, device, option) {
+    const entity_id = this.config.entity;
+    const body = this.openView("native", tr("Druckerkamera","Printer camera"), tr);
+    const modal = this.modal;
+    modal.origin = "button.camera";
+    const stage = add(body,"div");
+    stage.className = "screen";
+    const caption = add(stage,"span");
+    const panel = add(body,"section");
+    const line = add(panel,"div");
+    line.append(icon("camera"));
+    add(line,"b",device.model);
+    const status = add(panel,"p");
+    status.role = "status";
+    const start = iconButton(panel,"play","",() => void begin());
+    let control, timer, video, legacy = false;
+    const canUse = state => this.modal === modal && this.config.entity === entity_id &&
+      this.source.user?.is_admin === true && state?.state === "online" &&
+      state.attributes.native_camera?.revision === option.revision;
+    modal.onState = state => {
+      if (!canUse(state)) { this.dismiss(); return; }
+      if (option.job !== state.attributes.native_camera.job ||
+          (!option.job && (state.attributes.job_state !== this.last?.attributes.job_state ||
+            state.attributes.work_state !== this.last?.attributes.work_state))) {
+        option = state.attributes.native_camera;
+        cache = null;
+        if (!control || control.signal.aborted) queueMicrotask(() => { if (this.modal===modal) void poster(); });
+      }
+    };
+    const stop = () => {
+      clearTimeout(timer);
+      control?.abort();
+      if (video) {
+        video.srcObject?.getTracks().forEach(track => track.stop());
+        video.srcObject = null;
+        video.remove();
+        video = null;
+      }
+    };
+    let dispose, cache, reading;
+    const request = (action,data) => this.source.callWS({type:"anyprinthub/files",entity_id,action,...data});
+    const cleanup = () => {
+      dispose?.();
+      dispose = null;
+      reading?.abort();
+      reading = null;
+      panel.querySelector(".chooseModel")?.remove();
+    };
+    const close = () => { if(this.modal === modal) this.dismiss(); };
+    const connection = this.source.connection;
+    connection?.addEventListener?.("disconnected",close);
+    window.addEventListener("pagehide",close);
+    modal.onDismiss = () => {
+      connection?.removeEventListener?.("disconnected",close);
+      window.removeEventListener("pagehide",close);
+      cleanup();
+      stop();
+    };
+    const poster = async () => {
+      cleanup();
+      const state = this.source.states[entity_id];
+      const active = (option.job || state.attributes.job_state || state.attributes.work_state==="busy") &&
+        !["finished","cancelled","failed"].includes(state.attributes.job_state);
+      const job = active && this.shadowRoot.querySelector("button.zoom img");
+      const picture = job ? job.cloneNode() : active ? icon("cube") : printerArt(device);
+      picture.classList.add("poster");
+      if (job) picture.onerror = () => picture.replaceWith(icon("cube"));
+      stage.replaceChildren(picture,caption);
+      caption.textContent = active ? tr("Druckvorschau","Print preview") : tr("Modellansicht","Model preview");
+      stage.dataset.state = "idle";
+      if (!active || !option.job) return;
+      const task = reading = new AbortController();
+      const draw = paths => {
+        if (task.signal.aborted || !paths) return;
+        stage.replaceChildren(caption);
+        dispose = paths3D(stage,paths,tr);
+        caption.textContent = tr("3D · Ziehen zum Drehen","3D · Drag to rotate");
+        cache = paths;
+      };
+      try {
+        const paths = cache || (await request("object",{key:option.job})).paths;
+        if (paths) { draw(paths); return; }
+      } catch { /* Local file selection remains available. */ }
+      if (task.signal.aborted) return;
+      const pick = iconButton(panel,"upload",tr("G-Code für 3D-Vorschau auswählen","Choose G-code for 3D preview"),()=>file.click());
+      pick.className="chooseModel";
+      pick.append(tr("3D aus lokaler Datei","3D from local file"));
+      const file = document.createElement("input");
+      file.type="file";
+      file.accept=".gcode,.gcode.gz";
+      file.onchange = async () => {
+        const source = file.files?.[0];
+        if (!source || task.signal.aborted) return;
+        file.value = "";
+        if (!source.size || source.size>104857600 || !/\.gcode(?:\.gz)?$/i.test(source.name) ||
+            (state.attributes.job_name && state.attributes.job_name!==source.name)) {
+          status.textContent = tr("Bitte wähle den gleichnamigen G-Code bis 100 MiB.","Select the matching G-code file up to 100 MiB.");
+          return;
+        }
+        let key;
+        pick.disabled = true;
+        status.textContent = tr("3D-Vorschau wird lokal in HA erstellt …","Building 3D preview locally in HA …");
+        try {
+          ({key}=await request("begin",{name:source.name,size:source.size}));
+          await this.stageFile(source,key,task.signal,()=>{});
+          if (task.signal.aborted) return;
+          const result = await request("inspect",{key,preview_job:option.job});
+          if (task.signal.aborted) return;
+          draw(result.paths);
+          pick.remove();
+          status.textContent = tr("Lokale Vorschau · Start öffnet die Druckerkamera.","Local preview · Start opens the printer camera.");
+        } catch {
+          if (!task.signal.aborted) status.textContent = tr("Keine passenden Druckbahnen gefunden.","No matching toolpaths found.");
+        } finally {
+          if (key) await request("abort",{key}).catch(()=>{});
+          pick.disabled = false;
+        }
+      };
+    };
+    const action = (text,key) => {
+      start.hidden = false;
+      if (key !== "stop") start.onclick = () => void begin();
+      start.disabled = false;
+      start.title = text;
+      start.setAttribute("aria-label",text);
+      start.replaceChildren(icon(key),text);
+    };
+    poster();
+    status.textContent = (option.detected ? tr("Kamera erkannt.","Camera detected.") :
+      tr("Kamerastatus unbekannt.","Camera status unknown.")) + " " +
+      tr("Start öffnet die Kamera am Drucker über die Cloud.","Start opens the printer camera via the cloud.");
+    action(tr("Livebild starten","Start live view"),"play");
+    const begin = async () => {
+      if (start.disabled || document.hidden || !canUse(this.source.states[entity_id])) return;
+      stop();
+      cleanup();
+      control = new AbortController();
+      const {signal} = control;
+      start.disabled = true;
+      start.hidden = true;
+      modal.querySelector("button.close").focus();
+      const fail = () => {
+        if (signal.aborted) return;
+        stop();
+        poster();
+        status.textContent = tr("Kein Livebild. Prüfe Kamera und Verbindung.","No video. Check the camera and connection.");
+        action(tr("Erneut verbinden","Reconnect"),"refill");
+      };
+      const wait = (text,ms) => {
+        clearTimeout(timer);
+        timer = setTimeout(fail,ms);
+        status.textContent = text;
+        caption.textContent = tr("Verbinden …","Connecting …");
+        stage.dataset.state = "loading";
+      };
+      const playing = () => {
+        if (signal.aborted) return;
+        clearTimeout(timer);
+        stage.dataset.state = "live";
+        caption.textContent = "Live";
+        status.textContent = "";
+        action(tr("Livebild beenden","Stop live view"),"stop");
+        start.onclick = () => this.dismiss();
+      };
+      wait(tr("Kamera wird geöffnet …","Opening camera …"),38000);
+      try {
+        const {connect} = await import("/anyprinthub-static/viewer.js");
+        if (signal.aborted || document.hidden || !canUse(this.source.states[entity_id])) return;
+        const session = await this.source.callWS({type:"anyprinthub/camera", entity_id,
+          confirmed:true, legacy, revision:option.revision});
+        if (signal.aborted) return;
+        if (session.transport === "legacy_required" && option.legacy && !legacy) {
+          stop();
+          poster();
+          legacy = true;
+          status.textContent = tr("Diese Firmware benötigt eventuell den älteren Kameramodus.",
+            "This firmware may require the older camera mode.");
+          action(tr("Älteren Modus starten","Start legacy mode"),"play");
+          return;
+        }
+        video = document.createElement("video");
+        video.muted = video.autoplay = video.playsInline = true;
+        video.onplaying = playing;
+        video.onerror = fail;
+        stage.replaceChildren(video,caption);
+        wait(tr("Warte auf das erste Bild …","Waiting for video …"),22000);
+        const recover = active => {
+          if (signal.aborted) return;
+          if (active) wait(tr("Verbindung wird wiederhergestellt …","Reconnecting …"),12000);
+          else if (video.readyState >= 2 && !video.paused) playing();
+        };
+        video.onwaiting = () => recover(true);
+        await connect(session,video,signal,fail,recover);
+      } catch { fail(); }
+    };
   }
 
   async liveView(tr) {
@@ -1866,6 +2167,37 @@ class AnyPrintHubCard extends HTMLElement {
         dialog li { gap:9px; }
       }
       dialog.full { width:100vw; height:100dvh; max-height:100dvh; border-radius:0; margin:0; }
+      dialog[data-action=native] .view { display:flex; flex-direction:column; padding:0; flex:1; }
+      .screen { position:relative; display:grid; place-items:center; background:radial-gradient(ellipse at 50% 70%,#27384a,#0c1521);
+        aspect-ratio:16/9; width:100%; min-height:100px; color:#e7f2ff; overflow:hidden; }
+      .screen > svg,.screen > img { position:absolute; width:76%; height:76%; object-fit:contain; }
+      .fileHero.objectPreview { position:relative; background:#142235; min-height:96px; }
+      .fileHero.objectPreview small { position:absolute; bottom:0; color:white; background:#0b1528ad; pointer-events:none; }
+      .pathView { width:100%; height:100%; position:absolute; inset:0; cursor:grab; touch-action:none; }
+      .pathView:active { cursor:grabbing; }
+      .screen > span { z-index:1; pointer-events:none; }
+      dialog .view button.chooseModel { display:flex; align-items:center; justify-content:center; gap:8px;
+        min-height:40px; font-size:.9rem; }
+      dialog .view .chooseModel svg { width:19px; }
+      .screen > video { position:absolute; width:100%; height:100%; object-fit:contain; background:#070b12; }
+      .screen > span { position:absolute; left:12px; top:12px; font-size:.75rem; font-weight:600; color:white;
+        background:#0b1528de; padding:5px 10px; border-radius:14px; display:flex; gap:6px; align-items:center; }
+      .screen[data-state=live] > span::before,.screen[data-state=loading] > span::before {
+        content:""; width:8px; height:8px; border-radius:50%; background:#4be5ac; }
+      .screen[data-state=loading] > span::before { background:none; border:2px solid #ffffff44; border-top-color:white;
+        animation:aph-spin 1s linear infinite; }
+      @keyframes aph-spin { to { transform:rotate(360deg); } }
+      @media (prefers-reduced-motion:reduce) { .screen[data-state=loading] > span::before { animation:none; } }
+      dialog.full .screen { flex:1 1 auto; aspect-ratio:auto; }
+      dialog[data-action=native] section { padding:14px 18px max(16px,env(safe-area-inset-bottom)); }
+      dialog[data-action=native] section div { display:flex; align-items:center; gap:8px; }
+      dialog[data-action=native] section div svg { color:var(--primary-color,#1688ab); width:20px; }
+      dialog[data-action=native] section p { margin:7px 0 4px; line-height:1.45; }
+      dialog[data-action=native] button.play:not([hidden]) { display:flex; justify-content:center; align-items:center;
+        min-height:44px; gap:9px; font-weight:600; border-radius:12px; color:white; background:#096d87; }
+      dialog[data-action=native] button.play[hidden] { display:none; }
+      dialog[data-action=native] button.play svg { width:20px; }
+      .actions .camera { background:color-mix(in srgb,var(--primary-color,#1688ab) 12%,transparent); }
       dialog.full header { padding-top:max(8px,env(safe-area-inset-top)); }
       dialog[data-action=live] .view, dialog[data-action=zoom] .view {
         display:grid; place-items:center; min-height:0; flex:1 1 auto; padding:0; }
@@ -2072,15 +2404,17 @@ class AnyPrintHubCard extends HTMLElement {
         const button = iconButton(actions, symbol, text, callback);
         button.append(document.createTextNode(text));
       };
+      const native = on && a.native_camera?.revision && this.source.user?.is_admin === true;
+      if (native) action("camera",tr("Druckerkamera","Printer camera"),() => this.nativeView(tr,device,a.native_camera));
       if (/^camera\.[a-z0-9_]+$/.test(camera))
-        action("live", tr("Livebild","Live view"), () => this.liveView(tr));
+        action("live", native ? tr("HA-Kamera","HA camera") : tr("Livebild","Live view"), () => this.liveView(tr));
       if (this.source.user?.is_admin !== false)
         action("files", tr("Dateien","Files"), () => this.fileView(tr));
       if (device.technology==="fdm" && this.source.user?.is_admin!==false)
         action("reel",tr("Spulen","Spools"),()=>this.spoolView(tr));
       action("history", tr("Druckverlauf", "Print history"), () => this.historyView(tr, states, number));
     }
-    if (focusButton && ["model","zoom","history","live","files","reel"].includes(focusButton))
+    if (focusButton && ["model","zoom","history","live","camera","files","reel"].includes(focusButton))
       card.querySelector("button."+focusButton)?.focus({preventScroll:true});
     const groups = on ? a.filament : null;
     if (on) {

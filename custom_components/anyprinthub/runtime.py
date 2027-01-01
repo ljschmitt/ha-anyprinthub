@@ -23,7 +23,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import async_call_later
 
-from . import DOMAIN, ace, cooldowns, hardware, spools, storage
+from . import DOMAIN, ace, camera_session, cooldowns, hardware, spools, storage
 from .ca_store import CACHE_FILENAME, CONSENT_VERSION, valid_cache
 from .capabilities import Profile, detect
 from .models import KOBRA_X, model_number
@@ -103,6 +103,8 @@ class Runtime:
         self._snapshots = {}
         self._hardware = {}
         self._hardware_views = {}
+        self._camera_views = {}
+        self._opening = set()
         self._hardware_pending = {}
         self._hardware_readback = {}
         self._hardware_feedback = {}
@@ -522,6 +524,8 @@ class Runtime:
         self._busy = busy
         self.jobs = jobs
         self.values = fresh
+        for pid in self.entry.data["printers"]:
+            self.files.job_preview(pid)
         for pid, pending in self._hardware_pending.items():
             if pending[3] > time.monotonic():
                 self._confirm(pid)
@@ -615,6 +619,47 @@ class Runtime:
             for key in list(values):
                 if key != "printer_online":
                     del values[key]
+
+    def camera_view(self, pid):
+        profile, values = self.profile(pid), self.current(pid)
+        route = self._routes.get(pid)
+        option = camera_session.support(profile, values)
+        if (not option or self._closed or self.cloud_status != "connected"
+                or self.api.profile not in ("android", "slicer") or self.api.token != self.entry.data.get("token")
+                or not route or not route.get("key") or _value(values, "printer_online") != "on"):
+            self._camera_views.pop(pid, None)
+            return {}
+        context = (route, profile.model, option.copy())
+        last = self._camera_views.get(pid)
+        if not last or last[0] != context:
+            self._camera_views[pid] = context, uuid4().hex
+        return dict(option, revision=self._camera_views[pid][1])
+
+    async def open_camera(self, pid, revision, legacy, authorize):
+        """One explicit start per action. Do not retain viewer credentials."""
+        def check():
+            view = self.camera_view(pid)
+            if (not authorize() or not view or revision != view["revision"] or legacy and not view["legacy"]):
+                raise ValueError
+            return view
+
+        if pid in self._opening or self._lock.locked():
+            raise ValueError
+        self._opening.add(pid)
+        try:
+            async with asyncio.timeout(35):
+                async with self._lock:
+                    view = check()
+                    channel = self._routes[pid]["key"]
+                    data = await self.api.camera_order(pid, legacy)
+                check()
+                result = await camera_session.prepare(self.session, data, view["legacy"], channel)
+                check()
+                if legacy and result["transport"] == "legacy_required":
+                    raise ValueError
+                return result
+        finally:
+            self._opening.discard(pid)
 
     def hardware_view(self, pid):
         """Stable confirmation tied to one printer, one job and one set of choices."""
@@ -1113,6 +1158,11 @@ class Runtime:
             status, attrs = project(current)
             self.rolls.decorate(pid, attrs)
             attrs["device_profile"] = profile.describe(current, attrs, status == "online")
+            if camera := self.camera_view(pid):
+                preview = self.files.job_preview(pid)
+                if preview:
+                    camera["job"] = preview["key"]
+                attrs["native_camera"] = camera
             if status == "online":
                 if controls := self.ace_view(pid):
                     attrs["ace_control"] = controls
