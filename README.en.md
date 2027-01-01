@@ -51,6 +51,11 @@ Startup only checks the local cache. Revisit options if it is missing or damaged
 
 ## Print assistant and firmware
 
+- **Remaining time** uses the reported value first, then a slicer estimate or elapsed time and progress. Derived values show ≈ and their source. Paused jobs have no finish time.
+- **Print queue** appears on supported printers. Admins can read the current list on demand. Queue names stay out of sensors and diagnostic exports.
+- **Safeguards** lists reported switches. **Query AI status** sends 1242 once and waits for MQTT without starting the camera. Supported devices offer spaghetti and foreign object detection, sensitivity and automatic pause for spaghetti. **Refill** is specific to each ACE. **Flush volume** appears only for reported values.
+- Changes are off by default. Enable them in AnyPrintHub’s MQTT options if needed. Admins with device access and active cloud and MQTT connections can review and confirm one change at a time. Safeguards and AI require an idle printer. Flush volume can also change during a verified print. Too little flushing may mix colors. Check the printer before taking further action if a change remains unconfirmed.
+
 Open **Print assistant** in the printer view to check reported filament, belt, lost step, AI and completion photo settings. “On” means monitoring is enabled. Faults appear separately. Lights are locked while AI control is reported. Heating phases show measured and target temperatures. Filament changes show the reported unit and channel. Each printer and up to two ACE units show firmware versions and progress, including read-only update entities.
 
 - **Dry** offers a slicer reference per ACE. Mixed materials use the lowest suggested temperature and then the shortest duration for a tie. Unknown loads suppress the suggestion. Check every spool's manufacturer instructions. Starting the dryer requires separate confirmation.

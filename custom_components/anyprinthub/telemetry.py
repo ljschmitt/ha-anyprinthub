@@ -182,9 +182,6 @@ def job_readings(data: dict, model: str, state=None, *, busy=False) -> dict[str,
             continue
         if source.endswith("layer") and not value.is_integer():
             continue
-        if source == "remain_time" and value > 0:
-            eta = datetime.now(UTC) + timedelta(minutes=value)
-            values["job_eta"] = Reading(eta.isoformat(timespec="seconds"))
         if source == "print_time" and model == S1_MAX:
             value /= 60
         values[target] = Reading(str(value), "min" if source.endswith("time") else None)
@@ -201,7 +198,37 @@ def job_readings(data: dict, model: str, state=None, *, busy=False) -> dict[str,
     if state in (*PRINT_STATES.values(), "paused", "failed"):
         values["job_state"] = Reading(state)
         values["job_phase"] = Reading(state)
+    if state in ACTIVE and progress != 100:
+        forecast(values, data, progress)
     return values
+
+
+def forecast(values, data, progress):
+    """Use one job snapshot only. Never extrapolate during the first few layers."""
+    elapsed = _number(getattr(values.get("job_time_elapsed"), "value", None))
+    left = _number(getattr(values.get("job_time_remaining"), "value", None))
+    total = next((v / 60 for key in ("estimate_seconds", "estimate")
+                  if (v := _number(data.get(key))) and 0 < v <= 90 * 86400), None)
+    source = "reported"
+    if left and total and left > 3 * total:
+        # Some projects report seconds in the minutes field. Require a plausible fit.
+        left = left / 60 if left / 60 <= total * 1.25 else None
+        source = "converted"
+    if not left or left > 90 * 1440:
+        values.pop("job_time_remaining", None)
+        if elapsed is None:
+            return
+        if total and total > elapsed:
+            left, source = total - elapsed, "slicer"
+        elif progress is not None and 5 <= progress < 100 and elapsed >= 2:
+            left, source = elapsed * (100 - progress) / progress, "progress"
+        else:
+            return
+    if 0 < left <= 90 * 1440:
+        values["job_time_remaining"] = Reading(str(round(left, 3)), "min")
+        values["job_eta_source"] = Reading(source)
+        eta = datetime.now(UTC) + timedelta(minutes=left)
+        values["job_eta"] = Reading(eta.isoformat(timespec="seconds"))
 
 
 def _light_report(data, model):

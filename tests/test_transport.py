@@ -515,6 +515,56 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
             await self.api.ace_control("5", "stop", 0, {})
         self.assertEqual(self.http.request.call_count, 8)
 
+    async def test_preference_and_queue_transport(self):
+        from custom_components.anyprinthub import controls
+        self.api.token = "session"
+        self.http.request.side_effect = [
+            response({"code": 1, "data": {"list": [{"name": "item", "progress": 0, "private": "ignored"}]}}),
+            response({"code": 1}), response({"code": 1})]
+        self.assertEqual(controls.queue_view(await self.api.queue("5"), "5"),
+                         {"items": [{"name": "item", "progress": 0}], "more": False})
+        await self.api.preference("5", 1242)
+        await self.api.preference("5", *controls.command("flush", {"flush": 0}, "flush", 600))
+        queue, query, send = self.http.request.call_args_list
+        self.assertEqual(queue.args[0], "GET")
+        self.assertTrue(queue.args[1].endswith("/farm/device/bulkProjectList"))
+        self.assertEqual(queue.kwargs["params"], {"printer_id": "5"})
+        self.assertEqual(query.kwargs["json"], {"order_id": 1242, "printer_id": 5})
+        self.assertEqual(send.kwargs["json"], {"order_id": 1254, "printer_id": 5, "data": {"flush_volume": 600}})
+        with self.assertRaises(ValueError):
+            controls.queue_view({"list": [{"printer_id": 6}]}, "5")
+        for bad in (-10, True, 21, 0, 610, "30", 10.0):
+            with self.assertRaises(ValueError):
+                controls.command("flush", {"flush": 0}, "flush", bad)
+        with self.assertRaises(ValueError):
+            controls.command("assist", {"refill": True}, "refill", False)
+        data = {"status": 3, "sensitivity_level": [0, 2, 0], "notice_type": [0, 2, 0]}
+        values, safe = controls.ai_view(data)
+        self.assertTrue(safe)
+        self.assertFalse(values["pause"])
+        self.assertEqual(controls.command("ai", values, "foreign_level", 1),
+                         (1243, {"ai_settings": {**data, "sensitivity_level": [1, 2, 0], "type": 2, "count": 60}}))
+        for future in ({"status": 7}, {"status": 11}, {"future": True}, {"sensitivity_level": [3]},
+                       {"notice_type": [0, 2, 1]}, {"notice_type": None}):
+            state, safe = controls.ai_view({**data, **future})
+            self.assertTrue(state["spaghetti"])
+            self.assertFalse(safe)
+
+    def test_forecast_does_not_mix_jobs_or_project_units(self):
+        from custom_components.anyprinthub import controls
+        job = {"id": 8, "taskid": 9, "print_status": 1, "progress": 25, "print_time": 10}
+        project = {"id": 7, "estimate_seconds": 3600, "flush_volume": 0}
+        controls.supplement(job, {"_project": project})
+        self.assertNotIn("flush_volume", job)
+        self.assertEqual(job_readings(job, "")["job_eta_source"].value, "progress")
+        controls.supplement(job, {"_project": dict(project, id=9)})
+        for remain, source, result in [(None, "slicer", 50), (25, "reported", 25), (3000, "converted", 50)]:
+            view = job_readings(dict(job, remain_time=remain), "")
+            self.assertEqual(view["job_eta_source"].value, source)
+            self.assertEqual(float(view["job_time_remaining"].value), result)
+        for inactive in ({"pause": 1}, {"print_status": 2}, {"progress": 100}):
+            self.assertNotIn("job_eta", job_readings({**job, **inactive}, ""))
+
     async def test_printer_assistant_wire_and_selected_objects(self):
         self.api.token = "session"
         self.http.request.side_effect = [
@@ -885,6 +935,14 @@ class BrokerTests(unittest.TestCase):
         lamp = {"type": "light", "action": "query", "state": "done", "data": {"lights": [{"type": 3, "status": 1}]}}
         self.assertEqual(receive(lamp, retain=True)[0], "message")
         self.assertEqual(receive(lamp)[0], "report")
+        ai = {"type": "aiSettings", "action": "query", "code": 200, "data": {"ai_settings": {"status": 7}}}
+        self.assertEqual(receive(ai)[:3], ("ai", "1", {"status": 7}))
+        for payload, retained in ((ai, True), (dict(ai, action="set"), False), (dict(ai, code=500), False)):
+            self.emit.reset_mock()
+            broker.message(client, None, SimpleNamespace(
+                topic="anycubic/anycubicCloud/v1/printer/app/20030/fixture/report",
+                retain=retained, payload=json.dumps(payload).encode()))
+            self.emit.assert_not_called()
         for state, prefix in (("free", "printer/app"), ("busy", "printer/public")):
             packet = {"type": "status", "action": "workReport", "state": state, "code": 200, "data": None}
             event, pid, values, kind = receive(packet, prefix)

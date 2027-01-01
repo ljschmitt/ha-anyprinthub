@@ -188,8 +188,11 @@ async def test_package_progress_retry_and_separate_mqtt_choice(hass, app):
         form = await flow.async_configure(fid, {"printers": ["1"]})
         assert form["data_schema"]({}) == {
             "download_package": False, "consent": False, "print_only": False, "query_lights": False,
+            "allow_preferences": False,
             **{"query_" + key: False for key in config_flow.QUERIES},
         }
+        denied = await flow.async_configure(fid, {"allow_preferences": True})
+        assert denied["errors"] == {"base": "mqtt_consent_required"}
         denied = await flow.async_configure(fid, {"query_lights": True})
         assert denied["errors"] == {"base": "mqtt_consent_required"}
         denied = await flow.async_configure(fid, {"print_only": True})
@@ -276,6 +279,10 @@ async def test_consent_error_and_cached_mqtt(hass, app):
         entry = result["result"]
         assert entry.options["query_lights"] is True
         await hass.async_block_till_done()
+        options = await hass.config_entries.options.async_init(entry.entry_id)
+        saved = options["data_schema"]({})
+        assert saved["query_lights"] and saved["consent"] and not saved["allow_preferences"]
+        hass.config_entries.options.async_abort(options["flow_id"])
         assert entry.options["mqtt_consent"] == CONSENT_VERSION
         broker.return_value.start.assert_called_once()
         active = entry.runtime_data
@@ -1189,6 +1196,101 @@ async def test_slicer_light_queries_and_mqtt_lifetime(hass, app, enabled):
         if enabled:
             query.assert_awaited_with(pid)
         switch.assert_not_awaited()
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_preferences_gate_state_and_readback(hass, app, hass_ws_client, enabled):
+    entry = fixture_entry(hass)
+    pid, other = entry.data["printers"]
+    hass.config_entries.async_update_entry(entry, options={"mqtt_consent": CONSENT_VERSION,
+                                                           "allow_preferences": enabled})
+    row = {"device_status": 1, "machine_type": 20030, "key": "fixture", "is_printing": 1}
+    flags = {"jam": True, "refill": True}
+    home = {"heads": 1, "features": ["fod_support"], "queue": True, "flush": 0}
+    ai = {"status": 3, "sensitivity_level": [0, 1, 0], "notice_type": [0, 1, 0]}
+    writes = []
+
+    async def command(target, order, data=None):
+        assert target == pid
+        if order == 1242:
+            rt._mqtt_event("ai", other, {})
+            rt._mqtt_event("ai", pid, ai.copy())
+            rt.preferences.next_query.clear()
+            return
+        writes.append((order, data))
+        if order == 1253:
+            flags["jam"] = False
+        elif order == 1243:
+            ai.update(data["ai_settings"])
+
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value={pid: row}),
+        patch.object(Cloud, "info", return_value={"version": {"firmware_version": "1.0"}}),
+        patch.object(Cloud, "hardware", return_value={}),
+        patch.object(Cloud, "project_page", return_value=[]),
+        patch.object(Cloud, "projects", return_value={}),
+        patch.object(Cloud, "overview", return_value=home),
+        patch.object(Cloud, "assistant_flags", side_effect=lambda *a: flags.copy()),
+        patch.object(Cloud, "preference", side_effect=command) as request,
+        patch.object(Cloud, "queue", return_value={"list": [{"name": "item", "url": "ignored"}]}),
+        patch.object(runtime, "valid_cache", return_value=b"synthetic"),
+        patch.object(runtime, "Broker") as broker,
+    ):
+        broker.return_value.routes = {("20030", "fixture"): pid}
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        rt = entry.runtime_data
+        rt._mqtt_event("ready")
+        await hass.async_block_till_done()
+        request.assert_not_awaited()
+        entity = er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_{pid}_printer_status")
+        summary = hass.states.get(entity).attributes["workbench"]
+        assert "refill" not in summary["assist"] and summary["ai_available"] and summary["flush"] == 0
+        client = await hass_ws_client(hass)
+        seq = 0
+
+        async def ws(group, success=True, **extra):
+            nonlocal seq
+            seq += 1
+            rt.preferences.next_query.clear()
+            await client.send_json({"id": seq, "type": "anyprinthub/preferences", "group": group,
+                                    "entity_id": entity, "action": "apply" if extra else "read", **extra})
+            result = await client.receive_json()
+            assert result["success"] is success, result
+            return result.get("result")
+
+        assert await ws("queue") == {"items": [{"name": "item"}], "more": False}
+        view = await ws("assist")
+        assert view["values"] == {"jam": True}
+        assert ("revision" in view) == enabled
+        change = {"revision": view.get("revision", "0" * 32), "field": "jam", "value": False, "confirmed": True}
+        await ws("assist", False, **dict(change, confirmed=False))
+        if enabled:
+            flags["jam"] = False
+            await ws("assist", False, **change)
+            flags["jam"] = True
+            change["revision"] = (await ws("assist"))["revision"]
+            assert (await ws("assist", **change))["verified"]
+            assert writes.pop() == (1253, {"assistant_settings": [{"option": 4, "value": 0}]})
+            await ws("assist", False, **change)
+            view = await ws("flush")
+            result = await ws("flush", revision=view["revision"], field="flush", value=20, confirmed=True)
+            assert result == {"verified": False}
+            assert writes.pop() == (1254, {"flush_volume": 20})
+        else:
+            assert view["reason"] == "locked"
+            await ws("assist", False, **change)
+        view = await ws("ai")
+        assert view["values"]["pause"] is True
+        if enabled:
+            result = await ws("ai", revision=view["revision"], field="pause", value=False, confirmed=True)
+            assert result["verified"] and writes.pop()[0] == 1243
+        ai["status"] |= 4
+        future = await ws("ai")
+        assert future["reason"] == "extended" and "revision" not in future
+        assert future["values"]["spaghetti"] and "shell" not in str(future)
+        assert not writes
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 

@@ -440,12 +440,12 @@ class AnyPrintHubCard extends HTMLElement {
     const names={
       break:["Filamentbruch","Filament break"],jam:["Filamentstau","Filament jam"],
       remaining:["Restmenge","Remaining material"],belt:["Riemen","Belt"],
-      lost_step:["Schrittverlust","Lost steps"],refill:["Nachfüllen","Refill"],
+      lost_step:["Schrittverlust","Lost steps"],
       ai:["KI-Erkennung","AI detection"],photo:["Abschlussfoto","Completion photo"]
     };
     const settings=Object.keys(names).filter(k=>typeof flags[k]==="boolean");
     const devices=Object.entries(w.firmware || {});
-    if (!settings.length && !devices.length) return;
+    if (!settings.length && !devices.length && !w.queue && !w.ai_available && !w.assist_available && !Number.isInteger(w.flush)) return;
     const panel=add(card,"details");
     panel.className="guide";
     panel.open=opened;
@@ -453,7 +453,7 @@ class AnyPrintHubCard extends HTMLElement {
     head.append(icon("level"),tr("Druckassistent","Print assistant"));
     const pending=devices.filter(([,d])=>d.needed || ["install","download","failed"].includes(d.stage));
     add(head,"small",pending.length ? pending.length+" × Firmware" :
-      settings.length ? settings.filter(k=>flags[k]).length+" / "+settings.length+tr(" aktiv"," enabled") : "Firmware");
+      settings.length ? settings.filter(k=>flags[k]).length+" / "+settings.length+tr(" aktiv"," enabled") : devices.length ? "Firmware" : "");
     head.append(icon("down"));
     if (settings.length) {
       add(panel,"h4",tr("Geräteeinstellungen","Device settings"));
@@ -466,6 +466,25 @@ class AnyPrintHubCard extends HTMLElement {
         if (flags[key]) line.className="enabled";
       }
     }
+    const tools=add(panel,"div");
+    tools.className="prefTools";
+    for (const [group,available,symbol,title] of [
+      ["assist",w.assist_available,"level",tr("Schutzfunktionen","Safeguards")],
+      ["ai",w.ai_available,"pulse",tr("KI-Status abfragen","Query AI status")],
+      ["flush",Number.isInteger(w.flush),"color",tr("Spülmenge","Flush volume")+" · "+w.flush],
+      ["queue",w.queue,"files",tr("Warteschlange","Print queue")]
+    ]) {
+      if (!available || !this.source.user?.is_admin) continue;
+      const button=add(tools,"button");
+      button.className="pref-"+group;
+      button.append(icon(symbol),title,icon("arrow"));
+      button.onclick=()=>this.preferenceDialog(group,title,names,tr);
+    }
+    if (w.ai_available && this.source.user?.is_admin)
+      add(panel,"small",tr("Liest die KI-Einstellungen am Drucker aus. Kein Kamerastart.",
+        "Reads AI settings from the printer. The camera stays closed."));
+    if (Number.isInteger(w.flush) && !this.source.user?.is_admin)
+      add(panel,"p",tr("Spülmenge","Flush volume")+" · "+w.flush);
     const stages={install:["Installation","Installing"],download:["Download","Downloading"],
       done:["Abgeschlossen","Completed"],failed:["Fehlgeschlagen","Failed"]};
     if (devices.length) add(panel,"h4","Firmware");
@@ -486,6 +505,130 @@ class AnyPrintHubCard extends HTMLElement {
         bar.setAttribute("aria-label",unit+" · "+state);
       }
     }
+  }
+
+  async preferenceDialog(group,title,names,tr) {
+    const entity_id=this.config.entity;
+    const body=this.openView("preferences",title,tr), modal=this.modal;
+    body.classList.add("prefBody");
+    modal.origin=".pref-"+group;
+    const valid=()=>this.modal===modal && this.source.user?.is_admin && this.config.entity===entity_id &&
+      this.source.states[entity_id]?.state==="online";
+    modal.onState=()=>{ if (!valid()) this.dismiss(); };
+    const call=(action,args={})=>this.source.callWS({type:"anyprinthub/preferences",entity_id,group,action,...args});
+    const message=text=>{ body.replaceChildren(); add(body,"p",text).role="status"; };
+    const pending=tr("Keine Bestätigung. Bitte den aktuellen Wert am Drucker prüfen.",
+      "No confirmation. Check the current value on the printer.");
+    const label={
+      ...names,spaghetti:["Spaghetti-Erkennung","Spaghetti detection"],foreign:["Fremdkörper","Foreign objects"],
+      pause:["Bei Spaghetti pausieren","Pause on spaghetti"],flush:["Spülmenge","Flush volume"],
+      spaghetti_level:["Empfindlichkeit · Spaghetti","Sensitivity · Spaghetti"],
+      foreign_level:["Empfindlichkeit · Fremdkörper","Sensitivity · Foreign objects"]
+    };
+    const format=(k,v)=>typeof v==="boolean"?(v?tr("An","On"):tr("Aus","Off")):
+      k==="flush"?String(v):[tr("Niedrig","Low"),tr("Mittel","Medium"),tr("Hoch","High")][v];
+    message(tr("Aktueller Stand wird abgefragt …","Reading current status …"));
+    let result;
+    try { result=await call("read"); }
+    catch {
+      if (valid()) message(tr("Der Status ist gerade nicht verfügbar. Prüfe die Verbindung und öffne die Ansicht erneut.",
+        "Status unavailable. Check your connection and reopen this view."));
+      return;
+    }
+    if (!valid()) return;
+    body.replaceChildren();
+    if (group==="queue") {
+      const states={1:["Druckt","Printing"],2:["Fertig","Finished"],3:["Fehlgeschlagen","Failed"],4:["Download","Downloading"]};
+      if (!result.items.length) return message(tr("Die Warteschlange ist leer.","The queue is empty."));
+      add(body,"small",tr("Momentaufnahme · Nur Anzeige","Snapshot · Read only"));
+      const list=add(body,"ol");
+      for (const item of result.items) {
+        const row=add(list,"li");
+        add(row,"b",item.name || tr("Druckauftrag","Print job")).dir="auto";
+        const facts=[tr(...(states[item.print_status] || ["Status offen","Status unknown"]))];
+        if (Number.isFinite(item.progress)) facts.push(Math.round(item.progress)+" %");
+        if (item.remain_time>0) facts.push("≈ "+Math.ceil(item.remain_time)+" min");
+        add(row,"small",facts.join(" · "));
+      }
+      if (result.more) add(body,"small",tr("Erste 50 Aufträge","First 50 jobs"));
+      return;
+    }
+    const {values,revision,reason}=result;
+    const explain={
+      locked:["Nur Anzeige. Änderungen in den AnyPrintHub-Optionen unter MQTT freigeben.",
+              "Read only. Allow changes in AnyPrintHub’s MQTT options."],
+      busy:["Nur Anzeige. Druckerstatus, Firmware oder MQTT lassen derzeit keine Änderung zu.",
+            "Read only. Printer state, firmware or MQTT currently prevent editing."],
+      extended:["Nur Anzeige. Die gemeldeten Einstellungen können nicht sicher überschrieben werden.",
+                "Read only. The reported settings cannot be overwritten safely."]
+    };
+    const render=()=>{
+      body.replaceChildren();
+      add(body,"small",revision?tr("Eine Einstellung auswählen und vor dem Senden prüfen.",
+        "Choose a setting and review before sending."):tr(...explain[reason]));
+      for (const field of ["belt","lost_step","break","jam","remaining","spaghetti","spaghetti_level",
+                           "pause","foreign","foreign_level","flush"]) {
+        if (!(field in values)) continue;
+        const old=values[field], name=tr(...label[field]);
+        const line=add(body,"div");
+        line.className="prefRow";
+        add(line,"span",name);
+        if (!revision) { add(line,"b",format(field,old)); continue; }
+        if (typeof old==="boolean") {
+          const edit=add(line,"button",format(field,old));
+          edit.setAttribute("aria-label",name+" · "+format(field,old));
+          edit.setAttribute("aria-pressed",String(old));
+          edit.onclick=()=>review(field,!old);
+        } else if (field==="flush") {
+          const slider=add(line,"input");
+          Object.assign(slider,{type:"range",min:"0",max:"600",step:"10",value:String(old)});
+          slider.setAttribute("aria-label",name);
+          const display=add(line,"output",old);
+          const next=add(body,"button",tr("Änderung prüfen","Review change"));
+          next.className="primary";
+          next.disabled=true;
+          slider.oninput=()=>{ display.value=slider.value; next.disabled=+slider.value===old; };
+          next.onclick=()=>review(field,+slider.value);
+          add(body,"small",tr("Wert am Drucker von 0 bis 600. Zu wenig Spülmaterial kann Farben vermischen.",
+            "Printer scale from 0 to 600. Too little flushing may mix colors."));
+        } else {
+          const select=add(line,"select");
+          select.setAttribute("aria-label",name);
+          for (let n=0;n<=2;n++) add(select,"option",format(field,n)).value=String(n);
+          select.value=String(old);
+          select.onchange=()=>review(field,+select.value);
+        }
+      }
+    };
+    const review=(field,value)=>{
+      body.replaceChildren();
+      const warning=value===false;
+      add(body,"strong",tr(...label[field]));
+      add(body,"h3",format(field,values[field])+" → "+format(field,value));
+      if (warning) add(body,"p",field==="pause"?tr("Es gibt nur noch eine Meldung. Der Druck läuft weiter.",
+        "Notification only. Printing will continue."):tr("Diese Schutzfunktion wird ausgeschaltet.",
+        "This safeguard will be turned off."));
+      if (value===true && ["spaghetti","foreign"].includes(field))
+        add(body,"p",field==="spaghetti"?tr("Mittlere Empfindlichkeit mit automatischer Pause.",
+          "Medium sensitivity with automatic pause."):tr("Mittlere Empfindlichkeit.","Medium sensitivity."));
+      if (field==="flush") add(body,"p",tr("Diese Änderung kann den laufenden Druck beeinflussen.",
+        "This change may affect the current print."));
+      const back=add(body,"button",tr("Zurück","Back"));
+      back.onclick=render;
+      const save=add(body,"button",warning?tr("Schutz ausschalten","Disable protection"):tr("Am Drucker speichern","Save on printer"));
+      save.className=warning?"destructive":"primary";
+      back.focus();
+      save.onclick=async()=>{
+        if (!valid() || save.disabled) return;
+        save.disabled=true;
+        message(tr("Wert wird gespeichert und erneut ausgelesen …","Saving and reading back …"));
+        try {
+          const reply=await call("apply",{revision,field,value,confirmed:true});
+          if (valid()) message(reply.verified?tr("Vom Drucker bestätigt.","Confirmed by printer."):pending);
+        } catch { if (valid()) message(pending); }
+      };
+    };
+    render();
   }
 
   async partDialog(tr) {
@@ -2576,6 +2719,23 @@ class AnyPrintHubCard extends HTMLElement {
       .guide { margin:12px 0; border:1px solid var(--divider-color); border-radius:14px; padding:0 12px; }
       .guide summary { min-height:46px; gap:7px; flex-wrap:wrap; cursor:pointer; }
       .guide summary small { margin-left:auto; font-size:.76rem; font-weight:500; color:var(--secondary-text-color); }
+      .prefTools { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(185px,100%),1fr)); gap:7px; margin:9px 0; }
+      .prefTools:empty { display:none; }
+      .prefTools button,.prefBody button,.prefBody select { min-height:44px; padding:8px 11px; border-radius:11px;
+        border:1px solid var(--divider-color); background:var(--secondary-background-color); color:inherit; font:inherit; cursor:pointer; }
+      .prefTools button { display:flex; align-items:center; gap:7px; text-align:left; font-size:.85rem; }
+      .prefTools button svg:last-child { margin-left:auto; transform:rotate(-90deg); }
+      .prefBody { display:grid; gap:12px; overflow-wrap:anywhere; }
+      .prefBody li { padding:9px 0; }
+      .prefBody small,.guide > small { display:block; line-height:1.45; color:var(--secondary-text-color); }
+      .prefRow { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:9px 0; border-bottom:1px solid var(--divider-color); }
+      .prefRow span { flex:1 1 124px; }
+      .prefRow button { min-width:76px; }
+      .prefRow button[aria-pressed=true] { border-color:currentColor; color:var(--primary-color); }
+      .prefRow input { flex:1 1 65%; min-width:0; accent-color:var(--primary-color); min-height:44px; }
+      .prefRow output { font-weight:700; min-width:3ch; }
+      .prefBody button.destructive { background:#a12e31; color:white; }
+      .prefBody button:disabled { opacity:.5; cursor:default; }
       .guide h4 { margin:12px 0 6px; font-size:.85rem; }
       .guideFlags { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(184px,100%),1fr)); gap:6px; }
       .guideFlags div,.fwRow,.diagDownload,.partOpen,.partPicker label { display:flex; align-items:center; gap:8px; min-height:44px; }
@@ -2821,7 +2981,9 @@ class AnyPrintHubCard extends HTMLElement {
         timing.push([tr("Schicht", "Layer"), layer(a.job_current_layer) + " / " + layer(a.job_total_layers)]);
       }
       if (valid(a.job_time_elapsed)) timing.push([tr("Verstrichen", "Elapsed"), duration(a.job_time_elapsed)]);
-      if (valid(a.job_time_remaining)) timing.push([tr("Verbleibend", "Remaining"), duration(a.job_time_remaining)]);
+      const source={slicer:"Slicer",progress:tr("Fortschritt","Progress"),converted:tr("Umgerechnet","Converted")}[a.job_eta_source];
+      if (valid(a.job_time_remaining)) timing.push([tr("Verbleibend", "Remaining")+(source?" · "+source:""),
+        (source?"≈ ":"")+duration(a.job_time_remaining)]);
       if (a.job_state !== "paused" && a.job_eta && Number.isFinite(Date.parse(a.job_eta))) {
         const eta = new Date(a.job_eta);
         const locale = german(this.source) ? "de-DE" : "en-US";
@@ -2830,7 +2992,7 @@ class AnyPrintHubCard extends HTMLElement {
         const otherDay = day.format(eta) !== day.format(new Date());
         const fmt = new Intl.DateTimeFormat(locale, {...opts, hour:"2-digit", minute:"2-digit",
           ...(otherDay ? {day:"numeric", month:"short"} : {})});
-        timing.push([tr("Fertig um", "Est. finish"), fmt.format(eta)]);
+        timing.push([tr("Fertig um", "Est. finish"), (source?"≈ ":"")+fmt.format(eta)]);
       }
       show(timing, "timing");
       const speed = [];

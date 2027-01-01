@@ -146,6 +146,9 @@ class Measurement(Monitor, SensorEntity):
                                 and (key not in OPTIONAL or value is not None))
         if key in ("job_state", "job_phase") and not value and attrs.get("work_state") == "free":
             value = "idle"
+        if key in ("job_eta", "job_time_remaining"):
+            source = attrs.get("job_eta_source")
+            self._attr_extra_state_attributes = {"source": source} if source and value is not None else {}
         if key == "job_eta" and value:
             value = datetime.fromisoformat(value)
         self._attr_native_value = value

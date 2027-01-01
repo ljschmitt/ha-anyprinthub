@@ -135,6 +135,8 @@ class CertificateStep:
     _ca_enable_mqtt = False
     _print_only = False
     _query_lights = False
+    _saved = None
+    _preferences = False
     _queries = ()
 
     async def async_step_mqtt(self, user_input=None):
@@ -142,8 +144,9 @@ class CertificateStep:
         if user_input is not None:
             self._print_only = user_input.get("print_only") is True
             self._query_lights = user_input.get("query_lights") is True
+            self._preferences = user_input.get("allow_preferences") is True
             self._queries = tuple(k for k in QUERIES if user_input.get("query_" + k) is True)
-            if (self._print_only or self._query_lights or self._queries) and user_input.get("consent") is not True:
+            if (self._print_only or self._query_lights or self._queries or self._preferences) and user_input.get("consent") is not True:
                 return self._mqtt_form({"base": "mqtt_consent_required"})
             if user_input.get("download_package") is True:
                 self._ca_enable_mqtt = user_input.get("consent") is True
@@ -169,6 +172,10 @@ class CertificateStep:
     def _mqtt_options(self, consent, previous=None):
         options = dict(previous or {})
         options["mqtt_consent"] = consent
+        if consent and self._preferences:
+            options["allow_preferences"] = True
+        else:
+            options.pop("allow_preferences", None)
         if consent and self._print_only:
             options["print_only"] = True
         else:
@@ -185,14 +192,16 @@ class CertificateStep:
         return options
 
     def _mqtt_form(self, errors):
+        saved = self._saved or {}
         return self.async_show_form(
             step_id="mqtt",
             data_schema=vol.Schema({
                 vol.Required("download_package", default=False): bool,
-                vol.Required("consent", default=False): bool,
-                vol.Required("print_only", default=False): bool,
-                vol.Required("query_lights", default=False): bool,
-                **{vol.Required("query_" + k, default=False): bool for k in QUERIES},
+                vol.Required("consent", default=saved.get("mqtt_consent") == CONSENT_VERSION): bool,
+                vol.Required("print_only", default=saved.get("print_only") is True): bool,
+                vol.Required("query_lights", default=saved.get("query_lights") is True): bool,
+                **{vol.Required("query_" + k, default=saved.get("query_" + k) is True): bool for k in QUERIES},
+                vol.Required("allow_preferences", default=saved.get("allow_preferences") is True): bool,
             }),
             errors=errors,
         )
@@ -359,6 +368,7 @@ class Options(CertificateStep, config_entries.OptionsFlowWithReload):
     async def async_step_init(self, user_input=None):
         if self.config_entry.data.get("profile") == "web":
             return self.async_abort(reason="cloud_only")
+        self._saved = self.config_entry.options
         return await self.async_step_mqtt()
 
     def _finish(self, consent):

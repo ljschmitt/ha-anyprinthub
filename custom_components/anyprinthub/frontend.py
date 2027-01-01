@@ -41,6 +41,7 @@ async def register_card(hass):
         websocket_api.async_register_command(hass, websocket_ace)
         websocket_api.async_register_command(hass, websocket_hardware)
         websocket_api.async_register_command(hass, websocket_assistant)
+        websocket_api.async_register_command(hass, websocket_preferences)
         shared["card_registered"] = True
 
 
@@ -312,6 +313,35 @@ async def websocket_history(hass, connection, msg):
         connection.send_error(msg["id"], "not_found", "Printer unavailable")
         return
     connection.send_result(msg["id"], data)
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "anyprinthub/preferences",
+    vol.Required("entity_id"): cv.entity_id,
+    vol.Required("group"): vol.In(("assist", "ai", "flush", "queue")),
+    vol.Required("action"): vol.In(("read", "apply")),
+    vol.Optional("revision"): vol.Match(r"^[0-9a-f]{32}$"),
+    vol.Optional("field"): vol.All(str, vol.Length(min=1, max=20)),
+    vol.Optional("value"): vol.Any(bool, int),
+    vol.Optional("confirmed"): bool,
+})
+@websocket_api.async_response
+async def websocket_preferences(hass, connection, msg):
+    if not connection.user.is_admin:
+        connection.send_error(msg["id"], "unauthorized", "Administrator required")
+        return
+    target = _control_target(hass, connection, msg, reading=msg["action"] == "read")
+    if not target:
+        return
+    _, rt, pid, authorized = target
+    try:
+        result = await rt.preferences.request(pid, lambda: connection.user.is_admin and authorized(), msg)
+    except (ValueError, KeyError, TimeoutError, CloudError, HomeAssistantError):
+        connection.send_error(msg["id"], "unconfirmed", "Status unavailable or changed")
+        return
+    finally:
+        rt._notify()
+    connection.send_result(msg["id"], result)
 
 
 @websocket_api.websocket_command({

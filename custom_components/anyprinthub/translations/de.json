@@ -617,6 +617,7 @@
           "download_package": "CA bei Bedarf aus dem Slicer-Paket laden",
           "consent": "MQTT für Live-Daten aktivieren",
           "print_only": "MQTT beim Druck verbinden (15 Minuten Nachlauf)",
+          "allow_preferences": "Änderungen an Druckassistent, KI und Spülmenge erlauben (nur Admins, mit Bestätigung)",
           "query_lights": "Lichtstatus beim Verbinden abfragen (sendet Druckerbefehl 1232, schaltet kein Licht)",
           "query_accessories": "Kamera, USB und ACE abfragen",
           "query_temperatures": "Temperaturen je nach Druckphase abfragen",
@@ -645,7 +646,7 @@
       "password_token_incompatible": "Der Zugangstoken passt nicht zur Anwendung.",
       "password_code_rejected": "Anmeldecode abgelehnt.",
       "package_failed": "CA konnte nicht aus dem Slicer-Paket geladen oder geprüft werden. Prüfe Internetzugang und freien Speicher. Ohne Auswahl kannst du mit der Cloud fortfahren.",
-      "mqtt_consent_required": "Für Druckmodus oder Statusabfragen auch MQTT aktivieren.",
+      "mqtt_consent_required": "Für Druckmodus, Statusabfragen oder Einstellungsänderungen bitte MQTT aktivieren.",
       "session_only": "Nutze deinen eigenen Sitzungstoken und deaktiviere die automatische Erneuerung.",
       "device_id_required": "Gib die zur Sitzung gehörende Android-Gerätekennung ein."
     },
@@ -672,6 +673,7 @@
           "download_package": "CA bei Bedarf aus dem Slicer-Paket laden",
           "consent": "MQTT für Live-Daten aktivieren",
           "print_only": "MQTT beim Druck verbinden (15 Minuten Nachlauf)",
+          "allow_preferences": "Änderungen an Druckassistent, KI und Spülmenge erlauben (nur Admins, mit Bestätigung)",
           "query_lights": "Lichtstatus beim Verbinden abfragen (sendet Druckerbefehl 1232, schaltet kein Licht)",
           "query_accessories": "Kamera, USB und ACE abfragen",
           "query_temperatures": "Temperaturen je nach Druckphase abfragen",
@@ -687,7 +689,7 @@
       "mqtt_unreachable": "Keine Verbindung zum MQTT-Broker. Prüfe den Netzwerkzugang oder fahre ohne MQTT fort.",
       "ca_failed": "CA, Serverzertifikat oder Hostname konnte nicht bestätigt werden. Du kannst ohne MQTT fortfahren.",
       "package_failed": "CA konnte nicht aus dem Slicer-Paket geladen oder geprüft werden. Prüfe Internetzugang und freien Speicher. Ohne Auswahl kannst du mit der Cloud fortfahren.",
-      "mqtt_consent_required": "Für Druckmodus oder Statusabfragen auch MQTT aktivieren."
+      "mqtt_consent_required": "Für Druckmodus, Statusabfragen oder Einstellungsänderungen bitte MQTT aktivieren."
     },
     "progress": {
       "mqtt_ca_download": "CA vorbereiten und bei ausgewähltem MQTT die TLS-Verbindung prüfen …"

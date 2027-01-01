@@ -9,10 +9,11 @@ HOME = "/v5/printer/home"
 OPTIONS = "/v5/printer/settings/options"
 DETAIL = "/v5/project/printHistory/detail"
 REASONS = "/portal/index/reason"
-PARAMS = {HOME: "printer_id", OPTIONS: "print_id", DETAIL: "task_id"}
+QUEUE = "/farm/device/bulkProjectList"
+PARAMS = {QUEUE: "printer_id", HOME: "printer_id", OPTIONS: "print_id", DETAIL: "task_id"}
 # These are query IDs only. Never accept arbitrary orders or data from options.
 QUERIES = {"accessories": 1231, "temperatures": 1222, "fans": 1241, "calibration": 1260, "extruder": 1262}
-FEATURES = {"calibration_support", "auto_leveling_support", "camera_timelapse_support",
+FEATURES = {"fod_support", "calibration_support", "auto_leveling_support", "camera_timelapse_support",
             "vibration_compensation_support", "flow_calibration_support", "preheating_support"}
 STEPS = {"pid_calibration", "shaper_calibration", "auto_leveling", "active_noise_reduction"}
 VIDEO = {"pushStarted", "pushStopped", "pushFailed", "initFailed", "initSuccess", "connectError"}
@@ -43,6 +44,11 @@ def flag(value):
     return None
 
 
+def volume(raw):
+    value = number(raw, 600)
+    return int(value) if value is not None and value.is_integer() else None
+
+
 def overview(data, pid, row):
     """Match the selected printer and its route before using optional V5 fields."""
     device = obj(obj(data).get("printer"))
@@ -54,6 +60,12 @@ def overview(data, pid, row):
     if flags := assistant(device):
         result["assist"] = flags
     project = obj(device.get("project"))
+    result["queue"] = flag(device.get("is_queue_task", row.get("is_queue_task"))) is True
+    if "flush_volume" in device:
+        result["flush"] = volume(device["flush_volume"])
+    if project:
+        result["_project"] = {key: project[key] for key in
+                              ("id", "taskid", "estimate", "estimate_seconds", "flush_volume") if key in project}
     reason_value = project.get("reason_id", device.get("reason_id"))
     if flag(reason_value) is False:
         result["cleared"] = True

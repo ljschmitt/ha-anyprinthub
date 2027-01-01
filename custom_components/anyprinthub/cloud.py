@@ -220,7 +220,7 @@ class Cloud:
                 and str(body.get("msg", "")).strip().casefold() != "request error"
             )
             raise CloudError("invalid_auth" if denied else "cannot_connect", status, code)
-        if path == ORDER and isinstance(payload, dict) and payload.get("order_id") in (1232, 1236, 1238, 1253, *workbench.QUERIES.values()):
+        if path == ORDER and isinstance(payload, dict) and payload.get("order_id") in (1232, 1236, 1238, 1242, 1243, 1253, 1254, *workbench.QUERIES.values()):
             return None  # Code 1 acknowledges receipt. Read actual values via MQTT or properties.
         if "data" not in body:
             raise CloudError("cannot_connect", status, code)
@@ -292,6 +292,7 @@ class Cloud:
             if pid in selected and pid not in result:
                 result[pid] = {key: row[key] for key in (
                     "printer_id", "id", "print_status", "pause", "print_time", "remain_time",
+                    "estimate", "estimate_seconds", "flush_volume",
                     "progress", "curr_layer", "total_layers", "gcode_name", "gcode_id", "file_id", "taskid", "img",
                     "create_time", "start_time", "end_time", "material", "material_unit", "slice_param", "delete",
                     "print_speed_pct", "fan_speed_pct", "aux_fan_speed_pct", "box_fan_level", "print_speed_mode",
@@ -308,7 +309,7 @@ class Cloud:
                 if assistant:
                     job["assist"] = assistant
                 if isinstance(settings, dict):
-                    for key in ("curr_layer", "total_layers", "target_nozzle_temp", "target_hotbed_temp",
+                    for key in ("estimate", "estimate_seconds", "curr_layer", "total_layers", "target_nozzle_temp", "target_hotbed_temp",
                                 "print_speed_pct", "fan_speed_pct", "aux_fan_speed_pct", "box_fan_level"):
                         if job.get(key) is None and key in settings:
                             job[key] = settings[key]
@@ -333,6 +334,9 @@ class Cloud:
                     or str(extra.get("printer_id", pid)) != pid):
                 continue
             if str(extra.get("id")) == project and str(extra.get("printer_id")) == pid:
+                for key in ("estimate", "estimate_seconds", "flush_volume"):
+                    if extra.get(key) is not None:
+                        job[key] = extra[key]
                 if not job.get("img"):
                     job["img"] = extra.get("img")
                 temp = extra.get("temp")
@@ -428,7 +432,21 @@ class Cloud:
         data = await self._request(PROPERTIES, payload={"printer_id": int(pid), "properties": ["assistant_settings"]})
         if not isinstance(data, dict) or str(data.get("printer_id", pid)) != pid:
             return {}
-        return guide.assistant(data)
+        return guide.assistant({"assistant_settings": data.get("assistant_settings")})
+
+    async def queue(self, pid):
+        if self.profile != "slicer" or not hardware.identifier(pid):
+            raise ValueError
+        return await self._request(workbench.QUEUE, printer_id=pid)
+
+    async def preference(self, pid, order, data=None):
+        if (self.profile != "slicer" or not hardware.identifier(pid)
+                or order not in (1242, 1243, 1253, 1254) or (order == 1242) != (data is None)):
+            raise ValueError
+        payload = {"printer_id": int(pid), "order_id": order}
+        if data is not None:
+            payload["data"] = data
+        await self._request(ORDER, payload=payload)
 
     async def parts(self, pid, task):
         if self.profile != "slicer" or not hardware.identifier(pid) or not hardware.identifier(task):

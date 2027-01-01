@@ -23,7 +23,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import async_call_later
 
-from . import DOMAIN, ace, camera_session, cooldowns, guide, hardware, parts, spools, storage
+from . import DOMAIN, ace, camera_session, controls, cooldowns, guide, hardware, parts, spools, storage
 from .ca_store import CACHE_FILENAME, CONSENT_VERSION, valid_cache
 from .capabilities import Profile, detect
 from .models import KOBRA_X, model_number
@@ -114,6 +114,7 @@ class Runtime:
         self._reasons = {}
         self._reason_due = 0
         self.parts = parts.Parts(self)
+        self.preferences = controls.Preferences(self)
         self._events = {}
         self._light_queried = set()
         self._light_retry_after = {}
@@ -461,6 +462,7 @@ class Runtime:
                         raise
                     partial = True
                 if pid in jobs:
+                    controls.supplement(jobs[pid], self._homes.get(pid, {}))
                     job_values = job_readings(jobs[pid], model, busy=pid in busy)
                     # A busy printer can still have yesterday's job first in its list.
                     if (_value(job_values, "job_state") in TERMINAL
@@ -656,6 +658,7 @@ class Runtime:
 
     def _reset_lights(self):
         self.parts.reset()
+        self.preferences.reset()
         self._light_queried.clear()
         for pid in self.values:
             for mapping in (self._recent.get(pid, {}), self.values[pid]):
@@ -681,6 +684,7 @@ class Runtime:
         prior = self._homes.get(pid, {})
         home = home.copy()
         guide.enrich(home, raw_detail)
+        controls.enrich(home, raw_detail, row)
         if self.api.profile == "slicer" and home.get("heads") and self.cloud_status != "invalid_auth":
             due, flags = prior.get("_assist", (0, {}))
             if now >= due:
@@ -749,6 +753,9 @@ class Runtime:
         guide.view(home, current, view)
         if pid in self._busy and (flags := self.jobs.get(pid, {}).get("assist")):
             view.setdefault("assist", {}).update(flags)
+        if "assist" in view:
+            view["assist"].pop("refill", None)
+        view.update(self.preferences.summary(pid))
         return view
 
     def _query_targets(self):
@@ -1328,6 +1335,10 @@ class Runtime:
     def _mqtt_event(self, event, pid=None, update=None, kind="other"):
         if self._closed:
             return
+        if event == "ai":
+            if self.mqtt_status == "ready" and pid in self._routes:
+                self.preferences.receive(pid, update)
+            return
         if event == "skip":
             if self.mqtt_status == "ready" and pid in self._routes:
                 self.parts.receive(pid, update)
@@ -1386,6 +1397,10 @@ class Runtime:
                 update = {k: v for k, v in update.items() if k != "job_state"}
                 if previous.value == "paused" or _value(update, "job_phase") not in PREPARATION:
                     update.pop("job_phase", None)
+            if ("job_time_remaining" in update or _value(update, "job_state") in TERMINAL | {"paused"}):
+                for key in ("job_eta", "job_eta_source"):
+                    self.values[pid].pop(key, None)
+                    self._recent.get(pid, {}).pop(key, None)
             if "job_state" in update and "job_phase" not in update:
                 self.values[pid].pop("job_phase", None)
                 self._recent.get(pid, {}).pop("job_phase", None)
@@ -1470,6 +1485,8 @@ class Runtime:
                         attrs.pop("job_eta", None)
                 else:
                     attrs.pop("job_eta", None)
+                if "job_eta" not in attrs:
+                    attrs.pop("job_eta_source", None)
             self._snapshots[pid] = status, attrs
         return self._snapshots[pid]
 

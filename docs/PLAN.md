@@ -56,6 +56,8 @@ Stabile Rollen-IDs, manuelle Zuordnung, Korrekturen und Kosten werden pro Konto 
 
 ## Druckassistent
 
+Ergänzt sind Restzeit mit Quellenangabe, eine optionale Warteschlange und getrennt freizugebende Schalter für Schutz, KI und Spülmenge. Reale Schreibtests, Detailabnahme während eines Drucks und weitere Modellvarianten bleiben offen. Kalibrierung und Filamentwechsel sind davon unabhängig.
+
 Die Geräteansicht trennt aktive Überwachung und echte Störungen. Firmwarefortschritt, Trocknungsvorschläge, lokales Abschlussfoto und Diagnoseexport sind Teil der Card. Für die irreversible Objektwahl gelten eine kurzlebige Auswahl, erneute Geräteprüfung und ausdrückliche Bestätigung. Siehe [Abnahmegrenzen](MIGRATION.md#druckassistent-und-objektwahl).
 
 ## Verbindliche Prioritäten

@@ -617,6 +617,7 @@
           "download_package": "Download the CA from the Slicer package if needed",
           "consent": "Enable MQTT for live data",
           "print_only": "Connect MQTT while printing (15 minutes extra after printing)",
+          "allow_preferences": "Allow changes to print assistant, AI and flush volume (admins only, confirmation required)",
           "query_lights": "Query light status on connection (printer order 1232, no switching)",
           "query_accessories": "Check camera, USB and ACE",
           "query_temperatures": "Query temperatures based on print activity",
@@ -645,7 +646,7 @@
       "password_token_incompatible": "Access token does not match the application.",
       "password_code_rejected": "Authorization code rejected.",
       "package_failed": "Could not retrieve or verify the CA from the Slicer package. Check internet access and free space. Clear all boxes to continue with cloud polling.",
-      "mqtt_consent_required": "Enable MQTT for print mode or status queries.",
+      "mqtt_consent_required": "Enable MQTT for print mode, status queries or settings changes.",
       "session_only": "Use your own session token and turn off automatic renewal.",
       "device_id_required": "Enter the Android device ID for this session."
     },
@@ -672,6 +673,7 @@
           "download_package": "Download the CA from the Slicer package if needed",
           "consent": "Enable MQTT for live data",
           "print_only": "Connect MQTT while printing (15 minutes extra after printing)",
+          "allow_preferences": "Allow changes to print assistant, AI and flush volume (admins only, confirmation required)",
           "query_lights": "Query light status on connection (printer order 1232, no switching)",
           "query_accessories": "Check camera, USB and ACE",
           "query_temperatures": "Query temperatures based on print activity",
@@ -687,7 +689,7 @@
       "mqtt_unreachable": "Cannot reach the MQTT broker. Check the network connection or continue without MQTT.",
       "ca_failed": "Could not verify the CA, server certificate or hostname. You can continue without MQTT.",
       "package_failed": "Could not retrieve or verify the CA from the Slicer package. Check internet access and free space. Clear all boxes to continue with cloud polling.",
-      "mqtt_consent_required": "Enable MQTT for print mode or status queries."
+      "mqtt_consent_required": "Enable MQTT for print mode, status queries or settings changes."
     },
     "progress": {
       "mqtt_ca_download": "Preparing the CA and testing TLS if MQTT is selected …"

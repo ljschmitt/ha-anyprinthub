@@ -144,6 +144,11 @@ class Broker:
         try:
             body = json.loads(message.payload)
             kind = _message_kind(body) if isinstance(body, dict) else "invalid"
+            if isinstance(body, dict) and body.get("type") == "aiSettings":
+                if (body.get("action") == "query" and type(body.get("code")) is int and body["code"] in (0, 200)
+                        and not getattr(message, "retain", False) and isinstance(body.get("data"), dict)):
+                    self._emit("ai", pid, body["data"].get("ai_settings"), "other")
+                return
             if isinstance(body, dict) and body.get("type") == "skip":
                 if (body.get("action") == "query_obj" and body.get("code") in (0, 200)
                         and not getattr(message, "retain", False) and isinstance(body.get("data"), dict)):

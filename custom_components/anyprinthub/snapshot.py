@@ -59,7 +59,7 @@ METRICS = {
     "total_material_used": "total_material_used",
     "nozzle_diameter": "nozzle_diameter",
 }
-ENUMS = {"job_state", "job_phase", "build_plate_type", "nozzle_material"}
+ENUMS = {"job_eta_source", "job_state", "job_phase", "build_plate_type", "nozzle_material"}
 KEYS = set(METRICS) | ENUMS | {"printer_online", "work_state", *DRYING_KEYS}
 UNITS = {"°C", "°F", "K", "mm", "in", "%", "g", "kg", "lb", "s", "min", "h", "d"}
 

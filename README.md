@@ -53,6 +53,11 @@ Der Start prüft nur den Cache. Bei fehlender oder beschädigter CA die Optionen
 
 ## Druckassistent und Firmware
 
+- **Restzeit** nutzt die gemeldete Zeit. Bei fehlenden Werten helfen Slicer-Schätzung und bisheriger Fortschritt. Ein ≈ und die Quelle kennzeichnen abgeleitete Zeiten. Während einer Pause entfällt die Endzeit.
+- **Warteschlange** erscheint bei gemeldeter Unterstützung. Nur Administratoren können die aktuelle Liste öffnen. Die Auftragsnamen werden dafür weder als Sensoren gespeichert noch in Diagnosen übernommen.
+- **Schutzfunktionen** zeigt die vom Gerät gemeldeten Schalter. **KI-Status abfragen** sendet einmalig 1242 und wartet auf die MQTT-Antwort. Die Kamera wird dabei nicht gestartet. Bei unterstützten Geräten stehen Spaghetti- und Fremdkörpererkennung, Empfindlichkeit und automatische Pause bei Spaghetti zur Verfügung. **Nachfüllen** bleibt pro ACE getrennt. **Spülmenge** erscheint nur bei einem gemeldeten Wert.
+- Änderungen sind standardmäßig gesperrt. Aktiviere sie bei Bedarf in den AnyPrintHub-Optionen für MQTT. Administratoren mit Gerätezugriff können dann bei verbundener Cloud und MQTT eine Einstellung auswählen, prüfen und bestätigen. Schutz und KI erfordern Leerlauf. Die Spülmenge ist auch bei eindeutig erkanntem laufendem Druck einstellbar. Zu geringe Werte können Farben vermischen. Bei fehlender Bestätigung zuerst am Drucker nachsehen.
+
 Öffne **Druckassistent** in der Druckeransicht, um gemeldete Einstellungen für Filament, Riemen, Schrittverlust, KI und Abschlussfoto zu sehen. „An“ bedeutet, dass die Überwachung eingeschaltet ist. Echte Störungen werden gesondert angezeigt. Bei gemeldeter KI-Steuerung sind die Lichtschalter gesperrt. Die Anzeige übernimmt beim Aufheizen Messwert und Ziel sowie beim Filamentwechsel die gemeldeten Einheiten und Kanäle. Firmware und Updatefortschritt erscheinen getrennt für Drucker und beide ACE, auch als schreibgeschützte Update-Entitäten.
 
 - **Trocknen** bietet je ACE einen Slicer-Richtwert zum Übernehmen an. Bei mehreren Materialien gilt der niedrigste Temperaturvorschlag, bei Gleichstand die kürzere Dauer. Unklare Bestückung verhindert den Vorschlag. Prüfe jede Spule anhand ihrer Herstellerangaben. Erst eine separate Bestätigung startet die Trocknung.

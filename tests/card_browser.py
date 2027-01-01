@@ -512,6 +512,40 @@ def main():
         card.locator(".guide summary").click()
         assert "Filamentstau" in card.inner_text() and "1.2 → 1.3" in card.inner_text()
         assert "Installation · 0 %" in card.inner_text()
+        page.evaluate("""() => {
+          display("de","online",{job_state:"printing",job_time_remaining:37,job_eta_source:"slicer",
+            workbench:{assist_available:true,ai_available:true,flush:0,queue:true,assist:{jam:true,refill:false}}});
+          window.prefRequests=[];
+          card.hass={...card.source,user:{is_admin:true},callWS:async data=>{
+            prefRequests.push(data);
+            if(data.action==="apply") return {verified:false};
+            if(data.group==="queue") return {items:[{name:"<script>",progress:0,print_status:4}]};
+            if(data.group==="ai") return {values:{foreign:true,foreign_level:1},reason:"extended"};
+            return {values:data.group==="flush"?{flush:0}:{jam:true},revision:"mock"};
+          }};
+        }""")
+        assert "≈ 00:37 h" in card.inner_text() and "Slicer" in card.inner_text()
+        assert "Nachfüllen" not in card.locator(".guide").inner_text()
+        card.locator(".pref-assist").click()
+        modal.locator(".prefRow button").click()
+        assert "Schutz ausschalten" in modal.inner_text() and page.evaluate("prefRequests.length===1")
+        page.keyboard.press("Escape")
+        card.locator(".pref-queue").click()
+        assert "<script>" in modal.inner_text() and not modal.locator("script").count()
+        page.keyboard.press("Escape")
+        card.locator(".pref-ai").click()
+        assert "Nur Anzeige" in modal.inner_text() and "Fremdkörper" in modal.inner_text()
+        assert not modal.locator(".prefBody button").count()
+        page.keyboard.press("Escape")
+        card.locator(".pref-flush").click()
+        modal.locator("input").press("ArrowRight")
+        assert modal.locator("output").inner_text()=="10"
+        assert modal.evaluate("e=>e.scrollWidth<=e.clientWidth")
+        modal.locator(".prefBody button.primary").click()
+        modal.locator(".prefBody button.primary").click()
+        assert "Keine Bestätigung" in modal.inner_text()
+        assert page.evaluate("prefRequests.filter(x=>x.action==='apply' && x.field==='flush' && x.value===10).length===1")
+        page.keyboard.press("Escape")
         assert page.evaluate("document.documentElement.scrollWidth <= 320")
         page.evaluate("""() => {
           display("en","online",{job_state:"printing",job_phase:"printing",mqtt_subscribed:true,
