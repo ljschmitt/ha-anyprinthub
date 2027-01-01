@@ -196,6 +196,11 @@ async def websocket_files(hass, connection, msg):
         code = "no_space" if isinstance(error, CloudError) and error.reason == "no_space" else "unconfirmed"
         connection.send_error(msg["id"], code, "File action unavailable or unconfirmed")
         return
+    if msg["action"] == "review" and result["estimate"]["shortage"]:
+        # Keep names, cloud identifiers, local spool IDs and prices out of the event bus.
+        shortages = [{"slot": row["slot"], "missing_g": -row["after"]} for row in result["estimate"]["rows"]
+                     if row["after"] is not None and row["after"] < 0]
+        hass.bus.async_fire("anyprinthub_material_shortage", {"entity_id": msg["entity_id"], "slots": shortages})
     connection.send_result(msg["id"], result)
 
 

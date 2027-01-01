@@ -78,6 +78,213 @@
           "description": "Verwende die Stufenskala des Druckers. Der Wert ist keine Prozentangabe."
         }
       }
+    },
+    "multi_color_box_set_slot_pla": {
+      "name": "ACE · Fach auf PLA einstellen",
+      "description": "Speichert Material und Farbe am Drucker. Prüfe danach die lokale Rollenzuordnung.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "box_id": {
+          "name": "ACE-Box"
+        },
+        "slot_number": {
+          "name": "Fach in der Box",
+          "description": "Wähle Fach 1 bis 4 der ausgewählten Box. Die Slotnummer in der Gesamtansicht kann abweichen."
+        },
+        "color": {
+          "name": "Filamentfarbe"
+        }
+      }
+    },
+    "multi_color_box_set_slot_pla_se": {
+      "name": "ACE · Fach auf PLA SE einstellen",
+      "description": "Speichert Material und Farbe am Drucker. Prüfe danach die lokale Rollenzuordnung.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "box_id": {
+          "name": "ACE-Box"
+        },
+        "slot_number": {
+          "name": "Fach in der Box",
+          "description": "Wähle Fach 1 bis 4 der ausgewählten Box. Die Slotnummer in der Gesamtansicht kann abweichen."
+        },
+        "color": {
+          "name": "Filamentfarbe"
+        }
+      }
+    },
+    "multi_color_box_set_slot_petg": {
+      "name": "ACE · Fach auf PETG einstellen",
+      "description": "Speichert Material und Farbe am Drucker. Prüfe danach die lokale Rollenzuordnung.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "box_id": {
+          "name": "ACE-Box"
+        },
+        "slot_number": {
+          "name": "Fach in der Box",
+          "description": "Wähle Fach 1 bis 4 der ausgewählten Box. Die Slotnummer in der Gesamtansicht kann abweichen."
+        },
+        "color": {
+          "name": "Filamentfarbe"
+        }
+      }
+    },
+    "multi_color_box_set_slot_abs": {
+      "name": "ACE · Fach auf ABS einstellen",
+      "description": "Speichert Material und Farbe am Drucker. Prüfe danach die lokale Rollenzuordnung.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "box_id": {
+          "name": "ACE-Box"
+        },
+        "slot_number": {
+          "name": "Fach in der Box",
+          "description": "Wähle Fach 1 bis 4 der ausgewählten Box. Die Slotnummer in der Gesamtansicht kann abweichen."
+        },
+        "color": {
+          "name": "Filamentfarbe"
+        }
+      }
+    },
+    "multi_color_box_set_slot_asa": {
+      "name": "ACE · Fach auf ASA einstellen",
+      "description": "Speichert Material und Farbe am Drucker. Prüfe danach die lokale Rollenzuordnung.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "box_id": {
+          "name": "ACE-Box"
+        },
+        "slot_number": {
+          "name": "Fach in der Box",
+          "description": "Wähle Fach 1 bis 4 der ausgewählten Box. Die Slotnummer in der Gesamtansicht kann abweichen."
+        },
+        "color": {
+          "name": "Filamentfarbe"
+        }
+      }
+    },
+    "multi_color_box_set_slot_pc": {
+      "name": "ACE · Fach auf PC einstellen",
+      "description": "Speichert Material und Farbe am Drucker. Prüfe danach die lokale Rollenzuordnung.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "box_id": {
+          "name": "ACE-Box"
+        },
+        "slot_number": {
+          "name": "Fach in der Box",
+          "description": "Wähle Fach 1 bis 4 der ausgewählten Box. Die Slotnummer in der Gesamtansicht kann abweichen."
+        },
+        "color": {
+          "name": "Filamentfarbe"
+        }
+      }
+    },
+    "multi_color_box_set_slot_pa": {
+      "name": "ACE · Fach auf PA einstellen",
+      "description": "Speichert Material und Farbe am Drucker. Prüfe danach die lokale Rollenzuordnung.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "box_id": {
+          "name": "ACE-Box"
+        },
+        "slot_number": {
+          "name": "Fach in der Box",
+          "description": "Wähle Fach 1 bis 4 der ausgewählten Box. Die Slotnummer in der Gesamtansicht kann abweichen."
+        },
+        "color": {
+          "name": "Filamentfarbe"
+        }
+      }
+    },
+    "multi_color_box_set_slot_pacf": {
+      "name": "ACE · Fach auf PACF einstellen",
+      "description": "Speichert Material und Farbe am Drucker. Prüfe danach die lokale Rollenzuordnung.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "box_id": {
+          "name": "ACE-Box"
+        },
+        "slot_number": {
+          "name": "Fach in der Box",
+          "description": "Wähle Fach 1 bis 4 der ausgewählten Box. Die Slotnummer in der Gesamtansicht kann abweichen."
+        },
+        "color": {
+          "name": "Filamentfarbe"
+        }
+      }
+    },
+    "multi_color_box_set_slot_hips": {
+      "name": "ACE · Fach auf HIPS einstellen",
+      "description": "Speichert Material und Farbe am Drucker. Prüfe danach die lokale Rollenzuordnung.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "box_id": {
+          "name": "ACE-Box"
+        },
+        "slot_number": {
+          "name": "Fach in der Box",
+          "description": "Wähle Fach 1 bis 4 der ausgewählten Box. Die Slotnummer in der Gesamtansicht kann abweichen."
+        },
+        "color": {
+          "name": "Filamentfarbe"
+        }
+      }
+    },
+    "multi_color_box_filament_extrude": {
+      "name": "ACE · Filament einziehen",
+      "description": "Nur unter Aufsicht starten. Die Düse kann aufheizen. Prüfe den Einzug vor Ort und schließe ihn separat ab.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "box_id": {
+          "name": "ACE-Box"
+        },
+        "slot_number": {
+          "name": "Fach in der Box",
+          "description": "Wähle Fach 1 bis 4 der ausgewählten Box. Die Slotnummer in der Gesamtansicht kann abweichen."
+        },
+        "finished": {
+          "name": "Einzug abschließen",
+          "description": "Aus startet den Einzug. Ein beendet einen zuvor gestarteten Einzug im selben Fach."
+        }
+      }
+    },
+    "multi_color_box_filament_retract": {
+      "name": "ACE · Filament zurückziehen",
+      "description": "Zieht das eindeutig eingezogene Filament zurück. Prüfe den Materialweg vor Ort.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "box_id": {
+          "name": "ACE-Box"
+        },
+        "slot_number": {
+          "name": "Fach in der Box",
+          "description": "Wähle Fach 1 bis 4 der ausgewählten Box. Die Slotnummer in der Gesamtansicht kann abweichen."
+        }
+      }
     }
   },
   "exceptions": {
@@ -107,6 +314,18 @@
     },
     "setting_unconfirmed": {
       "message": "Die Cloud hat die Änderung nicht bestätigt. Prüfe den Drucker vor einem erneuten Versuch. Es erfolgt keine automatische Wiederholung."
+    },
+    "ace_target": {
+      "message": "Wähle eine ACE-Box, ein Fach von 1 bis 4 und bei Materialänderungen eine gültige RGB-Farbe."
+    },
+    "ace_missing": {
+      "message": "Diese ACE-Box ist nicht verbunden oder nicht steuerbar. Prüfe Drucker, Box und Cloud."
+    },
+    "ace_locked": {
+      "message": "Aktion gesperrt. Prüfe Druckerstatus, Fach und Filamentweg in der Card. Schließe einen laufenden Einzug vor Ort ab."
+    },
+    "ace_changed": {
+      "message": "Die ACE-Meldungen stimmen nicht überein. Prüfe die Spule am Drucker. Es wurde nichts gesendet."
     }
   },
   "config": {
@@ -536,6 +755,9 @@
       },
       "secondary_dry_status_is_drying": {
         "name": "ACE 2 Trocknung aktiv"
+      },
+      "filament_low": {
+        "name": "Filament knapp"
       }
     }
   }

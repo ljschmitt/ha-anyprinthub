@@ -169,6 +169,25 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
         colors[1]["filament_unit"] = "mm"
         self.assertIsNone(parse(paint_infos=colors)["grams"])
 
+    def test_spool_replacement_prefers_matching_color_and_usable_stock(self):
+        from custom_components.anyprinthub.rolls import replacement
+
+        slot = dict(bay="ace/0/1", material="PLA", color=[1, 2, 3], slot=2, source="ace", tag=None, loaded=True)
+        spare = dict(material="PLA", color=[1, 2, 3], archived=False, estimated=True, name="Sample",
+                     scope=None, bay=None, remaining=90)
+        stock = {"other": dict(spare, scope="other"), "used": dict(spare, remaining=5),
+                 "wrong": dict(spare, material="PETG"), "hidden": dict(spare, archived=True),
+                 "free": spare, "loaded": dict(spare, scope="one", bay=slot["bay"], remaining=110),
+                 "red": dict(spare, color=[255, 0, 0])}
+
+        def suggest(*excluded):
+            return replacement(stock, "one", {2: slot}, slot, 60, set(excluded))
+
+        self.assertEqual(suggest()["slot"], 2)
+        self.assertEqual(suggest("loaded")["id"], "free")
+        self.assertFalse(suggest("loaded", "free")["same_color"])
+        self.assertIsNone(suggest("loaded", "free", "red"))
+
     def test_spool_uid_cross_printer_duplicate_and_swap(self):
         from custom_components.anyprinthub import rolls, spools
         spool = {"status": 5, "index": 0, "type": "PLA", "color": [1, 2, 3], "sku": "demo"}

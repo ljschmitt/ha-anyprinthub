@@ -184,6 +184,21 @@ Controls require a supported session, HA control permissions and current, unambi
 
 Four preset buttons, a stop button and a refill switch per unit are disabled by default. Once enabled these HA entities can send commands **without a dialog**. All active ACE operations have only been tested with simulated responses.
 
+### ACE actions in HA
+
+Under **Add action → AnyPrintHub**, select one printer, one ACE unit and **bay 1–4 on that unit**. For example, on a Kobra X, slot 9 can be bay 2 of the second ACE. The card shows both numbers. The internal rack and reserved feed are not ACE targets.
+
+- Nine material actions for PLA, PLA SE, PETG, ABS, ASA, PC, PA, PACF and HIPS use the HA color picker. They change the printer settings. Check the local assignment afterwards via **Spool & balance**. Confirming a spool change preserves both balances.
+- **Feed filament** starts with **Finish feeding** off. Check the feed at the printer. For the second step, select the same unit and bay with the finish switch on. **Retract filament** requires the actual loaded bay. HA actions have no extra dialog. Only operate motors under supervision.
+- The card shows feedback by bay. Finishing has no distinct device confirmation. An optional response of `accepted` confirms cloud receipt only. Commands are never retried automatically.
+- When migrating from V1 select the device again. Use 0 or 1 for `box_id`. Retraction also requires `slot_number`. Supply three RGB values in `color`. See the [migration matrix](docs/MIGRATION.md) for all eleven action names.
+
+### Material alerts
+
+The **Filament low** problem sensor turns on when an assigned spool reaches or falls below its threshold. With no known balances its state is unknown. To receive notifications, trigger on a change to **On**. Each print review with a known shortage fires `anyprinthub_material_shortage` with `entity_id` and `slots`. Each entry contains `slot` and `missing_g`. Choose recipients in your own automation.
+
+For a shortage the card suggests a spool of the same material with enough stock for the whole slot requirement, preferring matching colors. Choose another loaded slot to review the mapping again. Fit and assign a spare from stock first. Suggestions never change spools or start prints automatically.
+
 ### Files and print preparation
 
 Open **Files** on the target printer's card as an HA administrator. Cloud storage and files belong to the entire account. Search and sorting apply to loaded files. Load more pages as needed. HA fetches previews without sharing the cloud session with the browser. Listings remain available in memory for up to ten minutes per connection and device.

@@ -78,6 +78,213 @@
           "description": "Use the printer’s fan level scale. This value is not a percentage."
         }
       }
+    },
+    "multi_color_box_set_slot_pla": {
+      "name": "ACE · Set bay to PLA",
+      "description": "Saves material and color on the printer. Check the local spool assignment afterwards.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "box_id": {
+          "name": "ACE unit"
+        },
+        "slot_number": {
+          "name": "Bay in this unit",
+          "description": "Choose bay 1–4 on this unit. The overall slot number may differ."
+        },
+        "color": {
+          "name": "Filament color"
+        }
+      }
+    },
+    "multi_color_box_set_slot_pla_se": {
+      "name": "ACE · Set bay to PLA SE",
+      "description": "Saves material and color on the printer. Check the local spool assignment afterwards.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "box_id": {
+          "name": "ACE unit"
+        },
+        "slot_number": {
+          "name": "Bay in this unit",
+          "description": "Choose bay 1–4 on this unit. The overall slot number may differ."
+        },
+        "color": {
+          "name": "Filament color"
+        }
+      }
+    },
+    "multi_color_box_set_slot_petg": {
+      "name": "ACE · Set bay to PETG",
+      "description": "Saves material and color on the printer. Check the local spool assignment afterwards.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "box_id": {
+          "name": "ACE unit"
+        },
+        "slot_number": {
+          "name": "Bay in this unit",
+          "description": "Choose bay 1–4 on this unit. The overall slot number may differ."
+        },
+        "color": {
+          "name": "Filament color"
+        }
+      }
+    },
+    "multi_color_box_set_slot_abs": {
+      "name": "ACE · Set bay to ABS",
+      "description": "Saves material and color on the printer. Check the local spool assignment afterwards.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "box_id": {
+          "name": "ACE unit"
+        },
+        "slot_number": {
+          "name": "Bay in this unit",
+          "description": "Choose bay 1–4 on this unit. The overall slot number may differ."
+        },
+        "color": {
+          "name": "Filament color"
+        }
+      }
+    },
+    "multi_color_box_set_slot_asa": {
+      "name": "ACE · Set bay to ASA",
+      "description": "Saves material and color on the printer. Check the local spool assignment afterwards.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "box_id": {
+          "name": "ACE unit"
+        },
+        "slot_number": {
+          "name": "Bay in this unit",
+          "description": "Choose bay 1–4 on this unit. The overall slot number may differ."
+        },
+        "color": {
+          "name": "Filament color"
+        }
+      }
+    },
+    "multi_color_box_set_slot_pc": {
+      "name": "ACE · Set bay to PC",
+      "description": "Saves material and color on the printer. Check the local spool assignment afterwards.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "box_id": {
+          "name": "ACE unit"
+        },
+        "slot_number": {
+          "name": "Bay in this unit",
+          "description": "Choose bay 1–4 on this unit. The overall slot number may differ."
+        },
+        "color": {
+          "name": "Filament color"
+        }
+      }
+    },
+    "multi_color_box_set_slot_pa": {
+      "name": "ACE · Set bay to PA",
+      "description": "Saves material and color on the printer. Check the local spool assignment afterwards.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "box_id": {
+          "name": "ACE unit"
+        },
+        "slot_number": {
+          "name": "Bay in this unit",
+          "description": "Choose bay 1–4 on this unit. The overall slot number may differ."
+        },
+        "color": {
+          "name": "Filament color"
+        }
+      }
+    },
+    "multi_color_box_set_slot_pacf": {
+      "name": "ACE · Set bay to PACF",
+      "description": "Saves material and color on the printer. Check the local spool assignment afterwards.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "box_id": {
+          "name": "ACE unit"
+        },
+        "slot_number": {
+          "name": "Bay in this unit",
+          "description": "Choose bay 1–4 on this unit. The overall slot number may differ."
+        },
+        "color": {
+          "name": "Filament color"
+        }
+      }
+    },
+    "multi_color_box_set_slot_hips": {
+      "name": "ACE · Set bay to HIPS",
+      "description": "Saves material and color on the printer. Check the local spool assignment afterwards.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "box_id": {
+          "name": "ACE unit"
+        },
+        "slot_number": {
+          "name": "Bay in this unit",
+          "description": "Choose bay 1–4 on this unit. The overall slot number may differ."
+        },
+        "color": {
+          "name": "Filament color"
+        }
+      }
+    },
+    "multi_color_box_filament_extrude": {
+      "name": "ACE · Feed filament",
+      "description": "Start only under supervision. The nozzle may heat up. Check feeding at the printer and finish separately.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "box_id": {
+          "name": "ACE unit"
+        },
+        "slot_number": {
+          "name": "Bay in this unit",
+          "description": "Choose bay 1–4 on this unit. The overall slot number may differ."
+        },
+        "finished": {
+          "name": "Finish feeding",
+          "description": "Off starts feeding. On finishes a previous feed on this bay."
+        }
+      }
+    },
+    "multi_color_box_filament_retract": {
+      "name": "ACE · Retract filament",
+      "description": "Retracts the only confirmed loaded filament. Check the filament path at the printer.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "box_id": {
+          "name": "ACE unit"
+        },
+        "slot_number": {
+          "name": "Bay in this unit",
+          "description": "Choose bay 1–4 on this unit. The overall slot number may differ."
+        }
+      }
     }
   },
   "exceptions": {
@@ -107,6 +314,18 @@
     },
     "setting_unconfirmed": {
       "message": "The cloud did not confirm the change. Check the printer before trying again. There is no automatic retry."
+    },
+    "ace_target": {
+      "message": "Select an ACE unit, bay 1–4 and a valid RGB color for material changes."
+    },
+    "ace_missing": {
+      "message": "This ACE unit is disconnected or unavailable. Check the printer, unit and cloud."
+    },
+    "ace_locked": {
+      "message": "Action blocked. Check the printer, bay and filament path on the card. Finish any pending feed at the printer."
+    },
+    "ace_changed": {
+      "message": "ACE reports disagree. Check the spool at the printer. Nothing was sent."
     }
   },
   "config": {
@@ -536,6 +755,9 @@
       },
       "secondary_dry_status_is_drying": {
         "name": "ACE 2 drying"
+      },
+      "filament_low": {
+        "name": "Filament low"
       }
     }
   }

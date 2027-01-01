@@ -783,6 +783,8 @@ class AnyPrintHubCard extends HTMLElement {
       const desc = add(reel,"div");
       add(desc,"strong",slot.material_type || tr("Spule","Spool"));
       add(desc,"div",slot.fed ? tr("Eingezogen","Fed") : tr("Belegt","Occupied"));
+      if(this.source.user?.is_admin && slot.material_type)
+        button(body,"reel",tr("Rolle & Restmenge","Spool & balance"),()=>this.spoolView(tr,slot.display_slot));
       for (const [action,key,label] of [["finish","yes",tr("Einzug abschließen","Finish feeding")],
         ["feed","down",tr("Einziehen","Feed")],["retract","up",tr("Zurückziehen","Retract")]]) {
         if (actions[action]?.includes(n)) button(body,key,label,() =>
@@ -809,7 +811,8 @@ class AnyPrintHubCard extends HTMLElement {
         const b = add(palette,"button");
         b.type = "button";
         b.style.setProperty("--swatch","#"+hex);
-        b.setAttribute("aria-label","#"+hex);
+        b.title=filamentColor(hex.match(/../g).map(v=>parseInt(v,16)),tr)+" · #"+hex.toUpperCase();
+        b.setAttribute("aria-label",b.title);
         b.onclick = () => { picker.value = "#"+hex; update(); };
         return b;
       });
@@ -821,13 +824,14 @@ class AnyPrintHubCard extends HTMLElement {
       const save = button(body,"color",tr("Änderung prüfen","Review changes"),() =>
         review("edit",{slot:n,material,color:rgb},tr("Spule bearbeiten","Edit spool"),
           "Slot "+slot.display_slot+" · "+material+" · "+picker.value.toUpperCase(),
-          tr("Ändert die Materialdaten am Drucker.","Changes the material details on the printer.")),true);
+          tr("Ändert die Materialdaten am Drucker. Prüfe danach die lokale Rollenzuordnung.",
+             "Changes material details on the printer. Check the local spool assignment afterwards.")),true);
       const update = () => {
         material = select.value;
         rgb = picker.value.slice(1).match(/../g).map(pair => parseInt(pair,16));
         coil.style.setProperty("--filament",picker.value);
         desc.firstChild.textContent = material || tr("Spule","Spool");
-        code.textContent = picker.value.toUpperCase();
+        code.textContent = filamentColor(rgb,tr)+" · "+picker.value.toUpperCase();
         swatches.forEach((b,i) => b.setAttribute("aria-pressed",String("#"+choices[i] === picker.value)));
         save.disabled = !material || (material === slot.material_type && String(rgb) === String(slot.color));
       };
@@ -914,7 +918,7 @@ class AnyPrintHubCard extends HTMLElement {
     return body;
   }
 
-  spoolView(tr) {
+  spoolView(tr,focusSlot=null) {
     const entity_id=this.config.entity;
     const body=this.openView("reel",tr("Spulenverwaltung","Spool manager"),tr);
     body.classList.add("library","inventory");
@@ -922,7 +926,8 @@ class AnyPrintHubCard extends HTMLElement {
     const grams=n=>fmt(n,2)+" g";
     const cost=n=>n.toLocaleString(this.source.language,{style:"currency",currency:"EUR"});
     const source=s=>s.source==="ace"?"ACE":s.source==="external"?tr("Extern","External"):tr("Intern","Internal");
-    const slotName=s=>source(s)+" "+s.slot+" · "+s.material+" · "+filamentColor(s.color,tr);
+    const slotName=s=>(s.source==="ace"?(s.box==null?"ACE":"ACE "+(s.box+1)+tr(" · Fach "," · Bay ")+s.local_slot)+" · Slot ":source(s)+" ")+
+      s.slot+" · "+s.material+" · "+filamentColor(s.color,tr);
     const button=(parent,text,click,symbol,cls="")=>{
       const b=add(parent,"button",text);
       b.type="button"; b.className=cls; b.onclick=click;
@@ -947,7 +952,11 @@ class AnyPrintHubCard extends HTMLElement {
         const req={type:"anyprinthub/spools",entity_id,action,...payload};
         if(action!=="list") Object.assign(req,{revision:data.revision,confirmed:true});
         data=await this.source.callWS(req);
-        if(body.isConnected) overview(action!=="list");
+        if(!body.isConnected) return;
+        const selected=data.slots.find(s=>s.slot===focusSlot);
+        focusSlot=null;
+        if(selected) open(selected,data.rolls.find(r=>r.id===selected.roll));
+        else overview(action!=="list");
       } catch {
         reset();
         add(body,"p",tr("Bestand geändert oder nicht verfügbar. Bitte erneut laden.","Inventory changed or unavailable. Please reload.")).setAttribute("role","alert");
@@ -1043,6 +1052,7 @@ class AnyPrintHubCard extends HTMLElement {
         bar.setAttribute("aria-label",tr("Restgewicht","Remaining weight"));
         badge(body,r);
         add(body,"small",tr("von ","of ")+grams(r.capacity)+(r.price!=null?" · "+cost(r.price)+"/kg":""));
+        if(s) add(body,"small",slotName(s));
         if(r.locked){add(body,"p",tr("Rolle während des Drucks gesperrt.","Spool locked during printing."));return;}
         button(body,tr("Restmenge und Preis ändern","Edit weight and price"),()=>form(s,r),"reel");
         if(r.remaining>0) button(body,tr("Verbrauch nachtragen","Record usage"),()=>form(s,r,true),"no");
@@ -1052,16 +1062,22 @@ class AnyPrintHubCard extends HTMLElement {
       }
       if(!s || data.busy) return;
       add(body,"h4",r?tr("Rolle wechseln","Change spool"):tr("Spule auswählen","Choose a spool"));
-      for(const other of data.rolls.filter(a=>!a.archived && !a.locked && a.material===s.material && a.id!==s.roll && (!a.tagged || s.tagged))){
-        const b=button(body,"",()=>confirm(tr("Rolle zuordnen?","Assign spool?"),other.name+" → "+slotName(s)+" · "+
+      const rank=a=>(a.remaining<=a.threshold?4:0)+(s.color && String(s.color)===String(a.color)?0:2)+(a.slot||a.other?1:0);
+      const candidates=data.rolls.filter(a=>!a.archived && !a.locked && a.material===s.material && a.id!==s.roll &&
+        (s.linked?s.linked===a.id:!a.tagged)).sort((a,b)=>rank(a)-rank(b)||b.remaining-a.remaining);
+      for(const other of candidates){
+        const b=button(body,"",()=>confirm(tr("Rolle zuordnen?","Assign spool?"),(r?r.name+" ("+grams(r.remaining)+") → ":"")+other.name+" ("+grams(other.remaining)+") · "+slotName(s)+" · "+
+          tr("Nur nach dem physischen Wechsel bestätigen. Die Restmengen bleiben erhalten.","Confirm only after physically changing the spool. Balances are preserved.")+" "+
           tr("Bisherige Zuordnungen werden gelöst. Die Slotfarbe wird übernommen.","Previous assignments are removed. Slot color will be applied."),"assign",{roll:other.id,slot:s.slot}),null,"rollRow");
         coil(b,other,other);
         const info=add(b,"span");
         add(info,"b",other.name);
-        add(info,"small","#"+other.id.toUpperCase()+(other.other?" · "+tr("Anderer Drucker","Other printer"):""));
+        add(info,"small",filamentColor(other.color,tr)+" · #"+other.id.toUpperCase());
+        if(other.other || other.slot) add(info,"small",other.other?tr("Anderer Drucker","Other printer"):"Slot "+other.slot);
+        if(rank(other)===0) add(info,"small",tr("Material und Farbe passen","Material and color match")).className="rollMass";
         badge(b,other);
       }
-      if(!s.tagged || !r) button(body,tr("Neue Rolle anlegen","New spool"),()=>form(s,null),"plus","primary");
+      if(!s.linked && (!s.tagged || !r)) button(body,tr("Neue Rolle anlegen","New spool"),()=>form(s,null),"plus","primary");
     };
     const form=(s,r,usage=false)=>{
       reset();button(body,"‹ "+tr("Zurück","Back"),()=>open(s,r));
@@ -1326,7 +1342,7 @@ class AnyPrintHubCard extends HTMLElement {
       check.onchange=()=>{yes.disabled=!check.checked;};
       button(body,tr("Abbrechen","Cancel"),list);
     });
-    const estimate=(result,detail)=>{
+    const estimate=(result,detail,replace)=>{
       const quote=result.estimate;
       if(!quote) return;
       const grams=n=>n.toLocaleString(this.source.language,{maximumFractionDigits:2})+" g";
@@ -1356,6 +1372,18 @@ class AnyPrintHubCard extends HTMLElement {
         const after=add(line,"small",row.after==null?tr("Restmenge offen","Remaining amount unknown"):
           row.after<0?tr("Es fehlen ","Short by ")+grams(-row.after):tr("Rest nach Druck ca. ","Approx. left after print ")+grams(row.after));
         after.className="balance"+(row.low?" rollLow":"");
+        const alt=row.replacement;
+        if(alt){
+          const box=add(panel,"div");box.className="replacement";
+          const title=add(box,"b",tr("Ersatz für Slot ","Replacement for slot ")+row.slot);
+          title.prepend(icon("reel"));
+          const info=add(box,"div",join([alt.name,filamentColor(alt.color,tr),(alt.estimated?"≈ ":"")+grams(alt.remaining)]));
+          dot(info,alt.color);
+          if(!alt.same_color) add(box,"small",tr("Farbabweichung prüfen","Check color match")).className="rollLow";
+          if(alt.slot && detail.mapped && detail.slots.some(s=>s.slot===alt.slot))
+            button(box,tr("Slot ","Review slot ")+alt.slot+tr(" zur Prüfung übernehmen",""),()=>replace(row.slot,alt.slot),"yes");
+          else add(box,"small",tr("Aus dem Bestand · Rolle einsetzen und Zuordnung prüfen.","From stock · Fit the spool and check the assignment."));
+        }
       }
       if(quote.rows.length!==1 && quote.grams!=null) add(panel,"b",tr("Gesamt ","Total ")+grams(quote.grams));
       if(quote.cost==null) add(panel,"small",tr("Gewicht oder Rollenpreis fehlt.","Missing weight or spool price."));
@@ -1516,7 +1544,7 @@ class AnyPrintHubCard extends HTMLElement {
         add(info,"small",join([result.model,printer!==result.model && printer,
           localUpload?tr("Temporärer Cloud-Upload","Temporary cloud upload"):names[result.source],
           ["local","usb"].includes(result.source) && result.path]));
-        estimate(result,detail);
+        estimate(result,detail,(from,to)=>prepare(item,detail,chosen.map(n=>n===from?to:n),options));
         if(!result.estimate) for(const [i,n] of result.slots.entries()) {
           const s=detail.slots.find(x=>x.slot===n);
           dot(add(body,"h4",(i+1)+" → "+slotName(s)),s.color);
@@ -2065,6 +2093,13 @@ class AnyPrintHubCard extends HTMLElement {
       .quoteLine { display:grid; grid-template-columns:38px minmax(0,1fr) auto; align-items:center;
         padding:13px 0 3px; border-top:1px solid var(--divider-color,#8885); gap:3px 9px; font-size:.94rem; }
       .quoteLine .balance { grid-column:2/-1; margin:0; }
+      .replacement { padding:10px; margin:4px 0 12px; border-radius:12px; display:grid; gap:6px;
+        overflow-wrap:anywhere; background:color-mix(in srgb,var(--primary-color,#1688ab) 10%,transparent); }
+      .replacement b,.replacement div,.aceFeedback { display:flex; gap:6px; align-items:center; }
+      .replacement svg,.aceFeedback svg,.slot svg { width:17px; height:17px; flex:none; }
+      .aceFeedback { padding:7px; font-size:.84rem; border-radius:8px; background:#8881; margin:8px 0; }
+      .slot .bay { display:flex; align-items:center; justify-content:center; gap:2px; margin-top:4px; font-size:.73rem; }
+      .slot .bay svg { width:13px; height:13px; }
       .quoteAmount { text-align:right; font-variant-numeric:tabular-nums; align-self:start; }
       .quoteReel { width:37px; height:37px; border-radius:50%; display:grid; place-items:center;
         background:var(--card-background-color,#fff); color:var(--secondary-text-color); }
@@ -2095,7 +2130,8 @@ class AnyPrintHubCard extends HTMLElement {
       .rollWheel b { display:grid; place-items:center; width:23px; height:23px; border-radius:50%;
         color:var(--primary-text-color,#202c39); background:var(--card-background-color,#fff); font-size:.8rem; }
       .inventory progress { margin:18px 0 9px; }
-      .rollLow,dialog .inventory small.rollLow { color:var(--warning-color,#bf6415); }
+      .rollMass { color:var(--primary-color,#1688ab); }
+      .slot small.rollLow,.rollLow,dialog .inventory small.rollLow { color:var(--warning-color,#bf6415); }
       .rollStat { margin:8px 0; background:var(--secondary-background-color,#8881); border-radius:12px;
         padding:14px; display:grid; grid-template-columns:1fr auto; gap:4px 8px; align-items:center; }
       .rollStat small { grid-column:2; justify-self:end; }
@@ -2599,6 +2635,12 @@ class AnyPrintHubCard extends HTMLElement {
               text.push(tr("Füllstand ", "Fill level ") + number.format(fill) + " %");
             }
           }
+          if (actions && mode==="full") {
+            const bay=add(tile,"small",tr("Fach ","Bay ")+s.local_slot);
+            bay.className="bay";
+            if(s.low || s===fed || clickable) bay.prepend(icon(s.low?"reel":s===fed?"yes":"color"));
+            if(s.low) bay.classList.add("rollLow");
+          }
           if (s === fed) text.push(tr("Eingezogen", "Fed"));
           if (mode !== "link") text.splice(1, 0, "Slot " + s.display_slot);
           tile.title = text.join(" · ");
@@ -2624,6 +2666,15 @@ class AnyPrintHubCard extends HTMLElement {
             const toggle = controlButton("refill","refill",label,actions.refill);
             toggle.setAttribute("role","switch");
             toggle.setAttribute("aria-checked",String(group.auto_feed));
+          }
+          const fb=a.ace_control.feedback;
+          if(fb?.box===box-1 && fb.slot){
+            const name={feed:tr("Einzug","Feed"),finish:tr("Abschluss","Finish"),retract:tr("Rückzug","Retract"),edit:tr("Material","Material")}[fb.action];
+            const state={waiting:tr("Ausstehend","Pending"),confirmed:tr("Bestätigt","Confirmed"),
+              accepted:tr("An Cloud gesendet","Sent to cloud"),unconfirmed:tr("Am Gerät prüfen","Check printer")}[fb.status];
+            const line=add(section,"div",tr("Fach ","Bay ")+fb.slot+" · "+name+" · "+state);
+            line.className="aceFeedback";line.setAttribute("role","status");
+            line.prepend(icon(fb.status==="confirmed"?"yes":fb.status==="waiting"?"clock":"reel"));
           }
           const note = actions.finish ? tr("Einzug am Gerät prüfen und abschließen.","Check and finish feeding at the printer.") :
             a.ace_control.waiting === box-1 ? tr("Warte auf Gerätemeldung …","Waiting for device report …") :

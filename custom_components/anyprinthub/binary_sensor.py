@@ -6,7 +6,7 @@ from .monitor import Monitor, discover
 from .telemetry import ACTIVE, TERMINAL
 
 DRY = {"dry_status_is_drying", "secondary_dry_status_is_drying"}
-KEYS = DRY | {"printer_online", "mqtt_connection_active", "job_in_progress", "job_complete",
+KEYS = DRY | {"filament_low", "printer_online", "mqtt_connection_active", "job_in_progress", "job_complete",
               "job_failed", "job_cancelled", "job_is_paused", "is_busy", "is_available"}
 
 
@@ -19,6 +19,9 @@ class Indicator(Monitor, BinarySensorEntity):
         super().__init__(entry, pid, key)
         if key in ("printer_online", "mqtt_connection_active"):
             self._attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+        elif key == "filament_low":
+            self._attr_device_class = BinarySensorDeviceClass.PROBLEM
+            self._attr_icon = "mdi:alert-circle-outline"
         self._refresh()
 
     def _refresh(self):
@@ -35,6 +38,10 @@ class Indicator(Monitor, BinarySensorEntity):
         elif key == "printer_online":
             self._attr_available = status is not None
             value = status == "online"
+        elif key == "filament_low":
+            levels = [slot["low"] for group in attrs.get("filament", {}).values()
+                      for slot in group["spool_info"] if "low" in slot]
+            value = any(levels) if levels else None
         elif key in DRY:
             value = attrs.get(key)
             self._attr_available = self._attr_available and value is not None

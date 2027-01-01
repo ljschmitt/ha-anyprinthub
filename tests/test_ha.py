@@ -1738,6 +1738,100 @@ async def test_camera_requires_explicit_current_printer_and_keeps_secrets_out_of
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 
+async def test_native_ace_actions(hass, app, hass_read_only_user):
+    from homeassistant.core import Context
+    from homeassistant.exceptions import Unauthorized
+    from homeassistant.helpers.service import _load_services_file
+    from homeassistant.loader import async_get_integration
+    from custom_components.anyprinthub import services
+
+    entry = fixture_entry(hass)
+    pid, other = entry.data["printers"]
+    material = {"index": 2, "status": 5, "type": "PLA", "edit_status": 1}
+    unit = {"id": 1, "status": 1, "loaded_slot": -1, "slots": [material]}
+    first = {"id": 0, "status": 1, "loaded_slot": -1, "slots": []}
+    row = {"machine_type": 20030, "key": "fixture", "device_status": 1, "is_printing": 1,
+           "multi_color_box": [unit, first]}
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value={pid: row, other: {"device_status": 2}}),
+        patch.object(Cloud, "info", return_value={}),
+        patch.object(Cloud, "projects", return_value={}),
+        patch.object(Cloud, "hardware", return_value={}),
+        patch.object(Cloud, "project_page", return_value=[]),
+        patch.object(Cloud, "ace_control", new_callable=AsyncMock) as send,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        active = entry.runtime_data
+        registry = er.async_get(hass)
+        status = registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_{pid}_printer_status")
+        target = dict(device_id=registry.async_get(status).device_id, box_id="1", slot_number=3)
+        integration = await async_get_integration(hass, DOMAIN)
+        descriptions = await hass.async_add_executor_job(_load_services_file, integration)
+        assert len(services.MATERIAL_ACTIONS) == 9
+        for key in (*services.MATERIAL_ACTIONS, services.FEED, services.RETRACT):
+            assert hass.services.has_service(DOMAIN, key)
+            fields = descriptions[key]["fields"]
+            assert fields["slot_number"]["selector"]["number"]["max"] == 4
+            if key in services.MATERIAL_ACTIONS:
+                assert "color_rgb" in fields["color"]["selector"]
+
+        async def call(name, user=None, **data):
+            return await hass.services.async_call(DOMAIN, name, {**target, **data},
+                                                  blocking=True, return_response=True, context=Context(user_id=user))
+
+        async def poll():
+            active._confirm(pid)
+            await active._sync_account()
+            active._notify()
+            await hass.async_block_till_done()
+
+        with pytest.raises(Unauthorized):
+            await call(services.FEED, user=hass_read_only_user.id)
+        for args in ({"box_id": -1}, {"box_id": True}, {"slot_number": 9}, {"finished": True}, {"slot_number": 2}):
+            with pytest.raises(HomeAssistantError):
+                await call(services.FEED, **args)
+        with pytest.raises(HomeAssistantError):
+            await call(services.RETRACT)
+        for rgb in ([0, 0, 256], [0, False, 1]):
+            with pytest.raises(HomeAssistantError):
+                await call("multi_color_box_set_slot_pla", color=rgb)
+        send.assert_not_awaited()
+        for i, (name, value) in enumerate(services.MATERIAL_ACTIONS.items()):
+            rgb = [11, i, 255]
+            assert (await call(name, color=rgb))["status"] == "accepted"
+            send.assert_awaited_with(pid, "edit", 1, {"slot": 3, "material": value, "color": rgb})
+            with pytest.raises(HomeAssistantError):
+                await call(services.FEED)
+            material.update(type=value, color=rgb)
+            await poll()
+            assert active.ace_view(pid)["feedback"]["status"] == "confirmed"
+            assert (await call(name, color=rgb))["status"] == "already_reported"
+
+        assert (await call(services.FEED))["finish_required"]
+        send.assert_awaited_with(pid, "feed", 1, {"slot": 3})
+        unit["loaded_slot"] = 2
+        await poll()
+        with pytest.raises(HomeAssistantError):
+            await call(services.FEED, finished=True, slot_number=2)
+        assert (await call(services.FEED, finished=True))["action"] == "finish"
+        send.assert_awaited_with(pid, "finish", 1, {"slot": 3})
+        assert active.ace_view(pid)["feedback"]["status"] == "accepted"
+        with pytest.raises(HomeAssistantError):
+            await call(services.RETRACT, slot_number=1)
+        await call(services.RETRACT)
+        send.assert_awaited_with(pid, "retract", 1, {"slot": 3})
+        unit["loaded_slot"] = -1
+        await poll()
+        assert active.ace_view(pid)["feedback"]["action"] == "retract"
+        row["is_printing"] = 2
+        with pytest.raises(HomeAssistantError):
+            await call(services.FEED)
+        assert send.await_count == 12
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_native_fdm_actions(hass, app, hass_read_only_user, hass_admin_user):
     """Use HA's service registry, real selectors and permissions, and a simulated cloud."""
     from homeassistant.core import Context
@@ -2055,6 +2149,13 @@ async def test_file_browser_explicit_orders_and_single_use_review(hass, app, has
             result = await request("review", key=key, slots=[], options={"auto_leveling": True})
             return result["ticket"]
 
+        alerts = []
+        hass.bus.async_listen("anyprinthub_material_shortage", lambda e: alerts.append(e.data))
+        quote = {"shortage": True, "rows": [{"slot": 1, "after": -12.5, "replacement": {"name": "hidden"}}]}
+        with patch.object(entry.runtime_data.rolls, "estimate", return_value=(quote, "stock")):
+            assert await review() is None
+            await hass.async_block_till_done()
+        assert alerts == [{"entity_id": status, "slots": [{"slot": 1, "missing_g": 12.5}]}]
         ticket = await review()
         await request("start", False, key=ticket)
         file["size"] += 1
@@ -2178,6 +2279,8 @@ async def test_local_spools_revision_restart_account_and_auto_usage(hass, app, h
         assert data["stats"]["day"]["cost"] == 0.5
         assert data["stats"]["month"]["grams"] == 20
         assert active.rolls.level(pid, 4)["low"]
+        low = er.async_get(hass).async_get_entity_id("binary_sensor", DOMAIN, f"{entry.entry_id}_{pid}_filament_low")
+        assert hass.states.get(low).state == "on"
         colors = {"paints": [{"grams": 10}, {"grams": 15}], "grams": 25}
         cost, _ = active.rolls.estimate(pid, colors, [4, 4])
         assert cost["cost"] == 0.625 and not cost["shortage"]
@@ -2191,6 +2294,11 @@ async def test_local_spools_revision_restart_account_and_auto_usage(hass, app, h
         assert data["slots"][1]["roll"] == rid and not data["slots"][0]["roll"]
         data = await request("consume", roll=rid, grams=5, confirmed=True, revision=data["revision"])
         assert data["rolls"][0]["remaining"] == 95 and data["stats"]["all"]["grams"] == 25
+        data = await request("create", **{**payload, "revision": data["revision"], "confirmed": True})
+        quote, _ = active.rolls.estimate(pid, {"paints": [{"grams": 110}]}, [5])
+        assert quote["rows"][0]["replacement"]["slot"] == 4
+        data = await request("detach", roll=rid, revision=data["revision"], confirmed=True)
+        assert hass.states.get(low).state == "off"
         send.assert_not_awaited()
         assert await hass.config_entries.async_unload(entry.entry_id)
 

@@ -350,7 +350,7 @@ def main():
           window.calls=[];
           window.showAce = (revision,language="de") => {
             display(language,"online",{filament:inventory,dry_status_is_drying:false,secondary_dry_status_is_drying:true,
-              ace_control:{revision,idle:true,materials:["PLA","PETG"],presets:[null,{temperature:50,minutes:120},null,null],
+              ace_control:{revision,idle:true,materials:["PLA","PETG"],feedback:{box:1,slot:2,action:"edit",status:"confirmed"},presets:[null,{temperature:50,minutes:120},null,null],
                 boxes:{0:{dry:true,refill:true,edit:[2],retract:[1]},1:{stop:true,feed:[2],edit:[2]}}}});
             card.source.user={is_admin:true};
             card.source.callWS=async data => calls.push(data);
@@ -386,7 +386,9 @@ def main():
         trays.last.locator("button.slot").click()
         assert not modal.locator("img").count()
         modal.locator("select").select_option("PETG")
+        assert "Rolle & Restmenge" in modal.inner_text()
         modal.locator(".palette button").first.click()
+        assert "Weiß" in modal.locator(".customColor").inner_text()
         assert modal.evaluate("(el) => el.scrollWidth <= el.clientWidth && el.querySelector('.view').scrollWidth <= el.querySelector('.view').clientWidth")
         modal.locator("button.color").click()
         assert "Slot 9" in modal.inner_text() and "Fach 2" in modal.inner_text()
@@ -404,6 +406,18 @@ def main():
         trays.last.locator("button.stop").click()
         modal.locator("button.yes").click()
         assert page.evaluate("calls[3].action") == "stop" and page.evaluate("calls[3].box") == 1
+        page.keyboard.press("Escape")
+        assert "Bay 2 · Material · Confirmed" in trays.last.inner_text()
+        page.evaluate("""() => {
+          card.source.callWS=async m=>{
+            if(m.type!=="anyprinthub/spools" || m.action!=="list") throw Error();
+            return {slots:[{slot:9,box:1,local_slot:2,source:"ace",material:"PLA",color:[255,255,255]}],rolls:[]};
+          };
+        }""")
+        trays.last.locator("button.slot").click()
+        modal.get_by_text("Spool & balance").click()
+        modal.get_by_text("New spool").wait_for()
+        assert "ACE 2 · Bay 2 · Slot 9" in modal.inner_text()
         page.keyboard.press("Escape")
         assert page.evaluate("document.documentElement.scrollWidth <= 320")
         page.evaluate("""() => {
@@ -689,6 +703,9 @@ def main():
               dimensions:[58,58,27],material:"PLA",paints:[{material:"PLA",color:[25,178,180],grams:26.3}],
               slots:[slot(1,[25,178,180]),slot(2,[239,171,56]),slot(4,[90,122,244]),slot(5,[215,87,120])],
               options:["auto_leveling","flow_calibration","vibration_compensation","camera_timelapse"]};
+            if(m.action==="review" && m.slots[0]===1) return {...item,model:"Kobra X",source:"cloud",slots:m.slots,
+              options:m.options,estimate:{shortage:true,grams:26.3,rows:[{slot:1,material:"PLA",after:-5,grams:26.3,
+                replacement:{name:"Lagune",slot:4,color:[90,122,244],remaining:90,same_color:false}}]}};
             if(m.action==="review") return {...item,model:"Kobra X",source:"cloud",ticket:"test",slots:m.slots,options:m.options};
             return {accepted:true};
           };
@@ -708,7 +725,15 @@ def main():
         modal.locator(".fileRow").first.click()
         modal.locator(".spoolChoice button").first.wait_for()
         assert modal.locator("button.primary").is_disabled()
-        modal.locator(".spoolChoice button").nth(2).click()
+        modal.locator(".spoolChoice button").first.click()
+        modal.locator("button.primary").click()
+        modal.locator(".replacement button").wait_for()
+        assert "Lagune" in modal.inner_text() and "Farbabweichung prüfen" in modal.inner_text()
+        assert "Druck jetzt starten" not in modal.inner_text()
+        assert modal.locator(".view").evaluate("el=>el.scrollWidth<=el.clientWidth")
+        modal.locator(".replacement button").click()
+        assert modal.locator(".spoolChoice button").nth(2).get_attribute("aria-pressed") == "true"
+        assert not page.evaluate("orders.some(m=>m.action==='start')")
         modal.locator("input").first.check()
         assert modal.locator(".view").evaluate("el=>el.scrollWidth<=el.clientWidth")
         modal.locator("button.primary").click()

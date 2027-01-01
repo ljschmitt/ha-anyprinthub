@@ -186,6 +186,21 @@ Die Steuerung benötigt eine unterstützte Sitzung, HA-Steuerrechte und aktuelle
 
 Pro ACE gibt es zusätzlich vier Vorgabetasten, eine Stopptaste und einen Nachfüllschalter. Diese HA-Entitäten sind standardmäßig deaktiviert. Nach Aktivierung können sie **ohne Dialog** Befehle auslösen. Alle aktiven ACE-Aktionen wurden bisher ausschließlich mit simulierten Antworten getestet.
 
+### ACE-Aktionen in HA
+
+Wähle unter **Aktion hinzufügen → AnyPrintHub** den Drucker, die ACE-Box und das **Fach 1–4 an dieser Box**. Beim Kobra X kann z. B. Slot 9 zum zweiten Fach der zweiten ACE gehören. Die Card zeigt beide Nummern. Der interne Halter und der reservierte Zulauf sind keine ACE-Ziele.
+
+- Neun Materialaktionen für PLA, PLA SE, PETG, ABS, ASA, PC, PA, PACF und HIPS verwenden den HA-Farbwähler. Die Änderung betrifft den Drucker. Prüfe danach die lokale Zuordnung über **Rolle & Restmenge**. Beim bestätigten Wechsel bleiben beide Restgewichte erhalten.
+- **Filament einziehen** startet mit ausgeschaltetem **Einzug abschließen**. Prüfe den Einzug vor Ort. Wähle dieselbe Box und dasselbe Fach mit eingeschaltetem Abschluss für den zweiten Schritt. **Filament zurückziehen** verlangt das tatsächlich eingezogene Fach. HA-Aktionen haben keinen zusätzlichen Dialog. Verwende motorische Aktionen nur unter Aufsicht.
+- Die Card zeigt die Rückmeldung je Fach. Der Abschluss hat keine eindeutige Geräterückmeldung. Die optionale Antwort `accepted` bestätigt nur den Cloud-Eingang. Keine automatische Wiederholung.
+- Beim Umstieg von V1 wähle das Gerät neu. `box_id` ist 0 oder 1, `slot_number` ist auch beim Rückzug erforderlich. `color` enthält drei RGB-Werte. Die Namen der elf Aktionen stehen in der [Migrationsmatrix](docs/MIGRATION.md).
+
+### Materialwarnungen
+
+Der Problemsensor **Filament knapp** meldet, wenn eine zugeordnete Rolle ihre Warnschwelle erreicht oder unterschreitet. Ohne bekannte Restmenge bleibt der Zustand unbekannt. Für Benachrichtigungen in HA auf den Wechsel zu **Ein** reagieren. Bei bekannter Unterdeckung löst jede geprüfte Druckzusammenfassung das Ereignis `anyprinthub_material_shortage` mit `entity_id` und `slots` aus. Jeder Eintrag enthält `slot` und `missing_g`. Empfänger wählst du in deiner Automation selbst.
+
+Bei zu wenig Material schlägt die Card eine Rolle mit dem gleichen Material und ausreichendem Restgewicht für den gesamten Bedarf des Slots vor. Passende Farben werden bevorzugt. Eine andere belegte Position kann zur erneuten Prüfung übernommen werden. Eine Rolle aus dem Bestand zuerst einsetzen und zuordnen. Der Vorschlag löst keinen Wechsel oder Druckstart aus.
+
 ### Dateien und Druckvorbereitung
 
 Öffne **Dateien** als HA-Administrator in der Card des gewünschten Druckers. Die Cloud-Bibliothek gehört zum gesamten Konto. Suche und Sortierung gelten für geladene Dateien. Lade weitere Seiten bei Bedarf. HA lädt Vorschaubilder ohne Weitergabe der Cloud-Sitzung an den Browser. Die Dateiliste bleibt je Verbindung und Gerät maximal zehn Minuten im Arbeitsspeicher verfügbar.

@@ -60,14 +60,14 @@ Alle V1-Schlüssel sind unten einzeln nachschlagbar. `Teilweise` bei Messwerten 
 
 ### V1-Dienste
 
-Die folgenden 34 Dienstnamen sind Migrationsziele. Sechs FDM-Aktionen stehen unter der Domain `anyprinthub` bereit. 28 Dienstnamen bleiben offen. V2 nutzt ausschließlich die HA-Geräteauswahl und behält die V1-Wertfelder bei. Automationen müssen beim Umstieg angepasst werden.
+Die folgenden 34 Dienstnamen sind Migrationsziele. Sechs FDM-Aktionen und elf ACE-Aktionen stehen unter der Domain `anyprinthub` bereit. 17 Dienstnamen bleiben offen. V2 nutzt ausschließlich die HA-Geräteauswahl. FDM behält die Wertfelder bei. ACE verlangt Box und lokales Fach auch beim Rückzug und nutzt einen RGB-Farbwähler. Automationen müssen beim Umstieg angepasst werden.
 
 | Bereich | V1-Dienste | Offene Abnahme |
 |---|---|---|
 | Diagnose | `start_printer_diagnostics`, `export_printer_diagnostics` | Adminrechte, ein Drucker, lokale Aufnahme mit Ablauf und bereinigtem Export |
 | Licht | `debug_set_light_status` | Typ und Zustand abgleichen, keine fremden Geräte |
-| Slot-Presets | `multi_color_box_set_slot_pla`, `multi_color_box_set_slot_petg`, `multi_color_box_set_slot_abs`, `multi_color_box_set_slot_pacf`, `multi_color_box_set_slot_pc`, `multi_color_box_set_slot_asa`, `multi_color_box_set_slot_hips`, `multi_color_box_set_slot_pa`, `multi_color_box_set_slot_pla_se` | Card und validierte Cloud-Aufträge simuliert. V1-Dienstnamen und Gerätetest offen. |
-| Material | `multi_color_box_filament_extrude`, `multi_color_box_filament_retract` | Einziehen, expliziter Abschluss und Rückzug in der Card simuliert. Abbruch, HA-Dienste und Gerätetest offen. |
+| Slot-Presets | `multi_color_box_set_slot_pla`, `multi_color_box_set_slot_petg`, `multi_color_box_set_slot_abs`, `multi_color_box_set_slot_pacf`, `multi_color_box_set_slot_pc`, `multi_color_box_set_slot_asa`, `multi_color_box_set_slot_hips`, `multi_color_box_set_slot_pa`, `multi_color_box_set_slot_pla_se` | Card und neun native Aktionen mit Farbwahl simuliert. Gerätetest offen. |
+| Material | `multi_color_box_filament_extrude`, `multi_color_box_filament_retract` | Einziehen, expliziter Abschluss und Rückzug in der Card und in zwei HA-Aktionen simuliert. Abbruch und Gerätetest offen. |
 | Upload | `print_and_upload_save_in_cloud`, `print_and_upload_no_cloud_save` | Card mit lokaler Vorprüfung, Fortschritt, Abbruch, Reservierung, signiertem PUT, Übernahme und Freigabe simuliert. HA-Dienste, Anbieterabnahme und temporäre Löschung offen. |
 | Start | `print_file_local`, `print_file_udisk` | Drucker, Datei, Vorschau, Spulenreihenfolge und Startoptionen vor Versand prüfen |
 | Entfernen | `delete_file_local`, `delete_file_udisk`, `delete_file_cloud` | Einmalige Bestätigung, erneuter Dateiabgleich und Antwortprüfung simuliert. HA-Dienste und reale Abnahme offen. |
@@ -134,6 +134,10 @@ Nach dem HA-Neustart wurden beide Drucker im Leerlauf passiv geprüft. Beim Kobr
 
 ### ACE-Steuerung
 
+Nach dem Neustart lieferte HA die 17 Aktionen mit korrekten Auswahlelementen, Symbolen und Übersetzungen in beiden Sprachen. Kobra X und Kobra 3 meldeten je eine ACE und frische MQTT-Berichte. Mit gefilterten Daten zeigte der isolierte Browser je vier interaktive ACE-Fächer und den Weg zur lokalen Zuordnung. Ohne verwaltete Rollen blieb der Warnsensor erwartungsgemäß unbekannt. Materialwechsel, Benachrichtigungsauslöser mit echten Gewichten und physische Gerätewirkung sind noch offen. Keine Druckerbefehle gesendet.
+
+`test_native_ace_actions` prüft alle elf Aktionen mit HA-Berechtigungen, Geräten, lokaler Fachnummer und simulierten Rückmeldungen. `test_transport.py` prüft Ersatzrollen nach Material, Farbe, Bestand und Belegung. `test_ha.py` prüft den Problemsensor `filament_low` und das Ereignis `anyprinthub_material_shortage` ohne Rollen- oder Dateinamen. `card_browser.py` prüft die Übergabe zur Spulenverwaltung sowie eine geänderte Auswahl vor erneuter Druckprüfung. Vorschläge verwenden lokale Bestände. Ein physischer Wechsel ist damit nicht belegt.
+
 `ace.py` beschreibt die erlaubten Felder der V1-Aufträge 1207, 1208, 1211 und 1212. Boxen 0 und 1 werden einzeln adressiert. Für Material und Einzug zählt ausschließlich das lokale Fach 1–4, auf der Leitung 0–3. Rückzug verwendet wie V1 den Index −1 und erfordert darum einen eindeutigen Filamentweg. Der Kobra-X-Halter −1 ist keine ACE. Unbekannte, leere oder automatisch erkannte Fächer erhalten keinen Materialeditor. Die Aktualisierung verwendet ausschließlich reguläre Cloud-Abfragen und eingehende MQTT-Berichte.
 
 `test_transport.py` prüft die sieben Varianten, Eingabegrenzen und MQTT-Rückmeldungen. `test_ha.py` simuliert zwei Boxen, eine unvollständige Detailantwort, geänderte Auswahl, gesperrte Aktionen und konkurrierende Zugriffe. `card_browser.py` prüft die Vorschau, Bestätigung und Abbruch am schmalen Bildschirm. Eine Auftrags-ID belegt nur den Cloud-Eingang. Der Abschluss des Einzugs hat keine eindeutige Rückmeldung. Für die Abnahme fehlen beaufsichtigte Versuche an ACE 1 Pro, ACE 2 Pro und Doppel-ACE, insbesondere Einzug und Abschluss, physische Wirkung und unabhängiger Trocknungsstopp. Bis dahin am Drucker prüfen und bei Unklarheit dort bedienen.
@@ -181,7 +185,7 @@ Die Namen bezeichnen V1-Testdateien unter `tests/`. V2 nutzt eigene synthetische
 | `test_cloud_transport.py`, `test_config_flow_auth_retry.py`, `test_password_login.py`, `test_setup_error_handling.py` | `test_transport.py`, `test_password_login.py`, `test_ha.py` für Authentifizierung, Sitzungswechsel, Fehler und Wartezeiten |
 | `test_ca_store.py`, `test_mqtt_certificate_flow.py`, `test_mqtt_tls.py`, `test_mqtt_reconnect.py` | `test_ca_store.py`, `test_ha.py`, `test_transport.py` für TLS, Paket, Erlaubnis, Wiederverbindung und Quittungen |
 | `test_connection_events.py`, `test_connection_trace.py`, `test_printer_diagnostics.py` | `test_ha.py` für Diagnosegrenzen. Ereignisfilter, Rotation und Aufnahme offen. |
-| `test_device_registration.py`, `test_entry_lifecycle.py` | `test_ha.py` für Einrichtung, Geräte, Reload und Entladen. Panel-Lebenszyklus bei mehreren Konten und fremdem Pfad geprüft. Sechs gemeinsame FDM-Aktionen mit Geräteauswahl und Prüfung nach dem Entladen getestet. |
+| `test_device_registration.py`, `test_entry_lifecycle.py` | `test_ha.py` für Einrichtung, Geräte, Reload und Entladen. Panel-Lebenszyklus bei mehreren Konten und fremdem Pfad geprüft. Gemeinsame FDM- und ACE-Aktionen mit Geräteauswahl, FDM auch nach dem Entladen getestet. |
 | `test_slicer_token_commands.py`, `test_slicer_token_recovery.py` | Autorisierte Eingabe und Reauth testen. Keine Übernahme von Zugriffen auf fremde Speicher oder Logs. |
 | `test_print_time_units.py`, `test_mqtt_firmware_reports.py` | `test_transport.py` und `test_ha.py` für Zeiten, Leveling und verspätete Meldungen. Vollständige Firmware-Replays offen. |
 | `test_ace_drying.py`, `test_loaded_slot.py`, `test_rack_printing.py`, `test_external_shelves.py`, `test_print_slot_mapping.py` | Passive Spulen- und Trocknungsanzeige, lokale und sichtbare Slotnummern, Zuordnungsindizes, Füllstand und Teilberichte getestet. ACE-Aufträge mit simulierten Antworten geprüft. Haltersteuerung und aktive Geräteabnahme offen. |

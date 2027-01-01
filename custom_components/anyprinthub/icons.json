@@ -17,6 +17,39 @@
     },
     "change_print_box_fan_speed": {
       "service": "mdi:fan-auto"
+    },
+    "multi_color_box_set_slot_pla": {
+      "service": "mdi:palette"
+    },
+    "multi_color_box_set_slot_pla_se": {
+      "service": "mdi:palette"
+    },
+    "multi_color_box_set_slot_petg": {
+      "service": "mdi:palette"
+    },
+    "multi_color_box_set_slot_abs": {
+      "service": "mdi:palette"
+    },
+    "multi_color_box_set_slot_asa": {
+      "service": "mdi:palette"
+    },
+    "multi_color_box_set_slot_pc": {
+      "service": "mdi:palette"
+    },
+    "multi_color_box_set_slot_pa": {
+      "service": "mdi:palette"
+    },
+    "multi_color_box_set_slot_pacf": {
+      "service": "mdi:palette"
+    },
+    "multi_color_box_set_slot_hips": {
+      "service": "mdi:palette"
+    },
+    "multi_color_box_filament_extrude": {
+      "service": "mdi:arrow-down-bold-circle-outline"
+    },
+    "multi_color_box_filament_retract": {
+      "service": "mdi:arrow-up-bold-circle-outline"
     }
   }
 }

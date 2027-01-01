@@ -111,6 +111,7 @@ class Runtime:
         self._pending_commands = {}
         self._ace_views = {}
         self._ace_pending = {}
+        self._ace_feedback = {}
         self._ace_finish = {}
         self._ace_cloud = {}
         self._ace_idle = {}
@@ -465,6 +466,7 @@ class Runtime:
                 self._hardware_readback.pop(pid, None)
                 self._ace_views.pop(pid, None)
                 self._ace_pending.pop(pid, None)
+                self._ace_feedback.pop(pid, None)
                 self._ace_finish.pop(pid, None)
                 self._traffic.pop(pid, None)
                 self._updates.pop(pid, None)
@@ -816,10 +818,18 @@ class Runtime:
             dry = values.get(DRYING_KEYS[box])
             if ace.matches(groups.get(ace.GROUPS[box]), dry, action, args):
                 self._ace_pending.pop(pid)
+                self._ace_feedback[pid] = now + 60, box, action, args.get("slot"), "confirmed"
             elif now >= deadline:
                 result["unconfirmed"] = box
             else:
                 result["waiting"] = box
+            if pid in self._ace_pending:
+                result["feedback"] = {"box": box, "action": action, "slot": args.get("slot"),
+                                      "status": "waiting" if now < deadline else "unconfirmed"}
+        if pid not in self._ace_pending and pid in self._ace_feedback:
+            until, box, action, slot, status = self._ace_feedback[pid]
+            if now < until:
+                result["feedback"] = {"box": box, "action": action, "slot": slot, "status": status}
         finish = self._ace_finish.get(pid)
         if finish and (finish[0] not in units or pid in self._busy
                        or not groups.get(ace.GROUPS[finish[0]], {}).get("connected")):
@@ -844,7 +854,7 @@ class Runtime:
             self._ace_views.pop(pid, None)
             return {}
         result.update(boxes=boxes, presets=ace.presets(self.entry.options), materials=list(ace.MATERIALS), idle=idle)
-        context = (route, profile.model, units, groups, result.copy())
+        context = (route, profile.model, units, groups, {k: v for k, v in result.items() if k != "feedback"})
         previous = self._ace_views.get(pid)
         if not previous or context != previous[0]:
             self._ace_views[pid] = context, uuid4().hex
@@ -859,13 +869,13 @@ class Runtime:
                     and authorize())
 
         if self._lock.locked() or not permitted():
-            raise HomeAssistantError("ACE unavailable or state changed")
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="ace_locked")
         async with self._lock:
             try:
                 self._confirm(pid)
                 await self._sync_account()
                 if not permitted():
-                    raise HomeAssistantError("Printer or ACE changed")
+                    raise HomeAssistantError(translation_domain=DOMAIN, translation_key="setting_changed")
                 # Recent MQTT can mask a changed slot in a cloud response.
                 group = self._ace_cloud.get(pid, {}).get(ace.GROUPS[box])
                 live = spools.inventory(self.current(pid))
@@ -875,13 +885,15 @@ class Runtime:
                         or (action == "refill" and (group["auto_feed"] is None or group["auto_feed"] == args["enabled"]
                                                     or live[ace.GROUPS[box]]["auto_feed"] == args["enabled"]))
                         or (action == "dry" and not self._ace_idle.get((pid, box)))):
-                    raise HomeAssistantError("ACE reports disagree")
+                    raise HomeAssistantError(translation_domain=DOMAIN, translation_key="ace_changed")
                 if action == "feed":
                     self._ace_finish[pid] = (box, args["slot"])
+                self._ace_feedback.pop(pid, None)
                 self._ace_pending[pid] = (box, action, args, time.monotonic() + 30)
                 self._confirm(pid)
                 await self.api.ace_control(pid, action, box, args)
                 if action == "finish":
+                    self._ace_feedback[pid] = time.monotonic() + 60, box, action, args["slot"], "accepted"
                     self._ace_finish.pop(pid, None)
                     self._ace_pending.pop(pid, None)
             except CloudError as error:
@@ -889,7 +901,7 @@ class Runtime:
                 if error.reason in {"invalid_auth", "wrong_account"} and not self._closed:
                     await self._stop_broker()
                     self.entry.async_start_reauth(self.hass)
-                raise HomeAssistantError("ACE command unconfirmed") from None
+                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="setting_unconfirmed") from None
             finally:
                 self._notify()
 

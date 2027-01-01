@@ -32,6 +32,7 @@ def slot_data(values):
             result[slot["display_slot"]] = {
                 "bay": f"{slot['source']}/{box}/{index}", "slot": slot["display_slot"],
                 "source": slot["source"], "loaded": slot["spool_loaded"], "wire": slot["ams_index"],
+                "box": box, "local_slot": slot["local_slot"],
                 "material": slot["material_type"], "color": slot["color"],
                 "tag": getattr(raw, "tag", None), "fed": slot["fed"] or slot["source"] == "external",
             }
@@ -75,6 +76,32 @@ def reconcile(rolls, machines):
             unbind(roll)
         elif hits and same(roll, hits[0][1]):
             bind(roll, *hits[0])
+
+
+def replacement(rolls, scope, slots, target, required, excluded):
+    """Prefer a color match, then an installed spool and the smallest sufficient balance."""
+    if not target or not target["material"] or not required:
+        return None
+    local = {s["bay"]: s for s in slots.values()}
+    candidates = []
+    for rid, roll in rolls.items():
+        if (rid in excluded or roll["archived"] or roll["material"] != target["material"]
+                or roll["remaining"] < required or roll["scope"] not in (None, scope)):
+            continue
+        slot = None
+        if roll["scope"] is not None:
+            current = local.get(roll["bay"])
+            if not current or not same(roll, current) or current["source"] == "external":
+                continue
+            slot = current["slot"]
+        match = bool(roll["color"] and roll["color"] == target["color"])
+        candidates.append((not match, slot is None, roll["remaining"], rid, slot))
+    if not candidates:
+        return None
+    different, _, remaining, rid, slot = min(candidates)
+    roll = rolls[rid]
+    return {"id": rid, "name": roll["name"], "remaining": remaining, "slot": slot,
+            "color": roll["color"], "same_color": not different, "estimated": roll["estimated"]}
 
 
 def label(text):
@@ -258,6 +285,9 @@ def update(path, account, machines, date, scope=None, msg=None, plan=None):
                 raise ValueError
             if msg["action"] in ("assign", "create"):
                 target = machines[scope]["slots"][msg["slot"]]
+                previous = locate(rolls, scope, target)
+                if previous and any(previous in v["entries"] for v in state["active"].values()):
+                    raise ValueError
                 if target["tag"] and sum(s["tag"] == target["tag"] for m in machines.values()
                                          for s in m["slots"].values()) != 1:
                     raise ValueError
@@ -280,6 +310,7 @@ class Inventory:
         self.last = {}
         self.error = False
         self.jobs = set()
+        self.in_use = set()
 
     def machines(self):
         rt = self.rt
@@ -339,6 +370,14 @@ class Inventory:
                              grams=grams, remaining=remaining, after=after, cost=cost,
                              low=after is not None and after <= roll["threshold"]))
             evidence.append((rid, price, remaining, roll.get("threshold")))
+        excluded = self.in_use.union(rid for rid, *_ in evidence if rid)
+        for row in rows:
+            if row["after"] is None or row["after"] >= 0:
+                continue
+            suggestion = replacement(self.rolls, scope, slots, slots[row["slot"]], row["grams"], excluded)
+            if suggestion:
+                row["replacement"] = suggestion
+                excluded.add(suggestion["id"])
         total = sum(r["cost"] for r in rows) if rows and all(r["cost"] is not None for r in rows) else None
         return dict(rows=rows, cost=total, grams=item.get("grams"),
                     shortage=any(r["after"] is not None and r["after"] < 0 for r in rows)), archive.fingerprint(evidence)
@@ -391,6 +430,10 @@ class Inventory:
             self.error = True
             return
         changed = self.error or self.rolls != state["rolls"] or self.totals != totals or self.last != state["last"]
+        self.in_use = {rid for info in state["active"].values() for rid in info["entries"]}
+        # An ambiguous chip can unbind a roll even while it is physically present.
+        seen = {s["tag"] for machine in machines.values() for s in machine["slots"].values() if s["tag"]}
+        self.in_use.update(rid for rid, r in state["rolls"].items() if r["scope"] is None and r.get("tag") in seen)
         self.rolls, self.totals, self.last = state["rolls"], totals, state["last"]
         self.error = False
         if changed:
@@ -407,6 +450,9 @@ class Inventory:
                         locations[rid] = (machine, s["slot"])
                     if machine == scope:
                         slots.append(dict(slot=s["slot"], color=s["color"], source=s["source"],
+                                          box=s["box"], local_slot=s["local_slot"],
+                                          linked=next((key for key, r in self.rolls.items()
+                                                       if s["tag"] and r.get("tag") == s["tag"]), None),
                                           material=s["material"], tagged=bool(s["tag"]), roll=rid))
         inventory = []
         for rid, r in self.rolls.items():

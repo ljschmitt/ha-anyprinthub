@@ -22,7 +22,7 @@ RESIN = {
     "job_anti_alias_count": ("anti_count", None), "job_z_thick": ("z_thick", None),
 }
 FDM = {
-    "curr_nozzle_temp", "curr_hotbed_temp", "target_nozzle_temp", "target_hotbed_temp",
+    "filament_low", "curr_nozzle_temp", "curr_hotbed_temp", "target_nozzle_temp", "target_hotbed_temp",
     "job_speed_mode", "print_speed_mode", "print_speed_pct", "fan_speed_pct", "aux_fan_speed_pct",
     "box_fan_level", "nozzle_material", "nozzle_diameter", "build_plate_type", "material_rack_spools",
 }

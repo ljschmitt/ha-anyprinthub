@@ -78,3 +78,52 @@ change_print_box_fan_speed:
           max: 100
           step: 1
           mode: box
+
+multi_color_box_set_slot_pla: &ace_material
+  fields:
+    device_id: *printer
+    box_id: &ace_box
+      required: true
+      selector:
+        select:
+          options:
+            - label: ACE 1
+              value: "0"
+            - label: ACE 2
+              value: "1"
+    slot_number: &ace_slot
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 4
+          step: 1
+          mode: slider
+    color:
+      required: true
+      selector:
+        color_rgb:
+multi_color_box_set_slot_pla_se: *ace_material
+multi_color_box_set_slot_petg: *ace_material
+multi_color_box_set_slot_abs: *ace_material
+multi_color_box_set_slot_asa: *ace_material
+multi_color_box_set_slot_pc: *ace_material
+multi_color_box_set_slot_pa: *ace_material
+multi_color_box_set_slot_pacf: *ace_material
+multi_color_box_set_slot_hips: *ace_material
+
+multi_color_box_filament_extrude:
+  fields:
+    device_id: *printer
+    box_id: *ace_box
+    slot_number: *ace_slot
+    finished:
+      default: false
+      selector:
+        boolean:
+
+multi_color_box_filament_retract:
+  fields:
+    device_id: *printer
+    box_id: *ace_box
+    slot_number: *ace_slot

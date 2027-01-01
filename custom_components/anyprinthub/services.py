@@ -1,4 +1,4 @@
-"""Native Home Assistant actions for the current FDM job."""
+"""Native Home Assistant actions for FDM prints and ACE units."""
 
 import voluptuous as vol
 
@@ -8,7 +8,7 @@ from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import ServiceValidationError, Unauthorized
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
-from . import DOMAIN, hardware
+from . import DOMAIN, ace, hardware, spools
 
 # Keep the V1 action and value names. Only HA's single-device picker selects a target.
 ACTIONS = {
@@ -62,6 +62,46 @@ def _target(hass, device_id, user):
     return runtime, pid, authorized
 
 
+MATERIAL_ACTIONS = {"multi_color_box_set_slot_" + material.lower().replace(" ", "_"): material
+                    for material in ace.MATERIALS}
+FEED = "multi_color_box_filament_extrude"
+RETRACT = "multi_color_box_filament_retract"
+
+
+async def _ace_action(call, runtime, pid, authorized):
+    data = call.data
+    box = hardware.integer(data["box_id"], 1)
+    slot = hardware.integer(data["slot_number"], 4)
+    if box is None or not slot:
+        raise _invalid("ace_target")
+    args = {"slot": slot}
+    if call.service in MATERIAL_ACTIONS:
+        action = "edit"
+        args.update(material=MATERIAL_ACTIONS[call.service], color=data["color"])
+    elif call.service == FEED:
+        action = "finish" if data["finished"] else "feed"
+    else:
+        action = "retract"
+    if not ace.valid(action, box, args):
+        raise _invalid("ace_target")
+    view = runtime.ace_view(pid)
+    if str(box) not in view.get("boxes", {}):
+        raise _invalid("ace_missing")
+    if action != "finish" and "waiting" in view:
+        raise _invalid("setting_pending")
+    if not ace.allowed(view, box, action, args):
+        raise _invalid("ace_locked")
+    status = "accepted"
+    if action == "edit" and ace.matches(spools.inventory(runtime.current(pid))[ace.GROUPS[box]], None, action, args):
+        status = "already_reported"
+    else:
+        await runtime.control_ace(pid, box, action, args, view["revision"], authorized)
+    if call.return_response:
+        return {"status": status, "box_id": box, "slot_number": slot, "action": action,
+                "finish_required": action == "feed"}
+    return None
+
+
 def register(hass):
     """Register once per integration, including when a printer is temporarily unavailable."""
     async def handle(call):
@@ -71,6 +111,8 @@ def register(hass):
             if user is None:
                 raise Unauthorized(context=call.context)
         runtime, pid, authorized = _target(hass, call.data["device_id"], user)
+        if call.service not in ACTIONS:
+            return await _ace_action(call, runtime, pid, authorized)
         action, field, maximum = ACTIONS[call.service]
         value = hardware.integer(call.data[field], maximum)
         if value is None:
@@ -105,10 +147,21 @@ def register(hass):
             return {"status": status, field: value}
         return None
 
+    device = {vol.Required("device_id"): vol.All(str, vol.Length(min=1))}
+    common = {**device, vol.Required("box_id"): vol.Any(int, float, str),
+              vol.Required("slot_number"): vol.Any(int, float, str)}
+    for name in (*MATERIAL_ACTIONS, FEED, RETRACT):
+        fields = common.copy()
+        if name in MATERIAL_ACTIONS:
+            fields[vol.Required("color")] = vol.All([int], vol.Length(min=3, max=3))
+        elif name == FEED:
+            fields[vol.Optional("finished", default=False)] = bool
+        hass.services.async_register(DOMAIN, name, handle, schema=vol.Schema(fields),
+                                     supports_response=SupportsResponse.OPTIONAL)
+
     for name, (_, field, _) in ACTIONS.items():
         hass.services.async_register(
             DOMAIN, name, handle,
-            schema=vol.Schema({vol.Required("device_id"): vol.All(str, vol.Length(min=1)),
-                               vol.Required(field): vol.Any(int, float, str)}),
+            schema=vol.Schema({**device, vol.Required(field): vol.Any(int, float, str)}),
             supports_response=SupportsResponse.OPTIONAL,
         )
