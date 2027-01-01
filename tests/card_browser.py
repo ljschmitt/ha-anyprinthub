@@ -408,6 +408,85 @@ def main():
         assert modal.locator(".enlarged img").count() == 1
         assert modal.evaluate("el=>el.scrollWidth<=el.clientWidth")
         page.keyboard.press("Escape")
+        page.evaluate("""() => {
+          window.orders=[];
+          const attrs=card.source.states["sensor.test"].attributes;
+          attrs.mqtt_status="ready"; attrs.device_profile={...attrs.device_profile,functions:["file_manager"],usb:true};
+          card.source.callWS=async m=>{
+            if(m.type!=="anyprinthub/files") throw Error();
+            orders.push(m);
+            const item={key:"gear",name:"Planetengetriebe.gcode",size:3520896,date:1775000000};
+            const slot=(slot,color)=>({slot,color,source:slot<4?"internal":"ace",material:"PLA"});
+            if(m.action==="cloud") return {items:[item,{key:"cube",name:"Test.gcode",size:35,date:1770000000}],
+              space:{used_bytes:160000000,total_bytes:500000000}};
+            if(m.action==="directory") return {items:[],path:"/"};
+            if(m.action==="preview") return {};
+            if(m.action==="detail") return {...item,model:"Kobra X",mapped:true,seconds:5490,grams:26.3,
+              dimensions:[58,58,27],material:"PLA",paints:[{material:"PLA",color:[25,178,180],grams:26.3}],
+              slots:[slot(1,[25,178,180]),slot(2,[239,171,56]),slot(4,[90,122,244]),slot(5,[215,87,120])],
+              options:["auto_leveling","flow_calibration","vibration_compensation","camera_timelapse"]};
+            if(m.action==="review") return {...item,model:"Kobra X",source:"cloud",ticket:"test",slots:m.slots,options:m.options};
+            return {accepted:true};
+          };
+        }""")
+        card.locator("button.files").click()
+        modal.locator(".fileRow").first.wait_for()
+        assert modal.locator(".fileRow").count() == 2
+        modal.locator("select").select_option("size")
+        modal.locator("input").fill("getriebe")
+        assert modal.locator(".fileRow").count() == 1
+        modal.locator(".fileTabs button").last.click()
+        assert page.evaluate("orders.every(m=>['cloud','preview'].includes(m.action))")
+        modal.get_by_text("Ordner anfordern").click()
+        modal.get_by_text("Keine Dateien", exact=True).wait_for()
+        assert page.evaluate("orders.at(-1).confirmed && orders.at(-1).source==='usb'")
+        modal.locator(".fileTabs button").first.click()
+        modal.locator(".fileRow").first.click()
+        modal.locator(".spoolChoice button").first.wait_for()
+        assert modal.locator("button.primary").is_disabled()
+        modal.locator(".spoolChoice button").nth(2).click()
+        modal.locator("input").first.check()
+        assert modal.locator(".view").evaluate("el=>el.scrollWidth<=el.clientWidth")
+        modal.locator("button.primary").click()
+        modal.get_by_text("Druck jetzt starten").wait_for()
+        assert modal.locator("button.primary").is_disabled()
+        assert page.evaluate("orders.at(-1).slots[0]===4 && orders.at(-1).options.auto_leveling")
+        modal.locator("input").check()
+        modal.locator("button.primary").click()
+        assert page.evaluate("orders.filter(m=>m.action==='start' && m.confirmed && m.key==='test').length===1")
+        page.keyboard.press("Escape")
+        page.evaluate("""() => {
+          window.rollCalls=[];
+          const slots=[[27,194,182],[255,157,49],[241,230,212],[117,124,242],[230,79,119],[139,152,162]].map((color,i)=>({
+            slot:i+1,source:i<3?"internal":"ace",color,material:i===2?"PETG":"PLA",roll:i===5?null:String(i+1)}));
+          const rolls=slots.slice(0,5).map((s,i)=>({...s,id:s.roll,name:["Lagune","Mandarine","Creme","Lavendel","Himbeere"][i],
+            remaining:[625,85,736,285,910][i],estimated:true,capacity:1000,threshold:100,price:20}));
+          const stat=grams=>({grams,cost:grams*0.02,missing:0,estimated:true});
+          card.source.callWS=async m=>{
+            if(m.type!=="anyprinthub/spools") throw Error();
+            rollCalls.push(m);
+            return {slots,rolls,revision:"demo",stats:{day:stat(36),month:stat(350),all:stat(1075)}};
+          };
+        }""")
+        card.locator("button.reel").click()
+        modal.locator(".rollRow").first.wait_for()
+        assert "Wenig Material" in modal.inner_text()
+        assert modal.locator(".view").evaluate("el=>el.scrollWidth<=el.clientWidth")
+        modal.locator(".rollRow").first.click()
+        modal.get_by_text("Restmenge und Preis ändern").click()
+        modal.locator("input[name=remaining]").fill("245.5")
+        modal.get_by_text("Lokal speichern").click()
+        modal.get_by_text("Lokal gespeichert").wait_for()
+        assert page.evaluate("rollCalls.at(-1).remaining===245.5 && rollCalls.at(-1).confirmed")
+        modal.locator(".rollRow").last.click()
+        modal.get_by_text("Neue Rolle anlegen").click()
+        modal.locator("input[name=capacity]").fill("750")
+        assert modal.locator("input[name=remaining]").input_value()=="750"
+        modal.get_by_text("Lokal speichern").click()
+        modal.locator(".fileTabs button").last.click()
+        assert "Dieser Monat" in modal.inner_text()
+        assert page.evaluate("rollCalls.length===3 && rollCalls.at(-1).slot===6")
+        page.keyboard.press("Escape")
         card.locator("button.live").click()
         assert modal.locator("test-stream").count() == 1
         modal.locator("button.expand").click()

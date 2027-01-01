@@ -1,6 +1,7 @@
 """Register the bundled card once for this Home Assistant instance."""
 
 import asyncio
+import sqlite3
 from pathlib import Path
 
 import voluptuous as vol
@@ -10,7 +11,7 @@ from homeassistant.components import frontend, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.helpers import config_validation as cv, entity_registry as er
 
-from . import DOMAIN, ace, hardware
+from . import DOMAIN, ace, hardware, rolls
 from .cloud import CloudError
 
 URL = "/anyprinthub-static/anyprinthub-card.js"
@@ -29,12 +30,14 @@ async def register_card(hass):
         ])
         frontend.add_extra_js_url(hass, URL)
         websocket_api.async_register_command(hass, websocket_history)
+        websocket_api.async_register_command(hass, websocket_files)
+        websocket_api.async_register_command(hass, websocket_spools)
         websocket_api.async_register_command(hass, websocket_ace)
         websocket_api.async_register_command(hass, websocket_hardware)
         shared["card_registered"] = True
 
 
-def _control_target(hass, connection, msg):
+def _control_target(hass, connection, msg, *, reading=False):
     entity_id = msg["entity_id"]
     registry = er.async_get(hass)
     row = registry.async_get(entity_id)
@@ -44,7 +47,7 @@ def _control_target(hass, connection, msg):
     def authorized():
         return (runtime and not runtime._closed and entry.domain == DOMAIN and entry.runtime_data is runtime
                 and row.platform == DOMAIN and row.domain == "sensor" and registry.async_get(entity_id) is row
-                and hass.states.get(entity_id) and msg["confirmed"] is True
+                and hass.states.get(entity_id) and (reading or msg.get("confirmed") is True)
                 and all(connection.user.permissions.check_entity(entity_id, policy)
                         for policy in (POLICY_READ, POLICY_CONTROL)))
 
@@ -57,6 +60,75 @@ def _control_target(hass, connection, msg):
         connection.send_error(msg["id"], "not_found", "Printer unavailable")
         return None
     return entry, runtime, pid, authorized
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "anyprinthub/spools",
+    vol.Required("entity_id"): cv.entity_id,
+    vol.Required("action"): vol.In(rolls.ACTIONS),
+    vol.Optional("revision"): vol.Match(r"^[0-9a-f]{64}$"),
+    vol.Optional("roll"): vol.Match(r"^[0-9a-f]{10}$"),
+    vol.Optional("slot"): vol.All(int, vol.Range(min=1, max=16)),
+    vol.Optional("name"): vol.All(str, vol.Length(min=1, max=48)),
+    vol.Optional("capacity"): vol.Any(int, float),
+    vol.Optional("remaining"): vol.Any(int, float),
+    vol.Optional("threshold"): vol.Any(int, float),
+    vol.Optional("price"): vol.Any(int, float, None),
+    vol.Optional("grams"): vol.Any(int, float),
+    vol.Optional("weighed"): bool,
+    vol.Optional("confirmed"): bool,
+})
+@websocket_api.async_response
+async def websocket_spools(hass, connection, msg):
+    """Only update HA's local inventory. Never send a device or account order."""
+    if not connection.user.is_admin:
+        connection.send_error(msg["id"], "unauthorized", "Administrator required")
+        return
+    target = _control_target(hass, connection, msg, reading=msg["action"] == "list")
+    if not target:
+        return
+    _, runtime, pid, authorize = target
+    try:
+        if "slot" in msg and type(msg["slot"]) is not int:
+            raise ValueError
+        result = await runtime.rolls.refresh(pid, msg)
+        if not authorize() or not connection.user.is_admin:
+            raise ValueError
+    except (OSError, sqlite3.Error, KeyError, ValueError):
+        connection.send_error(msg["id"], "unavailable", "Spool data changed or unavailable")
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "anyprinthub/files",
+    vol.Required("entity_id"): cv.entity_id,
+    vol.Required("action"): vol.In(("cloud", "more", "directory", "preview", "detail", "review", "start")),
+    vol.Optional("source"): vol.In(("local", "usb")),
+    vol.Optional("key"): vol.All(str, vol.Length(max=48)),
+    vol.Optional("small"): bool,
+    vol.Optional("slots"): vol.All([int], vol.Length(max=16)),
+    vol.Optional("options"): {str: bool},
+    vol.Optional("confirmed"): bool,
+})
+@websocket_api.async_response
+async def websocket_files(hass, connection, msg):
+    # The account library may contain files belonging to other printers.
+    if not connection.user.is_admin:
+        connection.send_error(msg["id"], "unauthorized", "Administrator required")
+        return
+    target = _control_target(hass, connection, msg, reading=msg["action"] not in ("directory", "start"))
+    if not target:
+        return
+    _, runtime, pid, authorize = target
+    try:
+        result = await runtime.files.request((connection.user.id, id(connection)), pid, msg, authorize)
+        if not authorize() or not connection.user.is_admin:
+            raise ValueError
+    except (CloudError, KeyError, ValueError, TimeoutError, HomeAssistantError):
+        connection.send_error(msg["id"], "unconfirmed", "File action unavailable or unconfirmed")
+        return
+    connection.send_result(msg["id"], result)
 
 
 @websocket_api.websocket_command({

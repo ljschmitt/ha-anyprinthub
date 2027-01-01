@@ -15,7 +15,7 @@ from uuid import uuid4
 
 import aiohttp
 
-from . import ace, hardware
+from . import ace, files, hardware
 from .capabilities import RESIN
 
 ROOT = "https://cloud-universe.anycubic.com/p/p/workbench/api"
@@ -27,6 +27,9 @@ PROJECT_INFO = "/v2/project/info"
 PROJECTS = "/work/project/getProjects"
 PROPERTIES = "/v5/printer/properties/query"
 ORDER = "/work/operation/sendOrder"
+FILES = "/work/index/files"
+STORE = "/work/index/getUserStore"
+GCODE = "/work/gcode/infoFdm"
 PRINT_ACTIONS = {"pause_print": 2, "resume_print": 3, "cancel_print": 4}
 MAX_BYTES = 2 * 1024 * 1024
 
@@ -149,7 +152,7 @@ class Cloud:
     async def _request(self, path, *, access=None, printer_id=None, payload=None, page=1):
         if time.monotonic() < self.retry_at:
             raise CloudError("rate_limited", retry_at=self.retry_at)
-        if path not in (LOGIN, PROFILE, PRINTERS, INFO, PROJECTS, PROJECT_INFO, PROPERTIES, ORDER):
+        if path not in (LOGIN, PROFILE, PRINTERS, INFO, PROJECTS, PROJECT_INFO, PROPERTIES, ORDER, FILES, STORE, GCODE):
             raise ValueError("Unsupported operation")
         if path == LOGIN:
             if self.profile != "slicer" or not valid_token(access):
@@ -158,10 +161,10 @@ class Cloud:
         else:
             if not valid_token(self.token):
                 raise CloudError("invalid_auth")
-            args = {"params": {"id": printer_id}} if path in (INFO, PROJECT_INFO) else {}
+            args = {"params": {"id": printer_id}} if path in (INFO, PROJECT_INFO, GCODE) else {}
             if path == PROJECTS:
                 args = {"params": {"page": str(page), "limit": "50"}}
-            if path in (PROPERTIES, ORDER):
+            if path in (PROPERTIES, ORDER, FILES, STORE):
                 args = {"json": payload}
         try:
             async with self.session.request(
@@ -272,7 +275,7 @@ class Cloud:
             if pid in selected and pid not in result:
                 result[pid] = {key: row[key] for key in (
                     "printer_id", "id", "print_status", "pause", "print_time", "remain_time",
-                    "progress", "curr_layer", "total_layers", "gcode_name", "taskid", "img",
+                    "progress", "curr_layer", "total_layers", "gcode_name", "gcode_id", "taskid", "img",
                     "create_time", "start_time", "end_time", "material", "material_unit", "slice_param", "delete",
                     "print_speed_pct", "fan_speed_pct", "aux_fan_speed_pct", "box_fan_level", "print_speed_mode",
                 ) if key in row}
@@ -324,6 +327,33 @@ class Cloud:
                 if extra.get(key) is not None:
                     job[key] = extra[key]
         return result
+
+    async def file_page(self, page):
+        rows = await self._request(FILES, payload={"page": page, "limit": files.LIMIT})
+        if not isinstance(rows, list) or len(rows) > files.LIMIT:
+            raise CloudError()
+        return rows
+
+    async def space(self):
+        data = await self._request(STORE, payload={})
+        if not isinstance(data, dict):
+            raise CloudError()
+        return {key: files.number(data.get(key)) for key in ("used_bytes", "total_bytes")}
+
+    async def file_colors(self, item):
+        row = await self._request(GCODE, printer_id=str(item["_gcode"]))
+        if (not isinstance(row, dict) or row.get("file_id") != item["_id"]
+                or row.get("gcode_id") != item["_gcode"]):
+            raise CloudError()
+        return files.paints(row)
+
+    async def file_order(self, payload):
+        if self.profile not in ("android", "slicer") or payload.get("order_id") not in (1, 101, 103):
+            raise CloudError("unsupported_profile")
+        result = await self._request(ORDER, payload=payload)
+        if not isinstance(result, dict) or not result.get("msgid"):
+            raise CloudError()
+        return str(result["msgid"])
 
     async def hardware(self, key: str) -> dict:
         fields = ["head_channel_count", "hotbed_settings", "hardware_settings", "device_state", "device_status"]

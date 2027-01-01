@@ -113,6 +113,18 @@ Ein gemeldeter externer Einzelhalter erscheint bei anderen Modellen ohne ACE als
 
 Die drei Sensoren `material_rack_spools`, `ace_spools` und `secondary_ace_spools` entstehen je erkannter Quelle und melden `active`. Bereits registrierte Sensoren melden `unavailable`, wenn die Quelle fehlt oder der Drucker offline ist. Das ersetzt den früheren Zustand `inactive` bei fehlender Quelle. Bestehende Automationen gegebenenfalls anpassen. Für Automationen enthält `spool_info` die Fächer mit `local_slot`, `display_slot`, `spool_loaded`, `fed`, `material_type`, `color` (RGB) und `consumables_percent`. Bei `reserved_by_ace` ist die Anzeigenummer leer. `loaded_slot` ist der lokale Index ab 0, bei -1 ist kein Fach eingezogen. Die tatsächlichen Entitätsnamen stehen auf der HA-Geräteseite.
 
+### Spulenverwaltung
+
+Öffne **Spulen → Drucker** als HA-Administrator, wähle einen belegten Slot und lege die Rolle an. Gib das reine Filamentgewicht ohne Leerrolle an. Bei angebrochenen Rollen kannst du Start- und Restgewicht getrennt erfassen. Warnschwelle und optionaler Preis in €/kg gelten pro Rolle.
+
+- **Bestand** durchsucht alle Rollen des Kontos nach Bezeichnung, Material oder lokaler ID. Ändere das Restgewicht nach dem Wiegen oder buche einen Verbrauch nach. Nur die Verbrauchsbuchung erhöht die Statistik. Gelöste Rollen bleiben im Bestand. Archivierte Rollen lassen sich wiederherstellen.
+- Beim Umstecken dieselbe Rolle im neuen Slot auswählen. Ohne eindeutige Chip-ID kann ein Austausch gegen identisches Material unbemerkt bleiben. Artikelnummer, Farbe und Slot sind keine Seriennummern. Eindeutige unterstützte Chip-IDs werden lokal als Prüfwert verknüpft. Doppelte Kennungen führen zu keiner automatischen Zuordnung.
+- **Verbrauch** zeigt gebuchte Mengen für heute, den laufenden Monat und seit Einrichtung aller Rollen dieses Kontos. Kosten verwenden den Preis bei der Buchung. Fehlende Preise bleiben offen. Die vorhandenen Drucker-Gesamtzähler haben einen anderen Bezugszeitraum.
+- Ein beobachteter Auftrag mit eindeutigem Materialweg wird bei Abschluss einmal mit Slicer-Grammwerten gebucht (≈). Mehrfarbdrucke benötigen die passende Zuordnung aus einem V2-Cloud-Start. Bei einem extern gestarteten Einfarbdruck muss genau eine passende Spule als eingezogen erkannt sein. Bei Abbruch, fehlenden Angaben oder Wechsel während des Drucks Verbrauch prüfen und gegebenenfalls manuell nachtragen. Frühere Drucke verändern neu angelegte Rollen nicht.
+- Die Dateiansicht verwendet eindeutige Masseneinheiten oder die vollständige Summe der Farbgewichte. Eine einheitenlose Gesamtzahl gilt nicht automatisch als Gramm. Die Restmenge ist eine Bestandsrechnung und keine Messung.
+
+Die Verwaltung speichert lokal in `anyprinthub/history.sqlite3`. Sichere die Datenbank zusammen mit dem Druckverlauf. Die lokalen Aktionen senden keine Druckerbefehle.
+
 ### Hardware und laufender Druck
 
 Unter **Hardware** erscheinen die vom Modell unterstützten Bedienelemente. Die Bilder illustrieren die Auswahl. Maßgeblich sind Material, Durchmesser und Plattentyp. Tippe auf einen Eintrag, wähle den gewünschten Wert und prüfe vor dem Bestätigen den Drucker und beide Werte.
@@ -136,9 +148,20 @@ Die Steuerung benötigt eine unterstützte Sitzung, HA-Steuerrechte und aktuelle
 
 Pro ACE gibt es zusätzlich vier Vorgabetasten, eine Stopptaste und einen Nachfüllschalter. Diese HA-Entitäten sind standardmäßig deaktiviert. Nach Aktivierung können sie **ohne Dialog** Befehle auslösen. Alle aktiven ACE-Aktionen wurden bisher ausschließlich mit simulierten Antworten getestet.
 
+### Dateien und Druckvorbereitung
+
+Öffne **Dateien** als HA-Administrator in der Card des gewünschten Druckers. Die Cloud-Bibliothek gehört zum gesamten Konto. Suche und Sortierung gelten für geladene Dateien. Lade weitere Seiten bei Bedarf. HA lädt Vorschaubilder ohne Weitergabe der Cloud-Sitzung an den Browser. Die Dateiliste bleibt je Verbindung und Gerät maximal zehn Minuten im Arbeitsspeicher verfügbar.
+
+- **Drucker** und **USB** benötigen MQTT und die gemeldete Dateiverwaltung. **Ordner anfordern** sendet für jeden Ordner einen echten Befehl. Ein Bild aus dem Verlauf dient nur zur Orientierung anhand von Gerät und Dateiname.
+- Öffne eine Datei für Druckdauer, Verbrauch und Maße, soweit bekannt. Wähle pro Farbe eine belegte Spule mit passendem Material. Ohne Farbliste gib die Reihenfolge aus dem Slicer selbst an. Bei Einzelspulen prüfst du das Material direkt am Drucker.
+- Prüfe die angebotenen Druckoptionen. Die Firmware kann Optionen ignorieren. Prüfe bei lokalen Dateien und USB zusätzlich die Eignung für das Modell und den unveränderten Inhalt des Laufwerks.
+- **Zusammenfassung** prüft die Auswahl. Erst nach der Sicherheitsbestätigung sendet **Druck jetzt starten** einen echten Auftrag. Die Bestätigung gilt einmalig für 60 Sekunden. HA prüft Gerät, Leerlauf, Spulen und bei Cloud-Dateien erneut die Metadaten. Eine Auftragsannahme bestätigt noch keinen laufenden Druck.
+
+Start ist auf bekannte FDM-Modelle und druckfertige G-Code-Formate begrenzt. Gerätebefehle sind bisher nur simuliert getestet. Verwende sie ausschließlich unter Aufsicht.
+
 ### Drucksteuerung in der Alpha
 
-Pro Drucker gibt es drei **standardmäßig deaktivierte** HA-Tasten für Pause, Fortsetzen und Abbrechen. Nach dem Aktivieren kann ein Tastendruck einen realen Auftrag verändern oder abbrechen. Nur in einer beaufsichtigten Testumgebung verwenden. V2 gleicht Gerät, Auftrag und Zustand vor jedem Befehl erneut ab. Bei einem Fehler wird der Befehl nicht wiederholt. Prüfe den tatsächlichen Zustand am Drucker. Getestet wurden simulierte Cloud-Antworten. Druckstart, native Kamerasitzungen und ein separates Panel bleiben Entwicklungsziele.
+Pro Drucker gibt es drei **standardmäßig deaktivierte** HA-Tasten für Pause, Fortsetzen und Abbrechen. Nach dem Aktivieren kann ein Tastendruck einen realen Auftrag verändern oder abbrechen. Nur in einer beaufsichtigten Testumgebung verwenden. V2 gleicht Gerät, Auftrag und Zustand vor jedem Befehl erneut ab. Bei einem Fehler wird der Befehl nicht wiederholt. Prüfe den tatsächlichen Zustand am Drucker. Getestet wurden simulierte Cloud-Antworten. Native Kamerasitzungen und ein separates Panel bleiben Entwicklungsziele.
 
 ### Verbindungsdiagnose
 

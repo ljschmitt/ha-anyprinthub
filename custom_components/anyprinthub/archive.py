@@ -82,6 +82,15 @@ def store_picture(path, scope, key, picture):
                    (picture, scope, key))
 
 
+def file_preview(path, scope, name):
+    """Illustration only. A matching name is never evidence for a print order."""
+    with _database(path) as db:
+        row = db.execute("""SELECT picture FROM prints WHERE scope=? AND picture IS NOT NULL
+            AND json_extract(details,'$.name')=? ORDER BY stamp DESC,job DESC LIMIT 1""",
+            (scope, name)).fetchone()
+        return b64encode(row[0]).decode("ascii") if row else None
+
+
 def page(path, scope, number):
     with _database(path) as db:
         db.execute("BEGIN")

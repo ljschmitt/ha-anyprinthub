@@ -12,7 +12,7 @@ FILES = frozenset({
     "__init__.py", "anyprinthub-card.js", "binary_sensor.py", "button.py", "monitor.py",
     "models.py", "capabilities.py", "ca_package.py", "ca_store.py", "cloud.py",
     "config_flow.py", "connection.py", "diagnostics.py", "frontend.py", "ace.py", "archive.py",
-    "hardware.py", "light.py", "select.py", "history.py", "image.py",
+    "files.py", "file_manager.py", "rolls.py", "hardware.py", "light.py", "select.py", "history.py", "image.py",
     "manifest.json", "mqtt.py", "password_login.py", "runtime.py", "sensor.py",
     "snapshot.py", "spools.py", "strings.json", "switch.py", "telemetry.py", "translations/de.json",
     "translations/en.json", "hardware.webp",

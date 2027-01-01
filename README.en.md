@@ -111,6 +111,18 @@ Other models without ACE can report a single external holder as slot 1. The fill
 
 The three sensors `material_rack_spools`, `ace_spools` and `secondary_ace_spools` are created per detected source and report `active`. Registered sensors report `unavailable` when their source is missing or the printer is offline. This replaces the previous `inactive` state for missing sources. Check automations that depend on this state. For automations, `spool_info` lists each bay with `local_slot`, `display_slot`, `spool_loaded`, `fed`, `material_type`, `color` (RGB) and `consumables_percent`. The display number is empty when `reserved_by_ace` is true. The raw `loaded_slot` index starts at 0, with -1 indicating no fed bay. Check the HA device page for the actual entity names.
 
+### Spool manager
+
+As an HA administrator open **Spools → Printer**, choose an occupied slot and create the spool. Use net filament weight without the empty reel. Enter starting and remaining weights separately for partial spools. Set a low-stock threshold and optional price in €/kg per spool.
+
+- **Inventory** searches account spools by label, material or local ID. Edit remaining weight after weighing or record usage manually. Only usage increases the totals. Unassigned spools stay in stock. Archived spools can be restored.
+- When moving a spool select it in its new slot. Without a unique tag, identical replacements can go unnoticed. A SKU, color or slot is not a serial number. Supported unique tags are linked using a local digest. Duplicate tags prevent automatic assignment.
+- **Usage** shows booked amounts for today, the current month and all time across this account. Costs use the price at booking. Missing prices are flagged. Printer lifetime counters cover a different period.
+- A tracked print with clear assignments is booked once on completion using slicer estimates (≈). Multicolor prints require a matching V2 cloud start. External single-color prints need one matching fed spool. Check cancelled jobs, missing data and mid-print swaps and book manually if needed. Historical imports do not deduct from newly created spools.
+- File mass uses explicit mass units or complete per-color weights. Unitless totals are not treated as grams. The remaining balance is calculated, not measured.
+
+Back up the local `anyprinthub/history.sqlite3` database with your print history. Local inventory actions send no printer orders.
+
 ### Hardware and live print settings
 
 **Hardware** shows controls supported by the printer. The images illustrate the options. Use the material, diameter and plate type to identify a part. Tap an item, choose a value, then review the printer and both values before confirming.
@@ -134,9 +146,20 @@ Controls require a supported session, HA control permissions and current, unambi
 
 Four preset buttons, a stop button and a refill switch per unit are disabled by default. Once enabled these HA entities can send commands **without a dialog**. All active ACE operations have only been tested with simulated responses.
 
+### Files and print preparation
+
+Open **Files** on the target printer's card as an HA administrator. Cloud storage and files belong to the entire account. Search and sorting apply to loaded files. Load more pages as needed. HA fetches previews without sharing the cloud session with the browser. Listings remain available in memory for up to ten minutes per connection and device.
+
+- **Printer** and **USB** require MQTT and reported file management support. **Request folder** sends a real command for each directory. History previews only match the printer and filename.
+- Open a file to see available duration, material and dimensions. Pick a loaded spool with matching material per color. If no color list is available, add spools in slicer order. Check single-spool material on the printer.
+- Review available print options. Firmware may ignore options. For local and USB files, verify model compatibility and unchanged drive contents yourself.
+- **Review print** checks your choices. After the safety confirmation, **Start print now** sends a real order. Confirmation expires after 60 seconds and can be used once. HA rechecks the device, idle state, spools and cloud file metadata. An accepted order does not prove that printing has started.
+
+Starting is limited to known FDM models and print-ready G-code formats. Device commands have only been tested in simulations. Use under supervision only.
+
 ### Alpha print controls
 
-Three HA buttons per printer provide pause, resume and cancel. They are **disabled by default**. Once enabled, pressing one can change or cancel a real print. Use only in a supervised test environment. V2 checks printer identity, project and state again before sending an order. Failed orders are never retried automatically. Check the actual state on the printer. Tests use simulated cloud responses. Print start, native camera sessions and a separate panel remain planned.
+Three HA buttons per printer provide pause, resume and cancel. They are **disabled by default**. Once enabled, pressing one can change or cancel a real print. Use only in a supervised test environment. V2 checks printer identity, project and state again before sending an order. Failed orders are never retried automatically. Check the actual state on the printer. Tests use simulated cloud responses. Native camera sessions and a separate panel remain planned.
 
 ### Connection diagnostics
 

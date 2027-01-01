@@ -46,6 +46,14 @@ Der [TLS-Vergleich](TLS.md) dokumentiert die Unterschiede zwischen Windows-Slice
 
 Beim erneuten Test mit dem internationalen Broker war die erste vom TLS-Client beobachtete Antwort ein Handshake-Fehler. Es gab weder ein ServerHello noch ein Zertifikat zur Prüfung. Auch mit der vorab geprüften öffentlichen CA, mit dem ALPN-Protokollnamen `mqtt`, mit ausschließlich TLS 1.3 und im unabhängigen rustls-Test scheiterte der Aufbau. Aus dem Alarm allein lässt sich der Ablehnungsgrund nicht ableiten. Im lokalen Test mit einem verifizierbaren Broker funktionierten CA-Abruf, Hostnamenprüfung, Abonnements und Empfang. Die V2-Anzeige unterscheidet jetzt TLS-Ablehnung, Zertifikatsfehler und Nichterreichbarkeit. V2 akzeptiert inzwischen [nur für MQTT SHA-1-Signaturen](TLS.md#sha-1-ausnahme-für-mqtt). Im anschließenden Praxistest gelangen die TLS-Verbindung, die MQTT-Anmeldung, die Bestätigung der angeforderten Abonnements und der Empfang verwertbarer Berichte. Die passive Diagnose trennt je Drucker den Empfang von der Auswertung und zählt feste Nachrichtentypen.
 
+## Dateien und Druckvorbereitung
+
+Die Card lädt Konto, Dateien und Vorschauen bei Bedarf. Ordnerbefehle erfordern eine Bestätigung, Druckstarts eine separate, einmalige Freigabe mit erneuter Zustandsprüfung. Browser-, Transport- und HA-Tests verwenden simulierte Antworten. Die reale Abnahme der Gerätebefehle je Modell, Uploads, Löschvorgänge und die V1-Automationsschnittstellen bleiben offen.
+
+## Lokale Spulenverwaltung
+
+Stabile Rollen-IDs, manuelle Zuordnung, Korrekturen und Kosten werden pro Konto in SQLite gespeichert. Tages- und Monatsgrenzen verwenden HA-Ortszeit. Verbrauch nur für beobachtete, eindeutig zugeordnete Abschlüsse buchen. Reale Chip-Erkennung und Verbrauch über einen vollständigen Druck bleiben Abnahmeaufgaben.
+
 ## Verbindliche Prioritäten
 
 1. **Live-Zugang und öffentliche Bereitstellung getrennt klären.** Der lokale Offline-Test mit externen Anwendungsdaten prüft die Signaturbildung und die Sitzungsübernahme. Die Antworten sind simuliert. Weitere Live-Tests vorzugsweise mit separatem Testkonto durchführen. Die [Einrichtung](../README.md#einrichtung) beschreibt die lokale Datei. In einer getrennten Testinstanz zuerst Cloud allein prüfen, dann mit Zustimmung CA und MQTT. Bei abgelehnter Zertifikatskette bleibt die Cloud nutzbar. Die öffentliche Verteilung von Anwendungsdaten ist ungeklärt. Das Installationspaket enthält keine Anwendungsdaten, Client-Schlüssel oder alte CA.

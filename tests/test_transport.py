@@ -67,6 +67,142 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
             make_client("fixture", "test", b"", profile="web")
         self.http.request.assert_not_called()
 
+    def test_spool_distinguishes_mass_length_and_unknown_file_usage(self):
+        from custom_components.anyprinthub import files
+        from custom_components.anyprinthub.models import Model
+
+        def parse(**extra):
+            row = dict(id=1, old_filename="box.gcode", gcode_id=4, machine_type=20030, supplies_usage=8)
+            return files.cloud_item(dict(row, **extra), 1, Model("20030", "Kobra X", "fdm"))
+
+        self.assertIsNone(parse()["grams"])
+        self.assertEqual(parse(supplies_unit="kg")["grams"], 8000)
+        self.assertEqual(parse(supplies_unit="m")["meters"], 8)
+        colors = [{"paint_index": 0, "filament_used": 13.75}, {"paint_index": 1, "filament_used": 9.83}]
+        self.assertEqual(parse(paint_infos=colors)["grams"], 23.58)
+        colors[1]["filament_unit"] = "mm"
+        self.assertIsNone(parse(paint_infos=colors)["grams"])
+
+    def test_spool_uid_cross_printer_duplicate_and_swap(self):
+        from custom_components.anyprinthub import rolls, spools
+        spool = {"status": 5, "index": 0, "type": "PLA", "color": [1, 2, 3], "sku": "demo"}
+        self.assertIsNone(spools._tag(spool))
+        spool["rfid_uid"] = "01020304"
+        slot = rolls.slot_data(spools.cloud_spools({"multi_color_box": [{"id": 0, "slots": [spool]}]}, ""))[1]
+        self.assertNotIn(spool["rfid_uid"], str(slot))
+        roll = dict(archived=False, scope=None, bay=None, tag=slot["tag"], material="PLA", color=[1, 2, 3])
+        a = {"slots": {1: slot}}
+        rolls.reconcile({"r": roll}, {"one": a})
+        self.assertEqual(roll["scope"], "one")
+        rolls.reconcile({"r": roll}, {"one": a, "two": a})
+        self.assertIsNone(roll["scope"])
+        rolls.reconcile({"r": roll}, {"two": a})
+        self.assertEqual(roll["scope"], "two")
+
+    def test_spool_multicolor_single_receipt_and_cancelled_job(self):
+        from custom_components.anyprinthub import archive, rolls
+        import time
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "temp.sqlite3"
+            slots = {i: dict(slot=i, bay=str(i), material="PLA", loaded=True, wire=i-1, color=[4,5,6],
+                             tag=None, fed=False) for i in (1, 2)}
+            machine = dict(slots=slots, busy=False, job=None, paints=[], file="example")
+            def update(day="2025-02-02", msg=None, plan=None, account="test"):
+                return rolls.update(path, account, {"a": machine}, day, "a", msg, plan)
+
+            state, stats, rev = update()
+            for i in (1, 2):
+                state, stats, rev = update(msg=dict(action="create", name="Demo", capacity=750, remaining=400,
+                                                    threshold=50, price=20, revision=rev, slot=i))
+            first, second = state["rolls"]
+            machine.update(busy=True, job="job1", paints=[dict(index=i, grams=5, material="PLA") for i in range(3)])
+            plan = dict(file="example", until=time.time()+180, slots=[dict(index=i, wire=i%2, roll=r)
+                                                                     for i,r in enumerate([first,second,first])])
+            state, _, _ = update(plan=plan)
+            machine["job"] = "job2"
+            state, _, _ = update()
+            self.assertTrue(any(x["entries"] == {first:10, second:5} for x in state["active"].values()))
+            archive.save(path, [("a","job2",None,{"result":"finished"},None)], {})
+            machine["job"] = None
+            update()
+            state, stats, rev = update()
+            self.assertEqual(state["rolls"][first]["remaining"], 390)
+            self.assertEqual(stats["day"]["grams"], 15)
+            self.assertEqual(stats["all"]["cost"], 0.30)
+            self.assertEqual(update("2025-03-01")[1]["month"]["grams"], 0)
+            self.assertFalse(update(account="other")[0]["rolls"])
+            update(plan=plan)
+            machine["job"] = "job3"
+            update()
+            archive.save(path, [("a","job3",None,{"result":"cancelled"},None)], {})
+            state, stats, rev = update()
+            self.assertEqual(stats["all"]["grams"], 15)
+            self.assertEqual(state["last"]["a"], "manual")
+
+    async def test_file_library_paths_and_identity(self):
+        self.api.token = "session"
+        self.http.request.side_effect = [
+            response({"code": 1, "data": []}),
+            response({"code": 1, "data": {"used_bytes": 100, "total_bytes": 200, "other": 1}}),
+            response({"code": 1, "data": {"file_id": 3, "gcode_id": 7}}),
+            response({"code": 1, "data": {"msgid": "ok"}}),
+        ]
+        self.assertEqual(await self.api.file_page(2), [])
+        self.assertEqual(self.http.request.call_args.kwargs["json"], {"page": 2, "limit": 20})
+        self.assertEqual(await self.api.space(), {"used_bytes": 100, "total_bytes": 200})
+        with self.assertRaises(CloudError):
+            await self.api.file_colors({"_id": 4, "_gcode": 7})
+        self.assertEqual(self.http.request.call_args.kwargs["params"], {"id": "7"})
+        self.assertEqual(await self.api.file_order({"order_id": 103}), "ok")
+        self.assertEqual([x.args[0] for x in self.http.request.call_args_list], ["POST","POST","GET","POST"])
+
+    def test_file_list_folders_and_malformed_records(self):
+        from custom_components.anyprinthub import files
+        for action, source, order in (("listLocal", "local", 103), ("listUdisk", "usb", 101)):
+            body = {"type": "file", "action": action, "state": "done", "data": {"list_mode": 0}}
+            self.assertEqual(files.directory_report(body), (source, None, None, []))
+            self.assertEqual(files.directory_order("1", source, "/Folder")["order_id"], order)
+            with self.assertRaises(ValueError):
+                files.directory_order("1", source, "/../Folder")
+            body["data"].update(path="/", records=[{"filename": "../bad"}, {"filename": "Folder", "is_dir": 1},
+                                                   {"filename": "gear.gcode"}, {"filename": "part.stl"}])
+            rows = files.directory_report(body)[3]
+            self.assertEqual(len(rows), 3)
+            self.assertTrue(rows[0]["folder"])
+            self.assertIsNone(rows[1]["reason"])
+            self.assertEqual(rows[2]["reason"], "format")
+            self.assertIsNone(files.directory_report(dict(body, code=400)))
+
+    def test_file_kobra_x_mapping_start_options_and_model_conflict(self):
+        from custom_components.anyprinthub import files, spools
+        from custom_components.anyprinthub.capabilities import Profile
+        from custom_components.anyprinthub.models import Model
+        profile = Profile(Model("20030", "Kobra X", "fdm"), frozenset({36, 37, 38, 39}))
+        raw = {"id": 4, "gcode_id": 7, "old_filename": "Gear.gcode", "printer_names": ["Kobra X 0.4 nozzle"],
+               "slice_param": {"paint_infos": [{"paint_index": 3, "material_type": "PLA", "filament_used": 5.3},
+                                               {"paint_index": 1, "material_type": "PLA"}]}}
+        item = files.cloud_item(raw, 1, profile.model)
+        self.assertEqual(files.cloud_item(dict(raw, machine_type=20023), 1, profile.model)["reason"], "model")
+        values = {"spool:x": True, **{f"spool:-1:{i}": spools.Slot(5, "PLA", (20, 40, 60), None) for i in range(4)}}
+        for ace, expected in ((False, [0, 3]), (True, [-4, 0])):
+            if ace:
+                values["spool:0:0"] = spools.Slot(5, "PLA", (45, 50, 55), None)
+            view = files.preparation(profile, values, item)
+            self.assertEqual(len(view["options"]), 5)
+            for slots in ([1], [1, True], [1, 8]):
+                with self.assertRaises(ValueError):
+                    files.start_order("1", "cloud", "/", item, view, slots, {})
+            for source, code in files.SOURCES.items():
+                order = files.start_order("1", source, "/folder", item, view, [1, 4], {"auto_leveling": True})
+                self.assertEqual(order["data"]["filetype"], code)
+                if code:
+                    self.assertEqual(order["data"]["filepath"], "/folder")
+                mapping = order["ams_info"]["ams_box_mapping"]
+                self.assertEqual([m["ams_index"] for m in mapping], expected)
+                self.assertEqual([m["paint_index"] for m in mapping], [1, 3])
+                self.assertEqual(order["data"]["task_settings"], {"auto_leveling": 1, "ai_detect": 0, "camera_timelapse": 0})
+
     async def test_history_pages_are_read_only_and_bounded(self):
         self.api.token = "session"
         self.http.request.return_value = response({"code": 1, "data": []})

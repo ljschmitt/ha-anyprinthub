@@ -14,7 +14,7 @@ import paho.mqtt.client as mqtt
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from . import ca_store
+from . import ca_store, files
 from .connection import MqttSession, Phase
 from .models import model_number
 from .telemetry import report
@@ -144,6 +144,10 @@ class Broker:
         try:
             body = json.loads(message.payload)
             kind = _message_kind(body) if isinstance(body, dict) else "invalid"
+            if kind == "file" and not getattr(message, "retain", False):
+                if listing := files.directory_report(body):
+                    self._emit("files", pid, listing, kind)
+                    return
             values = report(body, self._codecs[pid]) if isinstance(body, dict) else None
         except (ValueError, TypeError, RecursionError, OverflowError):
             kind, values = "invalid", None

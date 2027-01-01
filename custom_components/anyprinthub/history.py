@@ -39,7 +39,8 @@ def _material(row):
             return {}
     paints = sliced.get("paint_infos") if isinstance(sliced, dict) else None
     if isinstance(paints, list) and 0 < len(paints) <= 32:
-        amounts = [_positive(p.get("filament_used")) for p in paints if isinstance(p, dict)]
+        amounts = [_positive(p.get("filament_used_g", p.get("filament_used"))) for p in paints
+                   if isinstance(p, dict) and p.get("filament_unit", "g") == "g"]
         if len(amounts) == len(paints) and None not in amounts:
             return {"amount": round(sum(amounts), 2), "unit": "g", "estimated": True}
     return {}
@@ -223,6 +224,8 @@ class History:
             self.status = "storage_error"
             self.counts.clear()
             return False
+        if records and any(data["result"] in TERMINAL for _, _, _, data, _ in records):
+            self.runtime.rolls.schedule()
         if missing and not self.runtime._closed:
             missing.pop(self.inflight, None)
             self.pending.update(missing)

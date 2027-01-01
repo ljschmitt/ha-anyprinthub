@@ -1769,3 +1769,154 @@ async def test_hardware_controls_recheck_identity_idle_and_feedback(hass, app, h
         await poll()
         assert not view()
         assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_file_browser_explicit_orders_and_single_use_review(hass, app, hass_ws_client):
+    entry = fixture_entry(hass)
+    pid, other = entry.data["printers"]
+    row = {"machine_type": 20028, "model": "Kobra S1", "key": "fixture",
+           "device_status": 1, "is_printing": 1, "type_function_ids": [2, 37, 39]}
+    file = {"id": 13, "old_filename": "Gear.gcode", "machine_type": 20028, "gcode_id": 8,
+            "thumbnail": "private", "size": 32768, "ignored": "private"}
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value={pid: row, other: dict(row, key="second")}),
+        patch.object(Cloud, "info", return_value={}),
+        patch.object(Cloud, "projects", return_value={}),
+        patch.object(Cloud, "project_page", return_value=[]),
+        patch.object(Cloud, "file_page", return_value=[file]),
+        patch.object(Cloud, "space", return_value={"used_bytes": 100, "total_bytes": 200}),
+        patch.object(Cloud, "file_colors", return_value=[]),
+        patch.object(Cloud, "file_order", return_value="ack") as send,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        client = await hass_ws_client(hass)
+        rt = entry.runtime_data
+        status = er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_{pid}_printer_status")
+        seq = 0
+
+        async def request(action, success=True, **extra):
+            nonlocal seq
+            seq += 1
+            await client.send_json(dict(id=seq, type="anyprinthub/files", entity_id=status, action=action, **extra))
+            response = await client.receive_json()
+            assert response["success"] is success, response
+            return response.get("result")
+
+        listing = await request("cloud")
+        assert "private" not in str(listing) and listing["space"]["used_bytes"] == 100
+        key = listing["items"][0]["key"]
+        await request("detail", False, key="invalid")
+        view = await request("detail", key=key)
+        assert not view["reason"] and "auto_leveling" in view["options"]
+        await request("review", False, key=key, slots=[], options={"ai_detect": True})
+
+        async def review():
+            result = await request("review", key=key, slots=[], options={"auto_leveling": True})
+            return result["ticket"]
+
+        ticket = await review()
+        await request("start", False, key=ticket)
+        file["size"] += 1
+        await request("start", False, key=ticket, confirmed=True)
+        file["size"] -= 1
+        await request("directory", False, source="usb", confirmed=False)
+        await request("directory", False, source="usb", confirmed=True)
+        send.assert_not_awaited()
+        ticket = await review()
+        await request("start", key=ticket, confirmed=True)
+        await request("start", False, key=ticket, confirmed=True)
+        send.assert_awaited_once()
+        order = send.await_args.args[0]
+        assert order["data"]["file_id"] == 13 and order["data"]["task_settings"]["auto_leveling"] == 1
+        assert order["ams_info"] is None
+
+        async def listing_reply(order):
+            assert order["order_id"] == 101
+            path = order["data"]["path"]
+            for source, msgid in (("local", "ack"), ("usb", "wrong"), ("usb", "ack")):
+                rt._mqtt_event("files", pid, (source, path, msgid, [
+                    {"name": "models", "folder": True}] if path == "/" else []))
+            return "ack"
+
+        rt.mqtt_status = "ready"
+        send.side_effect = listing_reply
+        result = await request("directory", source="usb", confirmed=True)
+        result = await request("directory", source="usb", key=result["items"][0]["key"], confirmed=True)
+        assert result["path"] == "/models" and result["items"] == []
+        assert "Gear.gcode" not in str(hass.states.get(status).attributes)
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_local_spools_revision_restart_account_and_auto_usage(hass, app, hass_ws_client):
+    entry = fixture_entry(hass)
+    pid, other = entry.data["printers"]
+    first = {"id": 0, "loaded_slot": 0, "slots": [
+        {"index": i, "status": 5, "color": [16, 54, 29], "type": "PLA", "sku": "same"}
+        for i in range(2)]}
+    row = {"machine_type": 20030, "key": "fixture", "device_status": 1, "is_printing": 1,
+           "multi_color_box": [first]}
+    job = {"printer_id": pid, "id": 15, "print_status": 1, "gcode_id": 23, "progress": 10,
+           "slice_param": {"paint_infos": [{"paint_index": 0, "material_type": "PLA", "filament_used": 20}]}}
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value={pid: row, other: {"device_status": 2}}),
+        patch.object(Cloud, "info", return_value={}),
+        patch.object(Cloud, "projects", side_effect=lambda *a, **k: {pid: job.copy()}),
+        patch.object(Cloud, "hardware", return_value={}),
+        patch.object(Cloud, "project_page", return_value=[]),
+        patch.object(Cloud, "file_order", new_callable=AsyncMock) as send,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        client = await hass_ws_client(hass)
+        status = er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_{pid}_printer_status")
+        seq = 0
+
+        async def request(action="list", success=True, **extra):
+            nonlocal seq
+            seq += 1
+            await client.send_json(dict(id=seq, type="anyprinthub/spools", entity_id=status, action=action, **extra))
+            response = await client.receive_json()
+            assert response["success"] is success, response
+            return response.get("result")
+
+        data = await request()
+        assert len(data["slots"]) == 2 and not data["rolls"]
+        payload = dict(slot=4, name="Test spool", capacity=1000, remaining=120, threshold=100, price=25,
+                       revision=data["revision"])
+        await request("create", False, **payload)
+        result = await request("create", confirmed=True, **payload)
+        await request("create", False, confirmed=True, **payload)
+        rid = result["rolls"][0]["id"]
+        assert result["slots"][0]["roll"] == rid and not result["slots"][1]["roll"]
+        assert "Test spool" not in str(hass.states.get(status).attributes)
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert (await request())["rolls"][0]["remaining"] == 120
+        active = entry.runtime_data
+
+        async def sync():
+            active._confirm(pid)
+            await active._sync_account()
+            active._notify()
+            await hass.async_block_till_done()
+
+        row["is_printing"] = 2
+        await sync()
+        assert (await request())["rolls"][0]["locked"]
+        row["is_printing"], job["print_status"], job["progress"] = 1, 2, 100
+        await sync()
+        await sync()
+        data = await request()
+        assert data["rolls"][0]["remaining"] == 100
+        assert data["stats"]["day"]["cost"] == 0.5
+        assert data["stats"]["month"]["grams"] == 20
+        assert active.rolls.level(pid, 4)["low"]
+        data = await request("assign", roll=rid, slot=5, confirmed=True, revision=data["revision"])
+        assert data["slots"][1]["roll"] == rid and not data["slots"][0]["roll"]
+        data = await request("consume", roll=rid, grams=5, confirmed=True, revision=data["revision"])
+        assert data["rolls"][0]["remaining"] == 95 and data["stats"]["all"]["grams"] == 25
+        send.assert_not_awaited()
+        assert await hass.config_entries.async_unload(entry.entry_id)

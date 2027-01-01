@@ -733,6 +733,434 @@ class AnyPrintHubCard extends HTMLElement {
     return body;
   }
 
+  spoolView(tr) {
+    const entity_id=this.config.entity;
+    const body=this.openView("reel",tr("Spulenverwaltung","Spool manager"),tr);
+    body.classList.add("library","inventory");
+    const fmt=(n,d=1)=>n.toLocaleString(this.source.language,{maximumFractionDigits:d});
+    const grams=n=>fmt(n,2)+" g";
+    const cost=n=>n.toLocaleString(this.source.language,{style:"currency",currency:"EUR"});
+    const source=s=>s.source==="ace"?"ACE":s.source==="external"?tr("Extern","External"):tr("Intern","Internal");
+    const slotName=s=>source(s)+" "+s.slot+" · "+s.material;
+    const button=(parent,text,click,symbol,cls="")=>{
+      const b=add(parent,"button",text);
+      b.type="button"; b.className=cls; b.onclick=click;
+      if(symbol) b.prepend(icon(symbol));
+      return b;
+    };
+    const reset=()=>{body.replaceChildren();body.scrollTop=0;};
+    const coil=(node,s,r)=>{
+      const wheel=add(node,"span"); wheel.className="rollWheel";
+      wheel.style.setProperty("--thread",s.color?"rgb("+s.color.join(",")+")":"#83939f");
+      wheel.style.setProperty("--level",(r?100*r.remaining/r.capacity:100)+"%");
+      add(wheel,"b",s.slot??"");
+    };
+    let data,tab="slots",working=false;
+    const load=async(action="list",payload={})=>{
+      if(working || !body.isConnected) return;
+      working=true;
+      reset();
+      add(body,"p",tr("Spulen laden …","Loading spools …")).setAttribute("role","status");
+      try {
+        const req={type:"anyprinthub/spools",entity_id,action,...payload};
+        if(action!=="list") Object.assign(req,{revision:data.revision,confirmed:true});
+        data=await this.source.callWS(req);
+        if(body.isConnected) overview(action!=="list");
+      } catch {
+        reset();
+        add(body,"p",tr("Bestand geändert oder nicht verfügbar. Bitte erneut laden.","Inventory changed or unavailable. Please reload.")).setAttribute("role","alert");
+        button(body,tr("Neu laden","Reload"),()=>load(),"reel");
+      } finally {working=false;}
+    };
+    const back=()=>button(body,"‹ "+tr("Übersicht","Overview"),()=>overview());
+    const badge=(parent,r)=>{
+      const low=r.remaining<=r.threshold;
+      const val=add(parent,"b",(r.estimated?"≈ ":"")+grams(r.remaining));
+      val.className=low?"rollLow":"rollMass";
+      if(low) add(parent,"small",tr("Wenig Material","Running low")).className="rollLow";
+    };
+    const overview=(saved=false)=>{
+      reset();
+      const nav=add(body,"div"); nav.className="fileTabs";
+      for(const [k,v,iconName] of [["slots",tr("Drucker","Printer"),"ace"],["stock",tr("Bestand","Inventory"),"reel"],["stats",tr("Verbrauch","Usage"),"pulse"]]){
+        const b=button(nav,v,()=>{tab=k;overview();},iconName);
+        b.setAttribute("aria-pressed",String(k===tab));
+      }
+      if(saved) add(body,"p",tr("Lokal gespeichert","Saved locally")).setAttribute("role","status");
+      if(tab==="stats"){
+        add(body,"h3",tr("Alle Drucker dieses Kontos","All printers on this account"));
+        for(const [k,title] of [["day",tr("Heute","Today")],["month",tr("Dieser Monat","This month")],["all",tr("Seit Einrichtung","Since setup")]]){
+          const s=data.stats[k], row=add(body,"div");row.className="rollStat";
+          add(row,"span",title);
+          add(row,"b",(s.estimated?"≈ ":"")+grams(s.grams));
+          add(row,"small",s.cost==null?"—":cost(s.cost)+(s.missing?" *":""));
+        }
+        add(body,"p",tr("Nur gebuchte Mengen. ≈ enthält Slicer-Schätzungen. Kosten werden zum Preis bei der Buchung berechnet.","Booked amounts only. ≈ includes slicer estimates. Costs use the price at the time of booking."));
+        if(data.stats.all.missing) add(body,"small",tr("* Rollen ohne Preis fehlen in den Kosten.","* Cost excludes unpriced spools."));
+        add(body,"h4",tr("Aktueller Bestand","Current stock"));
+        const all=data.rolls.filter(r=>!r.archived);
+        add(body,"p",all.length+" "+tr("Spulen","spools")+" · "+grams(all.reduce((sum,r)=>sum+r.remaining,0)));
+        return;
+      }
+      const show=(s,r)=>{
+        const row=button(body,"",()=>open(s,r),null,"rollRow");
+        coil(row,s||r,r);
+        const info=add(row,"span");
+        add(info,"b",tab==="slots"?slotName(s):r.name);
+        add(info,"small",r?(tab==="slots"?r.name:r.material+" · #"+r.id.toUpperCase()):tr("Rolle zuordnen","Assign spool"));
+        if(tab==="stock" && r.other) add(info,"small",tr("Anderer Drucker","Other printer"));
+        if(r) {
+          const right=add(row,"span"); badge(right,r);
+        } else row.append(icon("plus"));
+      };
+      if(tab==="slots"){
+        const printer=this.source.states[entity_id]?.attributes;
+        add(body,"h3",printer?.friendly_name || printer?.device_profile?.model || tr("Drucker","Printer"));
+        if(data.busy) add(body,"p",tr("Zuordnung während eines Drucks gesperrt.","Assignments locked while printing."));
+        if(data.last==="manual") add(body,"p",tr("Letzter Druck ohne automatische Buchung. Verbrauch bei Bedarf an der Rolle nachtragen.","Last print not booked automatically. Record usage on the spool if needed."));
+        if(!data.slots.length) add(body,"p",tr("Keine belegten Slots mit Materialangabe.","No occupied slots with material information."));
+        for(const s of data.slots) show(s,data.rolls.find(r=>r.id===s.roll));
+        if(data.slots.some(s=>!s.tagged)) add(body,"p",tr("Ohne eindeutige Chip-ID bei jedem Rollenwechsel die Zuordnung prüfen.","Check assignments on every spool change when no unique tag is available."));
+      } else {
+        const list=data.rolls.filter(r=>!r.archived);
+        if(!list.length) add(body,"p",tr("Lege im Tab „Drucker“ eine Rolle an einem belegten Slot an.","Create a spool on an occupied slot in the Printer tab."));
+        if(list.length) {
+          const search=add(body,"input");
+          search.type="search";
+          search.className="rollSearch";
+          search.placeholder=tr("Name, Material oder Rollen-ID","Name, material or spool ID");
+          search.setAttribute("aria-label",search.placeholder);
+          const rows=list.map(r=>{show(null,r);return body.lastElementChild;});
+          search.oninput=()=>rows.forEach((row,i)=>{
+            const r=list[i];
+            row.hidden=!(r.name+" "+r.material+" #"+r.id).toLowerCase().includes(search.value.trim().toLowerCase());
+          });
+        }
+        const stored=data.rolls.filter(r=>r.archived);
+        if(stored.length){
+          const details=add(body,"details");
+          add(details,"summary",tr("Archiv","Archive")+" · "+stored.length);
+          for(const r of stored) showInto(details,r);
+        }
+      }
+    };
+    const showInto=(node,r)=>button(node,r.name+" · "+grams(r.remaining)+" · "+tr("Wiederherstellen","Restore"),()=>load("restore",{roll:r.id}),"reel");
+    const confirm=(title,details,action,payload)=>{
+      reset();back();add(body,"h3",title);add(body,"p",details);
+      button(body,tr("Bestätigen","Confirm"),()=>load(action,payload),"yes","primary");
+    };
+    const open=(s,r)=>{
+      reset();back();
+      const heading=add(body,"section");heading.className="fileHeader";
+      coil(heading,s||r,r);
+      const text=add(heading,"div");
+      add(text,"b",r?r.name:slotName(s));
+      if(r){
+        add(text,"small",r.material+" · #"+r.id.toUpperCase()+(r.tagged?" · RFID":""));
+        const bar=add(body,"progress");bar.max=r.capacity;bar.value=r.remaining;
+        bar.setAttribute("aria-label",tr("Restgewicht","Remaining weight"));
+        badge(body,r);
+        add(body,"small",tr("von ","of ")+grams(r.capacity)+(r.price!=null?" · "+cost(r.price)+"/kg":""));
+        if(r.locked){add(body,"p",tr("Rolle während des Drucks gesperrt.","Spool locked during printing."));return;}
+        button(body,tr("Restmenge und Preis ändern","Edit weight and price"),()=>form(s,r),"reel");
+        if(r.remaining>0) button(body,tr("Verbrauch nachtragen","Record usage"),()=>form(s,r,true),"no");
+        if(r.slot || r.other || r.tagged) button(body,tr("Zuordnung lösen","Unassign"),()=>confirm(tr("Zuordnung lösen?","Unassign spool?"),
+          tr("Gewicht und Preis bleiben erhalten. Die Chip-Verknüpfung wird gelöst.","Weight and price are retained. The tag is unlinked."),"detach",{roll:r.id}));
+        if(!s) button(body,tr("Archivieren","Archive"),()=>confirm(tr("Rolle archivieren?","Archive spool?"),r.name,"archive",{roll:r.id}));
+      }
+      if(!s || data.busy) return;
+      add(body,"h4",r?tr("Rolle wechseln","Change spool"):tr("Spule auswählen","Choose a spool"));
+      for(const other of data.rolls.filter(a=>!a.archived && !a.locked && a.material===s.material && a.id!==s.roll && (!a.tagged || s.tagged))){
+        const b=button(body,"",()=>confirm(tr("Rolle zuordnen?","Assign spool?"),other.name+" → "+slotName(s)+" · "+
+          tr("Bisherige Zuordnungen werden gelöst. Die Slotfarbe wird übernommen.","Previous assignments are removed. Slot color will be applied."),"assign",{roll:other.id,slot:s.slot}),null,"rollRow");
+        coil(b,other,other);
+        const info=add(b,"span");
+        add(info,"b",other.name);
+        add(info,"small","#"+other.id.toUpperCase()+(other.other?" · "+tr("Anderer Drucker","Other printer"):""));
+        badge(b,other);
+      }
+      if(!s.tagged || !r) button(body,tr("Neue Rolle anlegen","New spool"),()=>form(s,null),"plus","primary");
+    };
+    const form=(s,r,usage=false)=>{
+      reset();button(body,"‹ "+tr("Zurück","Back"),()=>open(s,r));
+      add(body,"h3",usage?tr("Verbrauch nachtragen","Record usage"):r?tr("Rolle bearbeiten","Edit spool"):slotName(s));
+      const f=add(body,"form");
+      const field=(k,title,value,max=100000)=>{
+        const l=add(f,"label",title), n=add(l,"input");
+        n.name=k;n.type=k==="name"?"text":"number";n.required=k!=="price";n.value=value;
+        if(k==="name") n.maxLength=48;
+        else {n.min=k==="grams"||k==="capacity"?"0.001":"0";n.max=max;n.step="0.001";}
+        return n;
+      };
+      if(usage){
+        add(f,"p",r.name+" · "+grams(r.remaining));
+        field("grams",tr("Verbraucht (g)","Used (g)"),"",r.remaining);
+        add(f,"small",tr("Wird vom Bestand abgezogen und im Verbrauch erfasst.","Deducts stock and adds to usage."));
+      }else{
+        field("name",tr("Bezeichnung","Name"),r?.name??s.material+" · "+(data.rolls.length+1));
+        const full=field("capacity",tr("Startgewicht (g)","Starting weight (g)"),r?.capacity??1000);
+        const left=field("remaining",tr("Restgewicht (g)","Remaining (g)"),r?.remaining??1000,full.value);
+        const low=field("threshold",tr("Warnung ab (g)","Low at (g)"),r?.threshold??100,full.value);
+        field("price",tr("Preis (€/kg) · optional","Price (€/kg) · optional"),r?.price??"",10000);
+        let untouched=!r;
+        left.oninput=()=>{untouched=false;left.dataset.weighed="yes";};
+        full.oninput=()=>{left.max=low.max=full.value;if(untouched) left.value=full.value;};
+        add(f,"small",tr("Nur Filament, ohne Leerrolle. Eine Gewichtskorrektur zählt nicht als Verbrauch.","Filament only, excluding the empty spool. Corrections do not count as usage."));
+      }
+      const save=button(f,usage?tr("Verbrauch buchen","Record usage"):tr("Lokal speichern","Save locally"),null,"yes","primary");
+      save.type="submit";
+      f.onsubmit=e=>{
+        e.preventDefault();
+        const values=Object.fromEntries(new FormData(f));
+        for(const k in values) if(k!=="name") values[k]=values[k]===""?null:Number(values[k]);
+        if(r) values.roll=r.id; else values.slot=s.slot;
+        if(r && !usage && f.elements.remaining.dataset.weighed) values.weighed=true;
+        load(usage?"consume":r?"edit":"create",values);
+      };
+    };
+    load();
+  }
+
+  fileView(tr) {
+    const entity_id = this.config.entity;
+    const body = this.openView("files",tr("Dateien","Files"),tr);
+    body.classList.add("library");
+    const names = {cloud:"Cloud",local:tr("Drucker","Printer"),usb:"USB"};
+    const titles = {auto_leveling:tr("Nivellierung","Auto leveling"),flow_calibration:tr("Flusskalibrierung","Flow calibration"),
+      vibration_compensation:tr("Vibrationskompensation","Vibration compensation"),ai_detect:tr("KI-Erkennung","AI detection"),
+      camera_timelapse:tr("Zeitraffer","Time lapse")};
+    const request = (action,data={}) => this.source.callWS({type:"anyprinthub/files",entity_id,action,...data});
+    const button = (parent,text,click,symbol,cls="") => {
+      const b = add(parent,"button",text);
+      b.type="button"; b.className=cls; b.onclick=click;
+      if (symbol) b.prepend(icon(symbol));
+      return b;
+    };
+    const reset = () => { body.replaceChildren(); body.scrollTop=0; };
+    const run = async (action,data,done) => {
+      reset();
+      const p=add(body,"p",tr("Wird geladen …","Loading …"));
+      p.setAttribute("role","status");
+      try {
+        const result=await request(action,data);
+        if (p.isConnected) { reset(); done(result); }
+      } catch(error) {
+        if (!p.isConnected) return;
+        p.textContent = action==="start" ? tr("Start unbestätigt. Prüfe den Drucker, bevor du es erneut versuchst.","Start unconfirmed. Check the printer before trying again.") :
+          error?.code==="unauthorized" ? tr("Für die Kontodateien sind Administratorrechte nötig.","Account files require administrator access.") :
+          action==="directory" ? tr("Keine passende Ordnerantwort. Prüfe MQTT und das Laufwerk.","No matching directory response. Check MQTT and the drive.") :
+          tr("Daten nicht verfügbar oder geändert. Lade die Dateiliste neu.","Unavailable or changed data. Reload the file list.");
+        if (action!=="start" && error?.code!=="unauthorized") {
+          if(action==="cloud") { listing={items:[],path:"/"}; tabs(); }
+          else button(body,tr("Zur Cloud","Back to cloud"),cloud,"cloud");
+        }
+      }
+    };
+    const format = size => {
+      if (size==null) return "";
+      const i=Math.min(4,Math.floor(Math.log(Math.max(1,size))/Math.log(1024)));
+      return Number((size/1024**i).toFixed(1))+" "+["B","KiB","MiB","GiB","TiB"][i];
+    };
+    const date = n => n ? new Date(n*1000).toLocaleDateString(this.source.language) : "";
+    const join = parts => parts.filter(Boolean).join(" · ");
+    const dot = (parent,rgb) => {
+      if (!rgb) return;
+      const d=add(parent,"span");
+      d.className="chipColor"; d.style.backgroundColor="rgb("+rgb.join(",")+")";
+      parent.prepend(d);
+    };
+    const cache=new Map();
+    const picture = async (parent,item,small) => {
+      const box=add(parent,"span");
+      box.className=small?"fileIcon":"fileHero";
+      box.append(icon(item.folder?"files":"cube"));
+      if (item.folder) return;
+      try {
+        const key=item.key+small;
+        if (!cache.has(key)) cache.set(key,request("preview",{key:item.key,small}));
+        const {image}=await cache.get(key);
+        if (!box.isConnected || !image) return;
+        box.replaceChildren();
+        const img=add(box,"img");
+        img.alt=""; img.src="data:image/png;base64,"+image;
+        if (!small && source!=="cloud") add(box,"small",tr("Vorschau aus dem Verlauf","Preview from history"));
+      } catch { /* Optional illustration. */ }
+    };
+    let source="cloud", listing, search="", sort="date", reverse=true;
+    const tabs = () => {
+      const nav=add(body,"div"); nav.className="fileTabs";
+      for (const [k,v] of Object.entries(names)) {
+        const b=button(nav,v,()=>k==="cloud"?cloud():folder(k),k==="local"?"files":k);
+        b.setAttribute("aria-pressed",String(source===k));
+      }
+    };
+    const loaded = result => { listing={...result,source}; search=""; list(); };
+    const cloud = () => { source="cloud"; run("cloud",{},loaded); };
+    const folder = (where,key,path="/") => {
+      const previous=listing.source || "cloud";
+      source=where;
+      reset(); tabs();
+      add(body,"h3",names[source]+" · "+path);
+      add(body,"p",tr("Die Ordnerliste wird per Befehl am Drucker angefordert.","Requesting a directory sends a command to the printer."));
+      const a=this.source.states[entity_id]?.attributes;
+      if (a?.mqtt_status!=="ready" || !a.device_profile?.functions?.includes("file_manager") ||
+          (source==="usb" && a.device_profile?.usb===false))
+        add(body,"p",tr("MQTT, Dateiverwaltung oder Laufwerk nicht verfügbar.","MQTT, file management or drive unavailable."));
+      else button(body,tr("Ordner anfordern","Request folder"),()=>run("directory",{source,key,confirmed:true},loaded),"files","primary");
+      button(body,tr("Abbrechen","Cancel"),()=>{source=previous; list();});
+    };
+    const list = () => {
+      reset(); tabs();
+      const {items,space,path}=listing;
+      if (source==="cloud" && space?.total_bytes && space.used_bytes!=null) {
+        add(body,"p",format(space.used_bytes)+" / "+format(space.total_bytes));
+        const bar=add(body,"progress");
+        bar.setAttribute("aria-label",tr("Cloud-Speicher","Cloud storage"));
+        bar.max=space.total_bytes; bar.value=space.used_bytes;
+      } else if (source!=="cloud") {
+        add(body,"p",path);
+        if(path!=="/") button(body,"↑ "+tr("Eine Ebene höher","Up one level"),()=>folder(source,"parent",path.slice(0,path.lastIndexOf("/"))||"/"));
+      }
+      const tools=add(body,"div"); tools.className="fileTools";
+      const field=add(tools,"input"); field.type="search"; field.value=search;
+      field.placeholder=tr("Datei suchen","Find a file"); field.setAttribute("aria-label",field.placeholder);
+      const select=add(tools,"select"); select.setAttribute("aria-label",tr("Sortieren","Sort by"));
+      for(const [k,v] of Object.entries({date:tr("Datum","Date"),name:tr("Name","Name"),size:tr("Größe","Size")}))
+        add(select,"option",v).value=k;
+      select.value=sort;
+      const dir=button(tools,reverse?"↓":"↑",()=>{reverse=!reverse; dir.textContent=reverse?"↓":"↑"; draw();});
+      dir.setAttribute("aria-label",tr("Reihenfolge umkehren","Reverse order"));
+      const status=add(body,"p"); status.setAttribute("role","status");
+      const rows=add(body,"div");
+      const draw = () => {
+        rows.replaceChildren();
+        const visible=items.filter(x=>x.name.toLowerCase().includes(search.trim().toLowerCase()));
+        visible.sort((a,b)=>Number(b.folder)-Number(a.folder)||(reverse?-1:1)*(sort==="name"?
+          a.name.localeCompare(b.name,undefined,{numeric:true}):(a[sort]||0)-(b[sort]||0)));
+        status.textContent=visible.length+" / "+items.length+" "+tr("geladen","loaded")+
+          (listing.more?" · "+tr("Weitere verfügbar","More available"):"");
+        if (!visible.length) add(rows,"p",search?tr("Keine Treffer","No matches"):tr("Keine Dateien","No files"));
+        let shown=0;
+        const batch=()=>{
+          rows.querySelector(".batch")?.remove();
+          for(const item of visible.slice(shown,shown+20)) {
+            const b=button(rows,"",()=>item.folder?folder(source,item.key,path.replace(/\/$/,"")+"/"+item.name):
+              run("detail",{key:item.key},detail=>prepare(item,detail)),null,"fileRow");
+            picture(b,item,true);
+            const text=add(b,"span");
+            add(text,"b",item.name);
+            add(text,"small",join([item.folder?tr("Ordner","Folder"):format(item.size),date(item.date)]));
+            b.append(icon("arrow"));
+          }
+          shown+=20;
+          if(shown<visible.length) button(rows,tr("Mehr anzeigen","Show more"),batch,null,"batch");
+        };
+        batch();
+      };
+      field.oninput=()=>{search=field.value;draw();};
+      select.onchange=()=>{sort=select.value; reverse=sort!=="name";dir.textContent=reverse?"↓":"↑";draw();};
+      draw();
+      if(listing.more) button(body,tr("Weitere Cloud-Dateien laden","Load more cloud files"),
+        ()=>run("more",{},result=>{listing=result;list();}),"cloud");
+    };
+    const prepare = (item,detail,chosen=[],options={}) => {
+      reset();
+      button(body,"‹ "+tr("Dateien","Files"),list);
+      const hero=add(body,"section"); hero.className="fileHeader";
+      picture(hero,item,false);
+      const info=add(hero,"div");
+      add(info,"b",item.name);
+      add(info,"small",join([names[source],format(item.size),date(item.date)]));
+      const mins=Math.ceil(detail.seconds/60);
+      add(info,"p",join([mins && (Math.floor(mins/60)+" h "+mins%60+" min"),detail.material,
+        detail.grams && "≈ "+detail.grams.toLocaleString(this.source.language,{maximumFractionDigits:2})+" g",
+        detail.meters && detail.meters.toLocaleString(this.source.language)+" m",detail.dimensions && detail.dimensions.map(n=>Number(n.toFixed(1))).join(" × ")+" mm"]));
+      add(body,"h3",detail.model||tr("Druckvorbereitung","Print preparation"));
+      if(detail.reason) {
+        const why={format:tr("Keine druckfertige G-Code-Datei.","Not a print-ready G-code file."),
+          model:tr("Druckermodell passt nicht oder ist unklar.","Printer model is incompatible or unknown."),
+          slots:tr("Keine passende Spulenbelegung verfügbar.","No suitable filament layout available."),
+          metadata:tr("Dateidaten nicht verifizierbar.","File details cannot be verified."),
+          busy:tr("Drucker nicht bereit oder nicht unterstützt.","Printer unavailable or unsupported.")};
+        add(body,"p",why[detail.reason]); return;
+      }
+      const slotName=s=>join([(s.source==="ace"?"ACE":tr("Intern","Internal"))+" "+s.slot,s.material]);
+      const paints=detail.paints;
+      const mapping=add(body,"div");
+      const render = () => {
+        mapping.replaceChildren();
+        if (!detail.mapped) {
+          add(mapping,"p",tr("Einzelspule · Material am Drucker prüfen","Single spool · Check material on printer"));
+          return;
+        }
+        if(!paints.length) add(mapping,"p",tr("Keine Farbliste. Wähle die Spulen in der Reihenfolge des Slicers.","No color list. Select spools in slicer order."));
+        const count=paints.length||Math.max(1,chosen.length);
+        for(let i=0;i<count;i++){
+          const paint=paints[i];
+          const title=add(mapping,"h4",join([tr("Farbe ","Color ")+(i+1),paint?.material,paint?.grams && paint.grams.toLocaleString(this.source.language,{maximumFractionDigits:2})+" g"]));
+          dot(title,paint?.color);
+          const choices=add(mapping,"div"); choices.className="spoolChoice";
+          for (const s of detail.slots) {
+            const b=button(choices,slotName(s),()=>{chosen[i]=s.slot;render();validate();});
+            b.setAttribute("aria-pressed",String(chosen[i]===s.slot));
+            b.disabled=!!paint?.material && paint.material.toLowerCase()!==s.material.toLowerCase();
+            dot(b,s.color);
+            if(Number.isFinite(s.remaining_g)) {
+              const need=paints.reduce((sum,p,n)=>sum+((n===i||chosen[n]===s.slot)?p.grams||0:0),0);
+              const label=(need>s.remaining_g?"⚠ ":"")+s.remaining_g.toLocaleString(this.source.language)+" g";
+              add(b,"small",label).className=need>s.remaining_g||s.low?"rollLow":"";
+            }
+            if(chosen[i]===s.slot) b.append(icon("yes"));
+          }
+        }
+        if(!paints.length && chosen.length && chosen.at(-1) && count<16)
+          button(mapping,tr("Farbe hinzufügen","Add color"),()=>{chosen.push(null); render();validate();},"plus");
+        if(!paints.length && count>1) button(mapping,tr("Letzte Farbe entfernen","Remove last color"),()=>{chosen.pop();render();validate();},"no");
+      };
+      render();
+      if(detail.options.length) add(body,"h4",tr("Druckoptionen","Print options"));
+      for (const k of detail.options) {
+        const label=add(body,"label",titles[k]);
+        const input=add(label,"input"); input.type="checkbox"; input.checked=!!options[k];
+        input.onchange=()=>{options[k]=input.checked;};
+      }
+      if(detail.options.includes("flow_calibration")) add(body,"small",tr("Flusskalibrierung je nach Firmware.","Flow calibration depends on firmware."));
+      const review = result => {
+        add(body,"h3",tr("Druck prüfen","Review print"));
+        add(body,"b",result.name);
+        add(body,"p",join([result.model,this.source.states[entity_id]?.attributes?.friendly_name,
+          names[result.source],result.source!=="cloud" && result.path]));
+        for(const [i,n] of result.slots.entries()) {
+          const s=detail.slots.find(x=>x.slot===n);
+          dot(add(body,"h4",(i+1)+" → "+slotName(s)),s.color);
+        }
+        for(const n of new Set(result.slots)){
+          const s=detail.slots.find(x=>x.slot===n);
+          const need=paints.reduce((sum,p,i)=>sum+(result.slots[i]===n?p.grams||0:0),0);
+          if(Number.isFinite(s.remaining_g) && need>s.remaining_g)
+            add(body,"b",tr("Zu wenig Material in Slot ","Not enough filament in slot ")+n).className="rollLow";
+        }
+        const enabled=Object.keys(result.options).filter(k=>result.options[k]);
+        add(body,"p",enabled.map(k=>titles[k]).join(" · ")||tr("Standardoptionen","Default options"));
+        add(body,"small",tr("Bestätigung gilt 60 Sekunden.","Confirmation expires in 60 seconds."));
+        const label=add(body,"label",tr("Druckbett frei, Datei und Material für diesen Drucker geprüft.","Build plate clear, file and material checked for this printer."));
+        const check=add(label,"input"); check.type="checkbox";
+        const start=button(body,tr("Druck jetzt starten","Start print now"),()=>{
+          if (!check.checked || start.disabled) return;
+          start.disabled=true;
+          run("start",{key:result.ticket,confirmed:true},()=>add(body,"p",tr("Auftrag angenommen. Prüfe den Druckstatus in der Card.","Order accepted. Check print status on the card.")));
+        },"yes","primary");
+        start.disabled=true;
+        check.onchange=()=>{start.disabled=!check.checked;};
+        button(body,tr("Zurück","Back"),()=>prepare(item,detail,chosen,options));
+      };
+      const next=button(body,tr("Zusammenfassung","Review print"),()=>run("review",{key:item.key,slots:chosen,options},review),"yes","primary");
+      const validate=()=>{next.disabled=detail.mapped && Array.from({length:paints.length||Math.max(1,chosen.length)},(_,i)=>chosen[i]).some(n=>!n);};
+      validate();
+    };
+    cloud();
+  }
+
   async liveView(tr) {
     const body = this.openView("live", tr("Livebild", "Live view"), tr);
     const id = this.config.camera;
@@ -987,6 +1415,64 @@ class AnyPrintHubCard extends HTMLElement {
       .actions button { display:flex; flex:1; justify-content:center; align-items:center; gap:7px;
         padding:6px; border:1px solid var(--divider-color,#8885); font-size:.9rem; font-weight:500;
         overflow-wrap:anywhere; }
+      .actions { flex-wrap:wrap; }
+      .actions button { min-width:max-content; }
+      .library { overflow-wrap:anywhere; line-height:1.4; }
+      .library small { color:var(--secondary-text-color,#657486); display:block; font-size:.82rem; margin-top:3px; }
+      dialog .library button { display:flex; align-items:center; justify-content:center; gap:7px; padding:10px; min-height:44px;
+        border:1px solid transparent; font-size:.91rem; line-height:1.35; }
+      .library h4,.library label { display:flex; align-items:center; gap:9px; margin:14px 0 6px; }
+      .library label { justify-content:space-between; margin:0; padding:10px 0; border-top:1px solid #8883; }
+      .library input[type=checkbox] { width:21px; height:21px; flex:none; accent-color:#12756d; }
+      .library .fileTabs,.library .fileTools { display:grid; grid-template-columns:repeat(3,1fr); gap:5px; }
+      .library .fileTools { grid-template-columns:minmax(0,1fr) auto 40px; margin-top:14px; }
+      .fileTools select,.fileTools input { background:var(--secondary-background-color,#8881); color:inherit; font:inherit;
+        border:1px solid var(--divider-color,#8885); border-radius:10px; min-width:0; padding:7px; }
+      .fileTools option { color:var(--primary-text-color,#222); background:var(--card-background-color,#fff); }
+      dialog .fileTools button { margin:0; font-size:1.2rem; }
+      dialog .library button[aria-pressed=true] { border-color:var(--primary-color,#1688ab);
+        background:color-mix(in srgb,var(--primary-color,#1688ab) 13%,transparent); font-weight:600; }
+      dialog .library button:enabled:hover { border-color:var(--primary-color,#1688ab); }
+      dialog .library button.primary { background:#126560; color:white; margin-top:16px; }
+      dialog .library button:disabled { opacity:.48; }
+      dialog .library button.fileRow { text-align:left; justify-content:flex-start; gap:12px; }
+      .fileRow .arrow { transform:rotate(-90deg); margin-left:auto; }
+      .library .fileIcon,.library .fileHero { flex:none; display:grid; place-items:center; border-radius:10px;
+        background:var(--ha-card-background,var(--card-background-color,#fff)); color:var(--primary-color,#1688ab); width:48px; height:48px; }
+      .library .fileHero { width:32%; height:auto; }
+      .library .fileHero svg { width:60%; height:60%; }
+      .fileHeader { display:flex; align-items:center; gap:12px; }
+      .fileIcon img { max-height:48px; }
+      .fileHero img { max-height:160px; }
+      .library .chipColor { flex:none; width:19px; height:19px; border-radius:50%; box-shadow:inset 0 0 0 1px #8887; }
+      .library .spoolChoice { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(158px,100%),1fr)); gap:5px; }
+      dialog .library .spoolChoice button { justify-content:flex-start; text-align:left; margin:0; }
+      @media(max-width:440px) {
+        dialog .fileTabs button { flex-direction:column; padding:7px 3px; font-size:.82rem; }
+        .library .fileTools select { max-width:90px; }
+      }
+      dialog .library .rollRow { display:grid; grid-template-columns:46px minmax(0,1fr) auto; gap:11px; text-align:left; }
+      dialog .library .rollRow[hidden] { display:none; }
+      .rollSearch { width:100%; padding:11px; margin-top:12px; font-size:16px; border:1px solid #8886;
+        border-radius:10px; background:var(--secondary-background-color,#8881); color:inherit; }
+      .rollRow > span:last-child { text-align:right; }
+      .rollWheel { width:46px; height:46px; flex:none; border-radius:50%; display:grid; place-items:center;
+        background:conic-gradient(var(--thread) var(--level),#8995a53b 0);
+        box-shadow:inset 0 0 0 2px #8995a586; }
+      .rollWheel b { display:grid; place-items:center; width:23px; height:23px; border-radius:50%;
+        color:var(--primary-text-color,#202c39); background:var(--card-background-color,#fff); font-size:.8rem; }
+      .inventory progress { margin:18px 0 9px; }
+      .rollLow,dialog .inventory small.rollLow { color:var(--warning-color,#bf6415); }
+      .rollStat { margin:8px 0; background:var(--secondary-background-color,#8881); border-radius:12px;
+        padding:14px; display:grid; grid-template-columns:1fr auto; gap:4px 8px; align-items:center; }
+      .rollStat small { grid-column:2; justify-self:end; }
+      .inventory form input { font:inherit; font-size:16px; width:44%; border:1px solid #8886;
+        border-radius:9px; min-width:0; padding:10px 6px; background:var(--secondary-background-color,#8881); color:inherit; }
+      .inventory form input[type=text] { width:60%; }
+      .inventory form label { font-size:.9rem; }
+      .inventory h3 { font-size:1.04rem; }
+      .inventory .fileTabs button { min-width:0; }
+      @media(max-width:520px) { dialog .inventory .fileTabs button { flex-direction:column; padding:6px 1px; font-size:.8rem; } }
       .actions svg { color:var(--primary-color,#1688ab); }
       .actions .live { background:color-mix(in srgb,var(--primary-color,#1688ab) 10%,transparent); border:0; }
       .zoom { float:right; margin:0 0 6px 10px; width:28%; max-width:110px; position:relative; }
@@ -1324,9 +1810,13 @@ class AnyPrintHubCard extends HTMLElement {
       };
       if (/^camera\.[a-z0-9_]+$/.test(camera))
         action("live", tr("Livebild","Live view"), () => this.liveView(tr));
+      if (this.source.user?.is_admin !== false)
+        action("files", tr("Dateien","Files"), () => this.fileView(tr));
+      if (device.technology==="fdm" && this.source.user?.is_admin!==false)
+        action("reel",tr("Spulen","Spools"),()=>this.spoolView(tr));
       action("history", tr("Druckverlauf", "Print history"), () => this.historyView(tr, states, number));
     }
-    if (focusButton && ["model","zoom","history","live"].includes(focusButton))
+    if (focusButton && ["model","zoom","history","live","files","reel"].includes(focusButton))
       card.querySelector("button."+focusButton)?.focus({preventScroll:true});
     const groups = on ? a.filament : null;
     if (on) {
@@ -1435,11 +1925,18 @@ class AnyPrintHubCard extends HTMLElement {
             } else {
               text.push(tr("Farbe unbekannt", "Color unknown"));
             }
-            const fill = s.consumables_percent;
+            const tracked=Number.isFinite(s.remaining_g) && s.capacity_g>0;
+            if(tracked) {
+              const amount=(s.estimated?"≈ ":"")+number.format(s.remaining_g)+" g";
+              add(tile,"small",amount).className=s.low?"rollLow":"";
+              text.push(amount);
+              if(s.low) text.push(tr("Wenig Material","Running low"));
+            }
+            const fill = tracked?100*s.remaining_g/s.capacity_g:s.consumables_percent;
             if (Number.isFinite(fill) && fill >= 0 && fill <= 100) {
               wheel.style.setProperty("--fill", fill + "%");
               wheel.classList.add("measured");
-              add(tile, "small", number.format(fill) + " %");
+              if(!tracked) add(tile, "small", number.format(fill) + " %");
               text.push(tr("Füllstand ", "Fill level ") + number.format(fill) + " %");
             }
           }

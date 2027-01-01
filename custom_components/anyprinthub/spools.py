@@ -1,7 +1,8 @@
 """Passive material inventory. Only normalized fields cross the MQTT boundary."""
 
+import hashlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .models import ACE_2_PRO, KOBRA_X
 
@@ -19,6 +20,7 @@ class Slot:
     color: tuple[int, int, int] | None
     percent: float | None
     editable: bool = False
+    tag: str | None = field(default=None, repr=False)
 
 
 SpoolValue = Slot | int | bool | str | tuple[int, ...] | None
@@ -53,13 +55,24 @@ def _indexed(items, key, allowed):
     return {i: item for i, item in found.items() if item is not None}
 
 
+def _tag(raw):
+    """A SKU or a slot index identifies neither a physical roll nor its remaining mass."""
+    for key in ("spool_uid", "rfid_uid", "tag_uid"):
+        value = raw.get(key)
+        if isinstance(value, str):
+            uid = value.strip().replace(":", "").replace("-", "").lower()
+            if re.fullmatch(r"[a-f0-9]{8,64}", uid) and len(set(uid)) > 1:
+                return hashlib.sha256(uid.encode()).hexdigest()
+    return None
+
+
 def _slot(raw):
     status = _integer(raw.get("status"))
     value = raw.get("consumables_percent")
     recognized = status == 5 and _integer(raw.get("edit_status")) == 0
     percent = value if recognized and type(value) in (int, float) and 0 <= value <= 100 else None
     return Slot(status, _material(raw.get("type")), _rgb(raw.get("color")), percent,
-                status == 5 and _integer(raw.get("edit_status")) == 1)
+                status == 5 and _integer(raw.get("edit_status")) == 1, _tag(raw) if status == 5 else None)
 
 
 def _external(data, *, partial):
