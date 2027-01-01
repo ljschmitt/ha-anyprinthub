@@ -34,7 +34,8 @@ async def start(hass):
 
 @pytest.fixture(autouse=True)
 def optional_workbench():
-    with (patch.object(Cloud, "overview", return_value={}),
+    with (patch.object(Cloud, "assistant_flags", return_value={}),
+          patch.object(Cloud, "overview", return_value={}),
           patch.object(Cloud, "profile_choices", return_value={}),
           patch.object(Cloud, "task_detail", return_value={})):
         yield
@@ -1189,6 +1190,108 @@ async def test_slicer_light_queries_and_mqtt_lifetime(hass, app, enabled):
             query.assert_awaited_with(pid)
         switch.assert_not_awaited()
         assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_assistant_entities_export_and_single_use_part_selection(hass, app, hass_ws_client):
+    entry = fixture_entry(hass)
+    pid, other = entry.data["printers"]
+    row = {"device_status": 1, "machine_type": 20030, "key": "fixture",
+           "is_printing": 2, "type_function_ids": [22, 48]}
+    home = {"part_skip": True, "heads": 1, "reason": 10003}
+    info = {"version": {"firmware_version": "1.0", "target_version": "1.1", "need_update": 1},
+            "multi_color_box_version": [{"box_id": i, "firmware_version": "2.0", "need_update": 0}
+                                        for i in [0, 1]]}
+    job = {"printer_id": pid, "id": 8, "taskid": 9, "print_status": 1, "pause": 0, "progress": 10,
+           "gcode_name": "hidden.gcode", "fan_speed_pct": 35}
+    file = {"file_support_skip": 1, "firmware_support_skip": 1, "objects_skip_parts": ["a", "b", "c"]}
+    prior = ["b"]
+
+    async def reply(target, task):
+        rt._mqtt_event("skip", target, {"taskid": task, "objects_skip_parts": prior.copy()})
+
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value={pid: row, other: dict(row, device_status=2, key="other")}),
+        patch.object(Cloud, "info", return_value=info),
+        patch.object(Cloud, "hardware", return_value={}),
+        patch.object(Cloud, "projects", side_effect=lambda *a, **k: {pid: job.copy()}),
+        patch.object(Cloud, "project_page", return_value=[]),
+        patch.object(Cloud, "overview", return_value=home),
+        patch.object(Cloud, "assistant_flags", return_value={"jam": True, "ai": True}),
+        patch.object(Cloud, "reasons", return_value={10003: {"text": "Test"}}),
+        patch.object(Cloud, "parts", return_value=file),
+        patch.object(Cloud, "skipped", side_effect=reply),
+        patch.object(Cloud, "skip", new_callable=AsyncMock) as send,
+        patch.object(runtime, "Broker") as broker,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        rt = entry.runtime_data
+        rt.broker = broker.return_value
+        rt.broker.routes = {("20030", "fixture"): pid}
+        rt._mqtt_event("ready")
+        registry = er.async_get(hass)
+        status = registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_{pid}_printer_status")
+        entities = [e for e in er.async_entries_for_config_entry(registry, entry.entry_id) if e.domain == "update"]
+        assert len(entities) == 3
+        fw = registry.async_get_entity_id("update", DOMAIN, f"{entry.entry_id}_{pid}_fw_version")
+        assert hass.states.get(fw).state == "on"
+        from homeassistant.components.update import UpdateEntityFeature
+        assert hass.states.get(fw).attributes["supported_features"] == UpdateEntityFeature.PROGRESS
+        rt._mqtt_event("report", pid, {"wb_ota_printer": Reading("download:21")}, "ota")
+        assert hass.states.get(fw).attributes["update_percentage"] == 21
+        item = rt.hardware_view(pid)
+        assert item["items"]["camera_light"]["locked"] == "ai"
+        assert item["printing"]
+        client = await hass_ws_client(hass)
+        seq = 0
+
+        async def ws(action, success=True, **extra):
+            nonlocal seq
+            seq += 1
+            await client.send_json({"id": seq, "type": "anyprinthub/assistant", "action": action,
+                                    "entity_id": status, **extra})
+            result = await client.receive_json()
+            assert result["success"] is success, result
+            return result.get("result")
+
+        export = await ws("diagnostics")
+        assert export["events"][-1]["error_code"] == 10003
+        assert not any(x in json.dumps(export) for x in (pid, job["gcode_name"], row["key"], entry.data["token"]))
+        file["firmware_support_skip"] = 0
+        assert (await ws("inspect"))["reason"] == "firmware"
+        file["firmware_support_skip"] = 1
+        view = await ws("inspect")
+        assert view["skipped"] == [1]
+        args = {"revision": view["revision"], "indices": [0]}
+        await ws("skip", False, confirmed=False, **args)
+        await ws("skip", False, confirmed=True, revision=view["revision"], indices=[0, 2])
+        await ws("skip", False, confirmed=True, **args)
+        view = await ws("inspect")
+        prior.clear()
+        await ws("skip", False, confirmed=True, revision=view["revision"], indices=[0])
+        prior.append("b")
+        view = await ws("inspect")
+        job["taskid"] = 10
+        await ws("skip", False, confirmed=True, revision=view["revision"], indices=[0])
+        send.assert_not_awaited()
+        job["taskid"] = 9
+        await rt._sync_account()
+        view = await ws("inspect")
+        assert (await ws("skip", confirmed=True, revision=view["revision"], indices=[0]))["sent"]
+        send.assert_awaited_once_with(pid, ["a", "b"])
+        home.clear()
+        home.update(cleared=True, heads=1)
+        rt._confirm(pid)
+        await rt._sync_account()
+        rt._notify()
+        assert "issue" not in rt.snapshot(pid)[1]["workbench"]
+        rt._mqtt_event("report", pid, report({"type": "print", "action": "tip", "code": 10500}, "20030"), "print")
+        assert rt.snapshot(pid)[1]["workbench"]["issue"]["code"] == 10500
+        await rt._sync_account()
+        rt._notify()
+        assert "issue" not in rt.snapshot(pid)[1]["workbench"]
+        await hass.config_entries.async_unload(entry.entry_id)
 
 
 async def test_workbench_status_gating_and_archive(hass, app):

@@ -56,7 +56,7 @@ Alle V1-Schlüssel sind unten einzeln nachschlagbar. `Teilweise` bei Messwerten 
 | select | `nozzle_selection`, `build_plate_selection` | Teilweise · Kobra X mit Leerlaufprüfung, Rücklesen und Schreibsperre simuliert |
 | switch | `multi_color_box_runout_refill`, `secondary_multi_color_box_runout_refill` | Teilweise · je Box eigener Schalter und Dialog, Zustandsrückmeldung simuliert |
 | switch | `manual_mqtt_connection_enabled` | Geprüft · temporärer Schalter für den Druckmodus |
-| update | `fw_version`, `multi_color_box_fw_version`, `secondary_multi_color_box_fw_version` | Offen · Versionen, Update, Fortschritt und Abschluss getrennt für Drucker und beide Boxen |
+| update | `fw_version`, `multi_color_box_fw_version`, `secondary_multi_color_box_fw_version` | Teilweise · passive HA-Update-Entitäten und Fortschritt für Drucker und beide Boxen. Installation und reale OTA-Abnahme offen |
 
 ### V1-Dienste
 
@@ -127,6 +127,15 @@ Die neuen Einzelentitäten und die Zuordnung zum Drucker prüft `test_ha.py` mit
 Nach dem Neustart lieferte HA alle 26 Aktionen mit Symbolen, Eingabefeldern und deutschen und englischen Texten. Beide Drucker waren online und lieferten frische MQTT-Berichte. Die Cloud-Dateiliste wurde lesend abgerufen. Keine Druckerbefehle, Uploads oder Löschungen am echten System.
 
 `test_native_file_actions` prüft alle neun Dienstnamen über die HA-Registrierung mit simulierten Cloud- und MQTT-Antworten. Die Tests decken Rechte, Freigabe, abweichende Listen, falsche Ziele, ungültige Dateien, einmalig nutzbare Uploads sowie permanente und temporäre Ablage ab. Für Start und Löschen auf Drucker oder USB verlangt V2 zuordenbare Ordnerantworten mit Auftragskennung. Ohne diese Bestätigung bleibt die Bedienung am Drucker. Automationen mit gespeicherter Freigabe benötigen keine weitere Interaktion. Die reale Geräteabnahme bleibt offen.
+
+### Druckassistent und Objektwahl
+
+- `guide.py` normalisiert die unterstützten Assistenzoptionen aus den Cloud-Eigenschaften, Projektangaben und MQTT. V2 liest `assistant_settings` über `/v5/printer/properties/query` bei geeigneten Profilen höchstens alle fünf Minuten je laufender Sitzung und unveränderter Route. Aktive Überwachung und Fehlercode sind getrennt. Eine neue explizite Entwarnung entfernt den zuletzt gemeldeten Druckhinweis. Gerätespezifische Codes ohne Katalogeintrag erfordern einen Blick aufs Display.
+- `update.py` verwendet nur das HA-Merkmal für Fortschritt. Die Anzeige verarbeitet Firmwareversion, Ziel und MQTT-Status je Gerät. V1-Installationsbefehle und die physische Abnahme von OTA bleiben ausstehend.
+- `parts.py` liest beim Öffnen die Auftragsdaten über `/v3/printer/getPrinterFileDetails` und die aktuelle Auswahl über 1236. Nur Administratoren mit Gerätezugriff können für dieselbe Sitzung und denselben Auftrag binnen 90 Sekunden eine unveränderte Auswahl erweitern. Der Slicer-Auftrag 1238 enthält keine Auftrags-ID. Deshalb prüft V2 die Cloud unmittelbar vor dem einmaligen Senden erneut. Der verbleibende Wettlauf mit einem Auftragswechsel im Drucker ist protokollbedingt. Erst die Kontrolle am Drucker bestätigt die Wirkung.
+- Für Abschlussfotos ist der Geräteschalter belegbar, ein verlässlicher Download fertiger Herstellerbilder fehlt. Die Card kann mit Zustimmung ein Bild aus dem bereits offenen Livebild lokal speichern. Die Materialprofile sind eine lokale Auswahl der für die ACE-Modelle 40001 und 40002 übereinstimmenden Herstellerwerte aus `/portal/machine_material/getMaterialDryList`. Nur bekannte Bestückung und ein Richtwert im V2-Bedienbereich erlauben die Übernahme.
+- Beim passiven Test auf Kobra X und Kobra 3 waren die getrennten Update-Entitäten für Drucker und ACE verfügbar. Die Diagnoseexporte, MQTT-Abonnements und Statusmeldungen wurden bestätigt. Der Kobra X lieferte Assistenzoptionen. Beim Kobra 3 blieb diese Liste leer. Im isolierten Browser wurden mit den gemeldeten Spulendaten beider Modelle die Trocknungsvorschläge für PLA, PLA+ und PLA High Speed geprüft.
+- Diagnoseexport per Admin-WebSocket mit kurzzeitiger Ereignishistorie im Arbeitsspeicher. Die beiden V1-Dienstnamen für Aufnahme und Export sind noch offen. Tests in `test_transport.py`, `test_ha.py` und `card_browser.py` prüfen isoliert Firmwarefortschritt, Meldungen, Berechtigungsprüfung, Einzelobjekte, Mischmaterial, Anzeige und Foto. Physische Änderungen, Fehler und aktive Druckphasen sind gesondert abzunehmen.
 
 ### Slicer-Workbench und Statusabfragen
 

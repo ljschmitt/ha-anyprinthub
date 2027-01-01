@@ -18,6 +18,7 @@ def discover(hass, entry, add, factory, keys, optional):
             _, attrs = runtime.snapshot(pid)
             for key, source in list(candidates.items()):
                 observed = (source in attrs or source in attrs.get("filament", {})
+                            or source in attrs.get("workbench", {}).get("firmware", {})
                             or source in attrs.get("hardware_control", {}).get("items", {}))
                 if f"{entry.entry_id}_{pid}_{key}" not in known:
                     if not runtime.profile(pid).permits(key, observed) or (key in optional and not observed):

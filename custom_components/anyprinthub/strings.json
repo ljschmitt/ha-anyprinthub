@@ -965,6 +965,17 @@
         "name": "Printhead light"
       }
     },
+    "update": {
+      "fw_version": {
+        "name": "Printer firmware"
+      },
+      "multi_color_box_fw_version": {
+        "name": "ACE 1 firmware"
+      },
+      "secondary_multi_color_box_fw_version": {
+        "name": "ACE 2 firmware"
+      }
+    },
     "select": {
       "nozzle_selection": {
         "name": "Nozzle",

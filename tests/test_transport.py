@@ -515,6 +515,55 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
             await self.api.ace_control("5", "stop", 0, {})
         self.assertEqual(self.http.request.call_count, 8)
 
+    async def test_printer_assistant_wire_and_selected_objects(self):
+        self.api.token = "session"
+        self.http.request.side_effect = [
+            response({"code": 1, "data": {"printer_id": 5, "assistant_settings":
+                                         {"value": [{"option": 4, "value": 1}]}}}),
+            response({"code": 1, "data": {"objects_skip_parts": ["a", "b"]}}),
+            response({"code": 1}), response({"code": 1})]
+        self.assertEqual(await self.api.assistant_flags("5"), {"jam": True})
+        self.assertEqual((await self.api.parts("5", "7"))["objects_skip_parts"], ["a", "b"])
+        await self.api.skipped("5", "7")
+        await self.api.skip("5", ["b"])
+        self.assertEqual([c.kwargs["json"] for c in self.http.request.call_args_list], [
+            {"printer_id": 5, "properties": ["assistant_settings"]},
+            {"printer_id": 5, "taskid": "7"},
+            {"printer_id": 5, "order_id": 1236, "data": {"taskid": "7"}},
+            {"printer_id": 5, "order_id": 1238, "data": {"objects_skip_parts": ["b"]}}])
+        for bad in ([], [1, "1"], ["x\n"], ["../name"], [True], [{}]):
+            with self.assertRaises(ValueError):
+                await self.api.skip("5", bad)
+        self.assertEqual(self.http.request.call_count, 4)
+
+    def test_device_firmware_and_assist_are_bounded(self):
+        from custom_components.anyprinthub import guide
+        data = {"version": {"firmware_version": "1.0", "target_version": "2.0", "need_update": 1},
+                "multi_color_box_version": [{"box_id": 0, "firmware_version": "3.1", "need_update": 0},
+                                            {"box_id": 1, "firmware_version": "bad path"}]}
+        fw = guide.firmware(data)
+        self.assertEqual(set(fw), {"printer", "ace0"})
+        self.assertEqual(fw["printer"]["target"], "2.0")
+        self.assertEqual(guide.assistant({"project": {"task_settings": {"print_result_photo": 1, "ai_detect": 0}},
+                                          "assistant_settings": [{"option": 0, "value": 1}, {"option": 3, "value": 0},
+                                                                 {"option": 6, "value": 0}]}),
+                         {"photo": True, "ai": False, "belt": True, "break": False})
+        base = {"type": "ota", "action": "update", "code": 200, "state": "updating"}
+        self.assertEqual(report(dict(base, data={"box_id": 1, "current_progress": 12}), "")["wb_ota_ace1"].value,
+                         "install:12")
+        self.assertFalse(report(dict(base, data={"box_id": 4}), ""))
+        self.assertFalse(report(dict(base, code=1), ""))
+        self.assertFalse(report(dict(base, state="bad"), ""))
+        self.assertFalse(report({"type": "print", "action": "tip", "code": 10401}, ""))
+        self.assertEqual(report({"type": "print", "action": "tip", "code": 10101}, "")["wb_tip"].value, "10101")
+
+    def test_phase_context_for_heat_and_loading(self):
+        def read(state, **data):
+            return report(dict(type="print", action="start", code=200, state=state, data=data), "20030")
+        self.assertEqual(read("nozzle_heating", target_temp=210)["wb_phase_target"].value, "210.0")
+        self.assertNotIn("wb_phase_target", read("hotbed_heating", target_temp=260))
+        self.assertEqual(read("ace_filament_feeding", unit_no=1, channel_no=0)["wb_channel_no"].value, "0")
+
     async def test_workbench_status_orders_only_and_cloud_routes(self):
         from custom_components.anyprinthub import workbench as wb
         self.api.token = "session"

@@ -51,6 +51,15 @@ Der Start prüft nur den Cache. Bei fehlender oder beschädigter CA die Optionen
 
 **Wenn der Broker die TLS-Verbindung ablehnt**, hat die MQTT-Anmeldung noch nicht begonnen. Lass alle Häkchen leer und bestätige mit **OK**, um die Cloud weiter zu nutzen. Du kannst MQTT später in den Optionen erneut versuchen. Mit der [SHA-1-Ausnahme](docs/TLS.md) gelangen Anmeldung und Abonnements im Praxistest am internationalen Broker.
 
+## Druckassistent und Firmware
+
+Öffne **Druckassistent** in der Druckeransicht, um gemeldete Einstellungen für Filament, Riemen, Schrittverlust, KI und Abschlussfoto zu sehen. „An“ bedeutet, dass die Überwachung eingeschaltet ist. Echte Störungen werden gesondert angezeigt. Bei gemeldeter KI-Steuerung sind die Lichtschalter gesperrt. Die Anzeige übernimmt beim Aufheizen Messwert und Ziel sowie beim Filamentwechsel die gemeldeten Einheiten und Kanäle. Firmware und Updatefortschritt erscheinen getrennt für Drucker und beide ACE, auch als schreibgeschützte Update-Entitäten.
+
+- **Trocknen** bietet je ACE einen Slicer-Richtwert zum Übernehmen an. Bei mehreren Materialien gilt der niedrigste Temperaturvorschlag, bei Gleichstand die kürzere Dauer. Unklare Bestückung verhindert den Vorschlag. Prüfe jede Spule anhand ihrer Herstellerangaben. Erst eine separate Bestätigung startet die Trocknung.
+- **Objekte überspringen** fragt als Administrator während eines laufenden Drucks die Dateiinformationen und den aktuellen Stand am Drucker ab. Das erfordert das Slicer-Profil, MQTT und eine passende Firmware. Bereits ausgelassene Teile bleiben markiert. Prüfe die Namen und bestätige erst dann die endgültige Änderung. Bei unklarem Ergebnis den Drucker prüfen. Es gibt keine automatische Wiederholung.
+- **Foto speichern** lädt ein Einzelbild des geöffneten Livebilds herunter. Das optionale Abschlussfoto wird einmalig bei einer gemeldeten Fertigstellung im sichtbaren Browser aufgenommen. Lass das Livebild geöffnet. Weder ein Kamerastart im Hintergrund noch eine Cloud-Galerie ist dafür erforderlich.
+- **Verbindungsdiagnose → Diagnose herunterladen** exportiert für Administratoren MQTT-Zähler, fehlgeschlagene Statusabfragen und bis zu 30 Zustandswechsel der letzten 15 Minuten für einen Drucker. Der Export enthält keine Namen, Gerätekennungen, Dateipfade oder Rohmeldungen.
+
 ## Dashboard
 
 Öffne **AnyPrintHub** in der HA-Seitenleiste. Die Integration registriert automatisch ein gemeinsames Dashboard für alle eingerichteten Konten. Falls es nach dem Update fehlt, lade die Seite neu. Die Navigation sitzt auf kleinen Bildschirmen unten und übernimmt den Hell- oder Dunkelmodus von HA.

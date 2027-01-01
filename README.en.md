@@ -49,6 +49,15 @@ Startup only checks the local cache. Revisit options if it is missing or damaged
 
 **If the broker rejects the TLS handshake**, MQTT sign-in has not started yet. Leave all boxes clear and select **OK** to continue with cloud polling. Retry later in options. Sign-in and subscriptions succeeded on the international broker with the [SHA-1 exception](docs/TLS.md).
 
+## Print assistant and firmware
+
+Open **Print assistant** in the printer view to check reported filament, belt, lost step, AI and completion photo settings. “On” means monitoring is enabled. Faults appear separately. Lights are locked while AI control is reported. Heating phases show measured and target temperatures. Filament changes show the reported unit and channel. Each printer and up to two ACE units show firmware versions and progress, including read-only update entities.
+
+- **Dry** offers a slicer reference per ACE. Mixed materials use the lowest suggested temperature and then the shortest duration for a tie. Unknown loads suppress the suggestion. Check every spool's manufacturer instructions. Starting the dryer requires separate confirmation.
+- **Skip objects** requests file details and the printer's current selection during a print. This requires admin access, a Slicer connection, MQTT and compatible firmware. Previously skipped objects stay selected. Review the names before confirming this permanent change. Check the printer after an uncertain result. The request is never retried automatically.
+- **Save photo** downloads a frame from the open live view. Optionally capture one photo locally when the job reports completion. Keep the stream open and the browser visible. This does not start a camera in the background or use a cloud gallery.
+- **Connection diagnostics → Download diagnostics** exports MQTT counters, failed status queries and up to 30 changes from the last 15 minutes for one printer. Only admins can export. Names, device IDs, paths and raw messages are excluded.
+
 ## Dashboard
 
 Open **AnyPrintHub** in the HA sidebar. One dashboard is registered automatically across configured accounts. Reload the page if the entry is missing after an update. Navigation moves to the bottom on small screens. The panel follows HA light and dark mode.

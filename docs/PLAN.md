@@ -54,6 +54,10 @@ Die Card lädt Konto, Dateien und Vorschauen bei Bedarf. Ordnerbefehle erfordern
 
 Stabile Rollen-IDs, manuelle Zuordnung, Korrekturen und Kosten werden pro Konto in SQLite gespeichert. Tages- und Monatsgrenzen verwenden HA-Ortszeit. Verbrauch nur für beobachtete, eindeutig zugeordnete Abschlüsse buchen. Reale Chip-Erkennung und Verbrauch über einen vollständigen Druck bleiben Abnahmeaufgaben.
 
+## Druckassistent
+
+Die Geräteansicht trennt aktive Überwachung und echte Störungen. Firmwarefortschritt, Trocknungsvorschläge, lokales Abschlussfoto und Diagnoseexport sind Teil der Card. Für die irreversible Objektwahl gelten eine kurzlebige Auswahl, erneute Geräteprüfung und ausdrückliche Bestätigung. Siehe [Abnahmegrenzen](MIGRATION.md#druckassistent-und-objektwahl).
+
 ## Verbindliche Prioritäten
 
 1. **Live-Zugang und öffentliche Bereitstellung getrennt klären.** Der lokale Offline-Test mit externen Anwendungsdaten prüft die Signaturbildung und die Sitzungsübernahme. Die Antworten sind simuliert. Weitere Live-Tests vorzugsweise mit separatem Testkonto durchführen. Die [Einrichtung](../README.md#einrichtung) beschreibt die lokale Datei. In einer getrennten Testinstanz zuerst Cloud allein prüfen, dann mit Zustimmung CA und MQTT. Bei abgelehnter Zertifikatskette bleibt die Cloud nutzbar. Die öffentliche Verteilung von Anwendungsdaten ist ungeklärt. Das Installationspaket enthält keine Anwendungsdaten, Client-Schlüssel oder alte CA.

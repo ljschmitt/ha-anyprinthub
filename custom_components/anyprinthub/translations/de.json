@@ -965,6 +965,17 @@
         "name": "Druckkopflicht"
       }
     },
+    "update": {
+      "fw_version": {
+        "name": "Drucker-Firmware"
+      },
+      "multi_color_box_fw_version": {
+        "name": "Firmware ACE 1"
+      },
+      "secondary_multi_color_box_fw_version": {
+        "name": "Firmware ACE 2"
+      }
+    },
     "select": {
       "nozzle_selection": {
         "name": "Düse",

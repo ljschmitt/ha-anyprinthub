@@ -49,7 +49,14 @@ def overview(data, pid, row):
     if (str(device.get("id")) != pid or not row.get("key") or device.get("key") != row.get("key")
             or str(device.get("model_id")) != str(row.get("machine_type"))):
         return {}
+    from .guide import assistant
     result = {}
+    if flags := assistant(device):
+        result["assist"] = flags
+    project = obj(device.get("project"))
+    reason_value = project.get("reason_id", device.get("reason_id"))
+    if flag(reason_value) is False:
+        result["cleared"] = True
     features = device.get("features")
     if isinstance(features, list):
         result["features"] = sorted({f["name"] for f in features if isinstance(f, dict)
@@ -81,7 +88,7 @@ def overview(data, pid, row):
         result["print_count"] = int(count)
     if (minutes := number(stats.get("print_total_minutes"), 10**8)) is not None:
         result["minutes"] = minutes
-    if (reason := code(device.get("reason_id"))):
+    if (reason := code(reason_value)):
         result["reason"] = reason
     result["update"] = flag(obj(device.get("version")).get("need_update"))
     flags = device.get("type_function_ids")

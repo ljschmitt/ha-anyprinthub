@@ -4,7 +4,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from math import isfinite
 
-from . import workbench
+from . import guide, workbench
 from .capabilities import RESIN
 from .models import ACE_2_PRO, KOBRA_X, S1_MAX
 from .snapshot import Drying, Reading
@@ -232,6 +232,22 @@ def _light_report(data, model):
 
 
 def report(payload: dict, model: str) -> dict[str, Reading | Drying | SpoolValue]:
+    if payload.get("type") == "print" and payload.get("action") == "tip":
+        code = payload.get("code")
+        if type(code) is int and 10000 <= code <= 19999 and code != 10401:
+            result = {"wb_tip": Reading(str(code))}
+            task = str(_mapping(payload.get("data")).get("taskid", ""))
+            if task.isascii() and task.isdigit() and len(task) <= 20:
+                result["_task"] = Reading(task)
+            return result
+        return {}
+    if payload.get("type") == "ota":
+        return guide.ota(payload)
+    if (payload.get("type") == "properties" and payload.get("action") in ("read", "report", "write")
+            and payload.get("code") in (0, 200) and payload.get("state") not in ("failed", "error")):
+        flags = guide.assistant(payload.get("data"))
+        if flags:
+            return {"wb_assist_" + k: Reading("on" if v else "off") for k, v in flags.items()}
     if payload.get("type") in ("video", "peripherie", "calibration", "extrudeControl"):
         return workbench.report(payload)
     if payload.get("code", 200) not in (200, 1):
@@ -281,6 +297,7 @@ def report(payload: dict, model: str) -> dict[str, Reading | Drying | SpoolValue
         values.update(job_readings(data, model, state))
         if phase:
             values["job_phase"] = Reading(phase)
+            values.update(guide.phase_data(data, phase))
         task = str(data.get("taskid", ""))
         if values and task.isascii() and task.isdigit() and len(task) <= 20 and int(task):
             values["_task"] = Reading(task)

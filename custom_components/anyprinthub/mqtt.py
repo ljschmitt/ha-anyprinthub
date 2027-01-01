@@ -144,6 +144,15 @@ class Broker:
         try:
             body = json.loads(message.payload)
             kind = _message_kind(body) if isinstance(body, dict) else "invalid"
+            if isinstance(body, dict) and body.get("type") == "skip":
+                if (body.get("action") == "query_obj" and body.get("code") in (0, 200)
+                        and not getattr(message, "retain", False) and isinstance(body.get("data"), dict)):
+                    self._emit("skip", pid, body["data"], "other")
+                return
+            if kind == "ota" and len(parts) == 11 and isinstance(body.get("data"), dict):
+                if parts[9] not in ("0", "1") or str(body["data"].get("box_id", parts[9])) != parts[9]:
+                    return
+                body["data"]["box_id"] = int(parts[9])
             if kind == "file" and not getattr(message, "retain", False):
                 if deleted := files.delete_report(body):
                     self._emit("deleted", pid, deleted, kind)
@@ -151,7 +160,9 @@ class Broker:
                 if listing := files.directory_report(body):
                     self._emit("files", pid, listing, kind)
                     return
-            if kind in ("light", "peripherie", "fan", "tempature", "video", "calibration", "extrudeControl") and getattr(message, "retain", False):
+            if kind == "print" and body.get("action") == "tip" and getattr(message, "retain", False):
+                return
+            if kind in ("ota", "properties", "light", "peripherie", "fan", "tempature", "video", "calibration", "extrudeControl") and getattr(message, "retain", False):
                 self._emit("message", pid, None, kind)
                 return
             values = report(body, self._codecs[pid]) if isinstance(body, dict) else None

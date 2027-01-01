@@ -160,6 +160,21 @@ def native_camera(browser, script, origin="https://example.test/"):
     play.click()
     modal.locator('[data-state=live]').wait_for()
     assert page.evaluate("calls.length===1 && calls[0].confirmed && !calls[0].legacy")
+    page.evaluate("""() => {
+      window.photos=0;
+      HTMLAnchorElement.prototype.click=function() {
+        if(this.download==="anyprinthub.jpg" && this.href.startsWith("data:image/jpeg")) photos++;
+      };
+      window.simulatePhase=job_state=>{
+        const state=ordinary.states['sensor.test'];
+        card.hass={...ordinary,states:{'sensor.test':{...state,attributes:{...state.attributes,job_state,
+          native_camera:{revision:"one",job:job_state==="printing"?"object":undefined}}}}};
+      };
+      simulatePhase("printing");
+    }""")
+    modal.get_by_role("checkbox").check()
+    page.evaluate('simulatePhase("finished");simulatePhase("finished")')
+    assert page.evaluate("photos===1 && calls.length===1")
     page.evaluate('client["connection-state-change"]("DISCONNECTED")')
     modal.get_by_text("Erneut verbinden").wait_for()
     assert page.evaluate("leaves===1 && calls.length===1")
@@ -477,6 +492,45 @@ def main():
         assert "ACE 2 · Bay 2 · Slot 9" in modal.inner_text()
         page.keyboard.press("Escape")
         assert page.evaluate("document.documentElement.scrollWidth <= 320")
+        page.evaluate("""() => {
+          inventory.ace_spools.spool_info.forEach((s,i)=>s.material_type=i===1?"PETG":i===2?"PLA High Speed":"PLA");
+          showAce("guide");
+        }""")
+        first.locator("button.bed").click()
+        assert "Mischbestückung" in modal.inner_text()
+        modal.locator(".dryGuide button").click()
+        assert [i.input_value() for i in modal.locator("input").all()] == ["50","480"]
+        modal.locator("input").first.fill("55")
+        assert "Slicer-Richtwert" in modal.inner_text()
+        page.keyboard.press("Escape")
+        page.evaluate("""() => {
+          display("de","online",{job_state:"preheating",job_phase:"nozzle_heating",nozzle_temperature:178,
+            workbench:{phase_target:"210",assist:{jam:true,remaining:false},firmware:{
+              printer:{current:"1.2",target:"1.3",needed:true},ace0:{stage:"install",progress:0,current:"2.0"}}}});
+        }""")
+        assert "178 / 210 °C" in card.locator(".phase").inner_text()
+        card.locator(".guide summary").click()
+        assert "Filamentstau" in card.inner_text() and "1.2 → 1.3" in card.inner_text()
+        assert "Installation · 0 %" in card.inner_text()
+        assert page.evaluate("document.documentElement.scrollWidth <= 320")
+        page.evaluate("""() => {
+          display("en","online",{job_state:"printing",job_phase:"printing",mqtt_subscribed:true,
+            hardware_control:{items:{},printing:true},workbench:{part_skip:true}});
+          window.partRequests=[];
+          card.hass={...card.source,user:{is_admin:true},callWS:async data=>{
+            partRequests.push(data);return {items:["First","Second","Third"],skipped:[0],revision:"mock"};
+          }};
+        }""")
+        card.locator(".partOpen").click()
+        choices = modal.locator(".partPicker input")
+        assert choices.first.is_checked() and choices.first.is_disabled()
+        choices.nth(1).click()
+        choices.nth(2).click()
+        assert modal.locator(".partPicker button.primary").is_disabled()
+        choices.nth(2).click()
+        modal.locator(".partPicker button.primary").click()
+        assert "Skip permanently" in modal.inner_text() and page.evaluate("partRequests.length===1")
+        page.keyboard.press("Escape")
         page.evaluate("""() => {
           window.sent=[];
           window.showHardware = (revision,language="de",busy=false) => {

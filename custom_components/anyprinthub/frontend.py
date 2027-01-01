@@ -40,6 +40,7 @@ async def register_card(hass):
         websocket_api.async_register_command(hass, websocket_spools)
         websocket_api.async_register_command(hass, websocket_ace)
         websocket_api.async_register_command(hass, websocket_hardware)
+        websocket_api.async_register_command(hass, websocket_assistant)
         shared["card_registered"] = True
 
 
@@ -311,3 +312,39 @@ async def websocket_history(hass, connection, msg):
         connection.send_error(msg["id"], "not_found", "Printer unavailable")
         return
     connection.send_result(msg["id"], data)
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "anyprinthub/assistant",
+    vol.Required("entity_id"): cv.entity_id,
+    vol.Required("action"): vol.In(("inspect", "skip", "diagnostics")),
+    vol.Optional("revision"): vol.Match(r"^[0-9a-f]{32}$"),
+    vol.Optional("indices"): vol.All([int], vol.Length(min=1, max=127)),
+    vol.Optional("confirmed"): bool,
+})
+@websocket_api.async_response
+async def websocket_assistant(hass, connection, msg):
+    """Object names and diagnostic exports are only returned to the requesting admin."""
+    action = msg["action"]
+    if not connection.user.is_admin:
+        connection.send_error(msg["id"], "unauthorized", "Administrator required")
+        return
+    target = _control_target(hass, connection, msg, reading=action != "skip")
+    if not target:
+        return
+    _, rt, pid, authorized = target
+    try:
+        if action == "diagnostics":
+            result = rt.export_status(pid)
+        else:
+            if ((action == "skip") != ("revision" in msg) or (action == "skip") != ("indices" in msg)):
+                raise ValueError
+            result = await rt.parts.request(pid, lambda: connection.user.is_admin and authorized(),
+                                            msg.get("revision") if action == "skip" else None, msg.get("indices"))
+    except (ValueError, KeyError, TimeoutError, CloudError, HomeAssistantError):
+        connection.send_error(msg["id"], "unconfirmed", "Status unavailable or changed")
+        return
+    finally:
+        if action == "skip":
+            rt._notify()
+    connection.send_result(msg["id"], result)

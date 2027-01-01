@@ -23,7 +23,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import async_call_later
 
-from . import DOMAIN, ace, camera_session, cooldowns, hardware, spools, storage
+from . import DOMAIN, ace, camera_session, cooldowns, guide, hardware, parts, spools, storage
 from .ca_store import CACHE_FILENAME, CONSENT_VERSION, valid_cache
 from .capabilities import Profile, detect
 from .models import KOBRA_X, model_number
@@ -113,6 +113,8 @@ class Runtime:
         self._choices_due = {}
         self._reasons = {}
         self._reason_due = 0
+        self.parts = parts.Parts(self)
+        self._events = {}
         self._light_queried = set()
         self._light_retry_after = {}
         self._hardware_pending = {}
@@ -427,7 +429,7 @@ class Runtime:
                         detail = readings(raw_detail, model)
                         if (self.api.profile in ("slicer", "android") and profile.model.label
                                 and not profile.model.conflict and row.get("key")):
-                            await self._workbench(pid, row, detail, started)
+                            await self._workbench(pid, row, detail, started, raw_detail)
                         self._details[pid] = (started, detail)
                         spools.merge_cloud(values, detail)
                     else:
@@ -492,6 +494,7 @@ class Runtime:
                 self._ace_pending.pop(pid, None)
                 self._ace_feedback.pop(pid, None)
                 self._ace_finish.pop(pid, None)
+                self._events.pop(pid, None)
                 self._traffic.pop(pid, None)
                 self._updates.pop(pid, None)
                 self._recent.pop(pid, None)
@@ -586,6 +589,7 @@ class Runtime:
         for key, (stamp, item) in list(recent.items()):
             age = current - stamp
             if key.startswith("job_") or key in (
+                "wb_phase_target", "wb_unit_no", "wb_channel_no", "wb_tip",
                 "print_speed_mode", "print_speed_pct", "fan_speed_pct", "aux_fan_speed_pct", "box_fan_level",
             ):
                 if replaced or (removed and stamp < started):
@@ -651,6 +655,7 @@ class Runtime:
                     del mapping[key]
 
     def _reset_lights(self):
+        self.parts.reset()
         self._light_queried.clear()
         for pid in self.values:
             for mapping in (self._recent.get(pid, {}), self.values[pid]):
@@ -660,7 +665,7 @@ class Runtime:
             self._clear_lights(pid)
         self._snapshots.clear()
 
-    async def _workbench(self, pid, row, detail, now):
+    async def _workbench(self, pid, row, detail, now, raw_detail):
         """Supplement legacy snapshots without changing routing, job identity or control rights."""
         try:
             home = await self.api.overview(pid, row)
@@ -670,7 +675,24 @@ class Runtime:
             home = {}
         if not home:
             self._homes.pop(pid, None)
+            if versions := guide.firmware(raw_detail):
+                self._homes[pid] = {"firmware": versions, "legacy_only": True}
             return
+        prior = self._homes.get(pid, {})
+        home = home.copy()
+        guide.enrich(home, raw_detail)
+        if self.api.profile == "slicer" and home.get("heads") and self.cloud_status != "invalid_auth":
+            due, flags = prior.get("_assist", (0, {}))
+            if now >= due:
+                try:
+                    flags = await self.api.assistant_flags(pid)
+                except CloudError as error:
+                    if error.reason != "cannot_connect":
+                        raise
+                    flags = {}
+                due = now + 300
+            home["_assist"] = due, flags
+            home["assist"].update(flags)
         self._homes[pid] = home
         for key, value in readings(home, "").items():
             if key.endswith("_temp") or key == "print_count":
@@ -688,7 +710,9 @@ class Runtime:
                 if error.reason != "cannot_connect":
                     raise
                 self._choices_due[pid] = now + 300
-        if home.get("reason") and now >= self._reason_due:
+        if home.get("cleared") and self._recent.get(pid, {}).get("wb_tip", (0,))[0] <= now:
+            self._recent.get(pid, {}).pop("wb_tip", None)
+        if (home.get("reason") or "wb_tip" in self.values.get(pid, {})) and now >= self._reason_due:
             self._reason_due = now + 3600
             for lang in ("de", "en"):
                 try:
@@ -698,23 +722,33 @@ class Runtime:
                         raise
                     self._reason_due = now + 300
 
+    def _issue(self, pid, current):
+        tip = self._recent.get(pid, {}).get("wb_tip")
+        if tip and time.monotonic() - tip[0] <= 60 and "wb_tip" in current:
+            return int(tip[1].value)
+        return self._homes.get(pid, {}).get("reason")
+
     def _workbench_view(self, pid, current):
         home = self._homes.get(pid, {})
         view = {key: home[key] for key in ("features", "size_x", "size_y", "size_z", "update", "heads",
                                           "part_skip", "curr_chamber_temp", "target_chamber_temp", "editable")
                 if key in home and home[key] is not None}
         if home:
-            view["v5"] = True
+            view["v5"] = not home.get("legacy_only")
             if home.get("diameter"):
                 view["diameter"] = home["diameter"]
-            if reason := home.get("reason"):
-                view["issue"] = {"code": reason, **{lang: items[reason] for lang, items in self._reasons.items()
-                                                    if reason in items}}
+        if reason := self._issue(pid, current):
+            view["issue"] = {"code": reason, **{lang: items[reason] for lang, items in self._reasons.items()
+                                                if reason in items}}
         if choices := self._choices.get(pid):
             view["profiles"] = {key: len(options) for key, options in choices.items()}
         for key, item in current.items():
             if key.startswith("wb_"):
                 view[key[3:]] = item.value
+        view.pop("tip", None)
+        guide.view(home, current, view)
+        if pid in self._busy and (flags := self.jobs.get(pid, {}).get("assist")):
+            view.setdefault("assist", {}).update(flags)
         return view
 
     def _query_targets(self):
@@ -735,7 +769,7 @@ class Runtime:
             home = self._homes.get(pid, {})
             if 22 in (profile.functions or ()):
                 targets[pid, "accessories"] = 150
-            if not home:
+            if not home or home.get("legacy_only"):
                 continue
             active = pid in self._busy or _value(values, "work_state") == "busy"
             targets[pid, "temperatures"] = 25 if active else 115
@@ -870,6 +904,10 @@ class Runtime:
                 if now - recent[0] >= 180:
                     item["last"] = item["current"]
                     item["current"] = None
+            if (self._homes.get(pid, {}).get("assist", {}).get("ai") is True
+                    or (pid in self._busy and job.get("assist", {}).get("ai") is True)
+                    or _value(values, "wb_assist_ai") == "on"):
+                item["locked"] = "ai"
             options[key] = item
         if profile.model.number == KOBRA_X:
             material = {"brass": 1, "hardened_steel": 2}.get(_value(values, "nozzle_material"))
@@ -1207,6 +1245,28 @@ class Runtime:
         finally:
             self._schedule_poll()
 
+    def _record_status(self):
+        """Keep only transitions and bounded codes, never printer IDs or payloads in the export."""
+        now = time.monotonic()
+        for pid in self.values:
+            events = self._events.setdefault(pid, [])
+            values = self.current(pid)
+            code = self._issue(pid, values) if _value(values, "printer_online") == "on" else None
+            event = (self.cloud_status, self.mqtt_status, _value(values, "work_state"), code)
+            if not events or events[-1][1] != event:
+                events.append((now, event))
+            events[:] = [row for row in events[-30:] if now - row[0] <= 900]
+
+    def export_status(self, pid):
+        self._record_status()
+        now = time.monotonic()
+        info = self.printer_traffic(pid, breakdown=True)
+        return {"schema": 1, "subscribed": info["mqtt_subscribed"], "reports": info["mqtt_types"],
+                "queries_failed": [k for k, item in info["status_queries"].items() if item["error"]],
+                "events": [{"age_s": int(now - stamp), "cloud": cloud, "mqtt": mqtt,
+                            "work": work, "error_code": code}
+                           for stamp, (cloud, mqtt, work, code) in self._events.get(pid, ())]}
+
     def printer_traffic(self, pid, *, breakdown=False):
         stats = self._traffic.get(pid) or PrinterTraffic()
         details = {
@@ -1267,6 +1327,10 @@ class Runtime:
     @callback
     def _mqtt_event(self, event, pid=None, update=None, kind="other"):
         if self._closed:
+            return
+        if event == "skip":
+            if self.mqtt_status == "ready" and pid in self._routes:
+                self.parts.receive(pid, update)
             return
         if event == "deleted":
             if self.mqtt_status == "ready" and pid in self._routes:
@@ -1339,6 +1403,12 @@ class Runtime:
                 self._ace_finish.pop(pid, None)
                 self._recent.pop(pid, None)
                 self._details.pop(pid, None)
+            if "wb_tip" in update:
+                self._confirm(pid)
+            if "job_phase" in update:
+                for key in ("wb_unit_no", "wb_channel_no", "wb_phase_target"):
+                    self._recent.get(pid, {}).pop(key, None)
+                    self.values[pid].pop(key, None)
             if "wb_calibration" in update:
                 for key in ("wb_step", "wb_remaining"):
                     self._recent.get(pid, {}).pop(key, None)
@@ -1448,6 +1518,7 @@ class Runtime:
     @callback
     def _notify(self):
         if not self._closed:
+            self._record_status()
             self._schedule_poll()
             self._schedule_drying()
             self._snapshots.clear()

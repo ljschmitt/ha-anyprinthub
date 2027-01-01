@@ -19,7 +19,7 @@ from yarl import URL
 
 import aiohttp
 
-from . import ace, files, hardware, workbench
+from . import ace, files, guide, hardware, workbench
 from .capabilities import RESIN
 
 ROOT = "https://cloud-universe.anycubic.com/p/p/workbench/api"
@@ -161,7 +161,7 @@ class Cloud:
     async def _request(self, path, *, access=None, printer_id=None, payload=None, page=1, language="US"):
         if time.monotonic() < self.retry_at:
             raise CloudError("rate_limited", retry_at=self.retry_at)
-        if path not in (LOGIN, PROFILE, PRINTERS, INFO, PROJECTS, PROJECT_INFO, PROPERTIES, ORDER, FILES, STORE, GCODE, workbench.REASONS,
+        if path not in (LOGIN, PROFILE, PRINTERS, INFO, PROJECTS, PROJECT_INFO, PROPERTIES, ORDER, FILES, STORE, GCODE, workbench.REASONS, guide.FILE_DETAILS,
                         *workbench.PARAMS, *FILE_WRITES):
             raise ValueError("Unsupported operation")
         if path == LOGIN:
@@ -178,7 +178,7 @@ class Cloud:
                 args = {"params": {workbench.PARAMS[path]: printer_id}}
             if path == PROJECTS:
                 args = {"params": {"page": str(page), "limit": "50"}}
-            if path in (PROPERTIES, ORDER, FILES, STORE, *FILE_WRITES):
+            if path in (PROPERTIES, ORDER, FILES, STORE, guide.FILE_DETAILS, *FILE_WRITES):
                 args = {"json": payload}
         try:
             async with self.session.request(
@@ -220,7 +220,7 @@ class Cloud:
                 and str(body.get("msg", "")).strip().casefold() != "request error"
             )
             raise CloudError("invalid_auth" if denied else "cannot_connect", status, code)
-        if path == ORDER and isinstance(payload, dict) and payload.get("order_id") in (1232, 1253, *workbench.QUERIES.values()):
+        if path == ORDER and isinstance(payload, dict) and payload.get("order_id") in (1232, 1236, 1238, 1253, *workbench.QUERIES.values()):
             return None  # Code 1 acknowledges receipt. Read actual values via MQTT or properties.
         if "data" not in body:
             raise CloudError("cannot_connect", status, code)
@@ -303,6 +303,10 @@ class Cloud:
                         settings = json.loads(settings)
                     except (ValueError, RecursionError):
                         settings = None
+                assistant = guide.assistant({"project": row})
+                assistant.update(guide.assistant(settings))
+                if assistant:
+                    job["assist"] = assistant
                 if isinstance(settings, dict):
                     for key in ("curr_layer", "total_layers", "target_nozzle_temp", "target_hotbed_temp",
                                 "print_speed_pct", "fan_speed_pct", "aux_fan_speed_pct", "box_fan_level"):
@@ -417,6 +421,30 @@ class Cloud:
 
     async def overview(self, pid, row):
         return workbench.overview(await self._request(workbench.HOME, printer_id=pid), pid, row)
+
+    async def assistant_flags(self, pid):
+        if not hardware.identifier(pid):
+            raise ValueError
+        data = await self._request(PROPERTIES, payload={"printer_id": int(pid), "properties": ["assistant_settings"]})
+        if not isinstance(data, dict) or str(data.get("printer_id", pid)) != pid:
+            return {}
+        return guide.assistant(data)
+
+    async def parts(self, pid, task):
+        if self.profile != "slicer" or not hardware.identifier(pid) or not hardware.identifier(task):
+            raise ValueError
+        return await self._request(guide.FILE_DETAILS, payload={"printer_id": int(pid), "taskid": task})
+
+    async def skipped(self, pid, task):
+        if self.profile != "slicer" or not hardware.identifier(pid) or not hardware.identifier(task):
+            raise ValueError
+        await self._request(ORDER, payload={"printer_id": int(pid), "order_id": 1236, "data": {"taskid": task}})
+
+    async def skip(self, pid, selected):
+        if self.profile != "slicer" or not hardware.identifier(pid) or not guide.part_ids(selected):
+            raise ValueError
+        await self._request(ORDER, payload={"printer_id": int(pid), "order_id": 1238,
+                                            "data": {"objects_skip_parts": selected}})
 
     async def profile_choices(self, pid):
         return workbench.choices(await self._request(workbench.OPTIONS, printer_id=pid))
