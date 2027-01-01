@@ -66,6 +66,40 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
             make_client("fixture", "test", b"", profile="web")
         self.http.request.assert_not_called()
 
+    async def test_history_pages_are_read_only_and_bounded(self):
+        self.api.token = "session"
+        self.http.request.return_value = response({"code": 1, "data": []})
+        for bad in (0, 6, True, "2"):
+            with self.assertRaises(ValueError):
+                await self.api.project_page(bad)
+        self.http.request.assert_not_called()
+        self.assertEqual(await self.api.project_page(2), [])
+        call = self.http.request.call_args
+        self.assertEqual(call.args[0], "GET")
+        self.assertEqual(call.kwargs["params"], {"page": "2", "limit": "50"})
+
+    def test_history_privacy_dates_units_and_malformed_rows(self):
+        from custom_components.anyprinthub.history import history_page
+
+        record = {"printer_id": 5, "id": 9, "gcode_name": "demo/cube.gcode", "print_status": 2,
+                  "print_time": 120, "material": 12, "slice_param": '{"paint_infos":[{"filament_used":4.5}]}',
+                  "start_time": 1700000000, "end_time": 1700000120, "key": "excluded"}
+        rows = [None, record, record, dict(record, id=1, printer_id=1), dict(record, id=3, print_status=1),
+                dict(record, id=2, print_status=3, end_time=1700000150000, gcode_name="https://example.invalid",
+                     material="invalid", slice_param="{}", print_time=None)]
+        jobs = history_page(rows, "5", "20029")
+        self.assertEqual(len(jobs), 2)
+        self.assertEqual(jobs[0]["minutes"], 2.5)
+        self.assertEqual(jobs[0]["result"], "cancelled")
+        self.assertNotIn("name", jobs[0])
+        self.assertNotIn("amount", jobs[0])
+        self.assertNotIn("excluded", str(jobs))
+        self.assertEqual(jobs[1]["name"], "cube.gcode")
+        self.assertEqual(jobs[1]["minutes"], 2)
+        self.assertEqual(jobs[1]["amount"], 4.5)
+        self.assertTrue(jobs[1]["estimated"])
+        self.assertEqual(history_page([record], "5", "20030")[0]["minutes"], 120)
+
     async def test_resin_cloud_fields_are_allowlisted(self):
         self.api.token = "session"
         row = {"id": 8, "printer_id": 5, "print_status": 1,

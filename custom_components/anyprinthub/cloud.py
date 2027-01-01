@@ -145,7 +145,7 @@ class Cloud:
     device_id: str | None = None
     retry_at: float = field(default=0, init=False)
 
-    async def _request(self, path, *, access=None, printer_id=None, payload=None):
+    async def _request(self, path, *, access=None, printer_id=None, payload=None, page=1):
         if time.monotonic() < self.retry_at:
             raise CloudError("rate_limited", retry_at=self.retry_at)
         if path not in (LOGIN, PROFILE, PRINTERS, INFO, PROJECTS, PROJECT_INFO, PROPERTIES, ORDER):
@@ -159,7 +159,7 @@ class Cloud:
                 raise CloudError("invalid_auth")
             args = {"params": {"id": printer_id}} if path in (INFO, PROJECT_INFO) else {}
             if path == PROJECTS:
-                args = {"params": {"page": "1", "limit": "50"}}
+                args = {"params": {"page": str(page), "limit": "50"}}
             if path in (PROPERTIES, ORDER):
                 args = {"json": payload}
         try:
@@ -244,6 +244,16 @@ class Cloud:
             raise CloudError()
         return row
 
+    async def project_page(self, page: int) -> list:
+        if type(page) is not int or not 1 <= page <= 5:
+            raise ValueError("Invalid history page")
+        rows = await self._request(PROJECTS, page=page)
+        if rows is None:
+            return []
+        if not isinstance(rows, list) or len(rows) > 50:
+            raise CloudError()
+        return rows
+
     async def projects(self, selected: set[str], *, details_for=()) -> dict[str, dict]:
         """Return the newest listed job per selected printer, as in V1."""
         rows = await self._request(PROJECTS)
@@ -259,7 +269,7 @@ class Cloud:
             if pid in selected and pid not in result:
                 result[pid] = {key: row[key] for key in (
                     "printer_id", "id", "print_status", "pause", "print_time", "remain_time",
-                    "progress", "curr_layer", "total_layers", "gcode_name", "taskid",
+                    "progress", "curr_layer", "total_layers", "gcode_name", "taskid", "img",
                     "print_speed_pct", "fan_speed_pct", "aux_fan_speed_pct", "box_fan_level", "print_speed_mode",
                 ) if key in row}
                 job = result[pid]
@@ -294,6 +304,8 @@ class Cloud:
             if (not isinstance(extra, dict) or str(extra.get("id", project)) != project
                     or str(extra.get("printer_id", pid)) != pid):
                 continue
+            if not job.get("img") and str(extra.get("id")) == project and str(extra.get("printer_id")) == pid:
+                job["img"] = extra.get("img")
             for key in ("print_speed_mode", "print_speed_pct", "fan_speed_pct", "aux_fan_speed_pct",
                         "box_fan_level", "print_speed_model_des", "z_thick"):
                 if extra.get(key) is not None:

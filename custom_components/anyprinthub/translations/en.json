@@ -95,6 +95,11 @@
     }
   },
   "entity": {
+    "image": {
+      "job_image_url": {
+        "name": "Print preview"
+      }
+    },
     "sensor": {
       "material_rack_spools": {
         "name": "Filament holder",

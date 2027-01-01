@@ -90,6 +90,7 @@ class Runtime:
         self._recent = {}
         self._routes = {}
         self.jobs = {}
+        self.history = {}
         self._tracked = {}
         self._last_result = {}
         self._closing = {}
@@ -287,6 +288,7 @@ class Runtime:
         if self._closed:
             return
         self._closed = True
+        self.history.clear()
         if self._cancel_poll:
             self._cancel_poll()
             self._cancel_poll = None
@@ -478,6 +480,8 @@ class Runtime:
         self._set_profiles(profiles)
         self._snapshots.clear()
         self._routes = routes
+        if self._busy != busy:
+            self.history.clear()
         self._busy = busy
         self.jobs = jobs
         self.values = fresh

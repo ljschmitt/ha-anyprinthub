@@ -219,6 +219,83 @@ def main():
         assert page.evaluate("document.documentElement.scrollWidth <= 320")
         page.keyboard.press("Space")
         assert not panel.evaluate("el=>el.open")
+        page.evaluate("""() => {
+          window.streamCount = 0;
+          window.loadCardHelpers = async () => ({createCardElement(config) {
+            if (config.type !== "picture-entity" || config.camera_view !== "live" || config.entity !== "camera.test")
+              throw Error("wrong camera");
+            streamCount++;
+            return document.createElement("test-stream");
+          }});
+          window.media = () => {
+            const source = card.source;
+            const attrs = source.states["sensor.test"].attributes;
+            source.states["camera.test"] = {entity_id:"camera.test",state:"idle",attributes:{friendly_name:"Test"}};
+            source.callWS = async msg => {
+              if (msg.entity_id !== "sensor.test" || msg.type !== "anyprinthub/history") throw Error();
+              return {jobs:[{name:"<img> test.gcode",result:"finished",minutes:91,amount:6,unit:"g",estimated:true}],
+                more:msg.page===1};
+            };
+            attrs.job_image_entity = "image.test";
+            card.hass = source;
+          };
+          display("de","online",{device_profile:profile});
+          media();
+          card.setConfig({entity:"sensor.test",camera:"camera.test"});
+        }""")
+        modal = page.locator("dialog")
+        assert page.evaluate("streamCount") == 0
+        card.locator("button.model").click()
+        assert modal.locator("svg.machine").count() == 1
+        assert "Kobra X" in modal.inner_text()
+        page.keyboard.press("Escape")
+        card.locator("button.history").click()
+        assert "1 h 31 min" in modal.inner_text() and "≈ 6 g" in modal.inner_text()
+        assert modal.locator("img").count() == 0
+        modal.locator(".view button").click()
+        assert modal.locator("li").count() == 2
+        modal.locator("button.close").click()
+        card.locator("button.live").click()
+        assert modal.locator("test-stream").count() == 1
+        modal.locator("button.expand").click()
+        assert modal.evaluate("el=>el.clientWidth") == 320
+        page.evaluate("""() => {
+          card.hass = {...card.source,states:{...card.source.states,
+            "sensor.test":{...card.source.states["sensor.test"]}}};
+        }""")
+        assert page.evaluate("streamCount") == 1 and modal.locator("test-stream").count() == 1
+        page.keyboard.press("Escape")
+        assert page.locator("test-stream").count() == 0
+        assert card.locator("button.live").evaluate("el=>el.matches(':focus')")
+        page.route("**/api/image_proxy/**", lambda route: route.abort())
+        page.evaluate("""() => {
+          display("de","online",{device_profile:profile,job_state:"printing",job_name:"Demo",job_image_entity:"image.test"});
+          card.hass = {...card.source,states:{...card.source.states,"image.test":{state:"now",
+            attributes:{entity_picture:"/api/image_proxy/image.test?demo"}}}};
+          const btn = card.shadowRoot.querySelector("button.zoom");
+          if (!btn) throw Error("missing preview");
+          btn.click();
+        }""")
+        assert modal.locator("img").count() == 1
+        page.evaluate('display("de","offline",{device_profile:profile})')
+        assert page.locator("dialog,button.zoom").count() == 0
+        page.evaluate("""() => {
+          media();
+          const editor = document.querySelector("anyprinthub-card-editor");
+          editor.hass = card.source;
+          editor.setConfig({entity:"sensor.test"});
+          editor.addEventListener("config-changed", e=>window.selection=e.detail.config);
+        }""")
+        page.locator("select").last.select_option("camera.test")
+        assert page.evaluate("selection.camera") == "camera.test"
+        assert page.evaluate("document.documentElement.scrollWidth <= 320")
+        for model in ("Kobra 2", "Kobra 2 Pro", "Kobra 2 Max", "Kobra 3", "Kobra 3 Combo",
+                      "Kobra 3 Combo V2", "Kobra 3 Max", "Kobra S1", "Kobra S1 Max", "Kobra X",
+                      "Photon Mono M5s", "Photon Mono M7 Pro"):
+            page.evaluate("""model => display("de","online",{device_profile:{...profile,model,
+              technology:model.startsWith("Photon")?"resin":"fdm"}})""", model)
+            assert card.locator("button.model svg.machine").count() == 1
+            assert page.evaluate("document.documentElement.scrollWidth <= 320")
         assert not errors, errors
         browser.close()
         print("Card render, updates, offline, editor, duplicate load and narrow viewport passed")

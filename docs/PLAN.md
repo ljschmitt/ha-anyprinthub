@@ -27,7 +27,7 @@
 | Geräteerkennung | `models.py` löst Herstellerbezeichnungen und bestätigte Modellnummern auf. `capabilities.py` trennt Druckverfahren, gemeldete Funktionen und beobachtetes Zubehör. Die HA-Geräteseite, Card und Diagnose verwenden dieselben Daten. | Zubehör ohne eindeutigen Bericht bleibt unbekannt. Die Freigabe von Steuerungsfunktionen ist gesondert zu prüfen. |
 | Filament | Bis zu drei Spulensensoren pro Drucker, gruppierte Card und passive Aktualisierung einzelner Fächer. Die Zuordnung in `spools.py` trennt interne Halterung, externe Einzelspule und ACE. | Kobra X mit und ohne ACE sowie weitere Modelle simuliert. Bearbeitung, Auswahl für Druckaufträge und tatsächlicher Materialverbrauch je Spule offen. |
 | Steuerung | Pause, Fortsetzen und Abbrechen als standardmäßig deaktivierte HA-Tasten | Bisher mit simulierten Antworten geprüft. Weitere Befehle und Geräteabnahme offen. |
-| Dashboard | Integrierte Card mit Editor, Deutsch und Englisch, getrennte Verbindungsanzeigen, ausgeblendete Offline-Messwerte | Seitenleiste, Kamera und Bedienung in der Card fehlen. |
+| Dashboard | Integrierte Card mit Editor, Deutsch und Englisch, Modellillustrationen, Druckbild, Verlauf und optionaler HA-Livekamera | Seitenleiste, direkte Anycubic-Kamera und Druckersteuerung in der Card fehlen. |
 
 Der Datenweg führt von [Cloud](../custom_components/anyprinthub/cloud.py) und [MQTT](../custom_components/anyprinthub/mqtt.py) über [Telemetrie](../custom_components/anyprinthub/telemetry.py) und [Laufzeit](../custom_components/anyprinthub/runtime.py) zum [gefilterten Zustand](../custom_components/anyprinthub/snapshot.py), [HA-Sensor](../custom_components/anyprinthub/sensor.py) und zur [Card](../custom_components/anyprinthub/anyprinthub-card.js).
 

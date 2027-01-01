@@ -1332,3 +1332,85 @@ async def test_device_profiles_resin_firmware_and_reappearing_accessories(hass, 
         assert entity("ace_spools").entity_id == eid and val("ace_spools") == "unavailable"
         send.assert_not_awaited()
         assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_history_and_image_lifecycle(hass, app, hass_ws_client):
+    from io import BytesIO
+    from unittest.mock import MagicMock
+    from PIL import Image
+    from homeassistant.components.image import async_get_image
+    from custom_components.anyprinthub.image import allowed_image, thumbnail
+
+    entry = fixture_entry(hass)
+    pid, other = entry.data["printers"]
+    row = {"device_status": 1, "key": "fixture", "model": "Kobra 3", "is_printing": 2}
+    job = {"printer_id": pid, "id": 13, "print_status": 1, "img": "https://cdn.anycubic.com/test.png"}
+    for url in ("http://cdn.anycubic.com/test", "https://cdn.anycubic.com.invalid/img",
+                "https://127.0.0.1/test", "https://anycubic.com:9443/test", "data:test", None):
+        assert not allowed_image(url)
+    assert thumbnail(b"<svg></svg>") is None
+    history = [
+        dict(job, id=12, print_status=2, gcode_name="folder/cube.gcode", print_time=15, material="7g"),
+        dict(job, id=11, printer_id=other, print_status=3, gcode_name="excluded.gcode"),
+        dict(job, print_status=2, gcode_name="excluded.gcode"),
+        dict(job, id=10, print_status=3, gcode_name="excluded.gcode", delete=1),
+    ]
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value={pid: row, other: {"device_status": 0}}),
+        patch.object(Cloud, "projects", side_effect=lambda *a, **k: {pid: job.copy()}),
+        patch.object(Cloud, "project_page", return_value=history) as pages,
+        patch.object(Cloud, "info", return_value={}),
+        patch.object(Cloud, "control", new_callable=AsyncMock) as send,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        client = await hass_ws_client(hass)
+        active = entry.runtime_data
+        registry = er.async_get(hass)
+        status = registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_{pid}_printer_status")
+        image = registry.async_get_entity_id("image", DOMAIN, f"{entry.entry_id}_{pid}_job_image_url")
+
+        async def poll():
+            await active._sync_account()
+            active._notify()
+            await hass.async_block_till_done()
+
+        await poll()
+        assert hass.states.get(status).attributes["job_image_entity"] == image
+        assert hass.states.get(image).state not in ("unknown", "unavailable")
+        assert "test.png" not in str(hass.states.get(status).attributes)
+        assert "test.png" not in str(hass.states.get(image).attributes)
+        stream = BytesIO()
+        Image.new("RGB", (4, 4), (0, 100, 100)).save(stream, "PNG")
+
+        async def chunks(size):
+            yield stream.getvalue()
+
+        response = MagicMock(status=200, content_length=None)
+        response.content.iter_chunked = chunks
+        with patch.object(active.session, "get") as get:
+            get.return_value.__aenter__.return_value = response
+            data = await async_get_image(hass, image)
+            assert data.content_type == "image/png" and data.content.startswith(b"\x89PNG")
+            assert (await async_get_image(hass, image)).content == data.content
+            get.assert_called_once()
+            assert get.call_args.kwargs["allow_redirects"] is False
+            assert "headers" not in get.call_args.kwargs
+        pages.assert_not_called()
+        for seq, target, valid in ((1, image, False), (2, status, True), (3, status, True)):
+            await client.send_json({"id": seq, "type": "anyprinthub/history", "entity_id": target})
+            msg = await client.receive_json()
+            assert msg["success"] is valid
+            if valid:
+                assert msg["result"] == {"jobs": [{"name": "cube.gcode", "result": "finished", "minutes": 15,
+                                                    "amount": 7, "unit": "g", "estimated": False}], "more": False}
+        pages.assert_awaited_once_with(1)
+        job.update(id=14, img=None)
+        await poll()
+        assert hass.states.get(image).state == "unavailable"
+        with pytest.raises(HomeAssistantError):
+            await async_get_image(hass, image)
+        send.assert_not_awaited()
+        await client.close()
+        await hass.config_entries.async_unload(entry.entry_id)

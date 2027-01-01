@@ -4,6 +4,7 @@ from datetime import datetime
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.core import callback
+from homeassistant.helpers import entity_registry as er
 
 from .capabilities import RESIN
 from .monitor import Monitor, discover
@@ -75,6 +76,11 @@ class PrinterStatus(PrinterEntity):
         values = attrs.copy()
         self._attr_native_value = status
         values.update(anyprinthub=True, **runtime.connection_details(self._pid))
+        image = er.async_get(runtime.hass).async_get_entity_id(
+            "image", "anyprinthub", f"{runtime.entry.entry_id}_{self._pid}_job_image_url"
+        )
+        if image:
+            values["job_image_entity"] = image
         if runtime.mqtt_code is not None:
             values["mqtt_code"] = runtime.mqtt_code
         if runtime.last_http_status is not None:

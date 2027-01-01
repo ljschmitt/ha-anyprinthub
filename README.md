@@ -66,6 +66,13 @@ Die Card zeigt die gemeldete Druckphase über dem Fortschritt, auch bei 0 %. Üb
 
 HA ruft die Druckerliste pro Konto nach 60 Sekunden erneut ab. Während Vorbereitung oder Druck verkürzt sich die Wartezeit auf 30 Sekunden. Pausierte und untätige Drucker benötigen regulär nur einmal pro Minute Details, für Offline-Geräte entfällt der Detailabruf. Bei Start, Ende, Abbruch oder einem Wechsel zwischen Leerlauf und Beschäftigung folgt nach etwa 5 Sekunden eine gemeinsame Kontrollabfrage. MQTT-Berichte erscheinen sofort. Die Verbindungsdiagnose zeigt das reguläre Konto-Intervall und den nächsten Abruf. Alle automatischen Abfragen lesen Cloud-Daten und lösen keine Druckerbefehle aus.
 
+### Druckeransicht, Druckbild und Verlauf
+
+- Tippe auf die Modellillustration, um Drucker, Firmware und verfügbare Materialplätze größer zu sehen. Die schematischen Abbildungen der unterstützten Modelle sind Teil der Card.
+- Bei einem laufenden Auftrag zeigt die Card ein vergrößerbares Druckbild, wenn die Cloud dafür ein passendes Bild liefert. HA stellt pro Drucker eine Bildentität **Druckvorschau** bereit. Ohne eindeutige Zuordnung bleibt sie nicht verfügbar. Ein historisches Bild wird auch bei identischem Dateinamen nie ersatzweise verwendet.
+- **Druckverlauf** lädt beim Öffnen die abgeschlossenen und abgebrochenen Aufträge des gewählten Druckers aus der Cloud. Über **Ältere Aufträge** lassen sich bis zu fünf Kontoseiten mit je 50 Einträgen durchsuchen. Datum, Dateiname ohne Pfad, Dauer und Material werden nach Verfügbarkeit gezeigt. „≈“ kennzeichnet eine Slicer-Schätzung. Der Verlauf wird nur kurz im Arbeitsspeicher gehalten und ist für Benutzer mit Leserecht auf den Statussensor sichtbar.
+- Wähle im Card-Editor unter **Kamera für Livebild** eine bereits eingerichtete HA-Kamera. Nach dem Speichern öffnet **Livebild** die Kamera. Das Symbol oben rechts vergrößert die Ansicht auf das ganze Fenster. Die tatsächliche Liveübertragung hängt von der Kamera-Integration ab. Die Card entfernt die Kamerakomponente beim Schließen und beim Wechsel des Browser-Tabs. Beim Druckerwechsel im Editor wählst du die Kamera neu aus. Ohne Zuordnung bleibt die Schaltfläche ausgeblendet. Der direkte Anycubic-Kamerastart über einen Druckerbefehl ist nicht enthalten.
+
 ### Geräteinformationen
 
 Das Symbol neben dem Namen zeigt die Druckerbauart. Ein Würfel steht für eine noch unklare Zuordnung. In der Zubehörübersicht bedeutet ein Häkchen „erkannt“, ein Strich „nicht angeschlossen“ und ein Fragezeichen „noch keine eindeutige Meldung“. Alle Symbole werden lokal mit der Card geladen.

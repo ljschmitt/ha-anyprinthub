@@ -8,6 +8,11 @@ const label = (hass, de, en) => german(hass) ? de : en;
 
 // Static, local line art. The adjacent text also labels each symbol for assistive technology.
 const artwork = {
+  expand: "M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6",
+  shrink: "M9 3v6H3M21 9h-6V3M15 21v-6h6M3 15h6v6",
+  close: "M5 5l14 14M5 19 19 5",
+  history: "M3 6v5h5M4 10a9 9 0 1 1 1 8M12 7v5l4 2",
+  live: "M3 5h13v14H3zM16 10l6-3v10l-6-3",
   gantry: "M3 19V3h18v16M3 7h6m6 0h6M9 5h6v4l-3 2-3-2ZM6 17h12M2 21h20",
   enclosure: "M2 2h20v20H2zM5 6h14v13H5zM9 6v3l3 2 3-2V6M15 4h3",
   vat: "M4 17V5l2-3h12l2 3v12M3 17h18v5H3zM10 19.5h4M8 7h8M12 7v4M8 11h8",
@@ -53,6 +58,111 @@ function icon(key) {
   return svg;
 }
 
+const add = (parent, element, text = "") => {
+  const node = document.createElement(element);
+  node.textContent = text;
+  parent.append(node);
+  return node;
+};
+const iconButton = (parent, key, title, click) => {
+  const button = add(parent,"button");
+  button.type = "button";
+  button.className = key;
+  button.setAttribute("aria-label", title);
+  button.title = title;
+  button.append(icon(key));
+  button.onclick = click;
+  return button;
+};
+const cameraAvailable = (hass, id) => /^camera\.[a-z0-9_]+$/.test(id) &&
+  !!hass.states[id] && !["unknown","unavailable"].includes(hass.states[id].state);
+
+// Model illustrations are drawn locally. Only known chassis and observed accessories are pictured.
+const models = {
+  "Kobra 2": "mini", "Kobra 2 Pro": "pro", "Kobra 2 Max": "max",
+  "Kobra 3": "three", "Kobra 3 Max": "large", "Kobra 3 Combo": "combo",
+  "Kobra 3 Combo V2": "v2", "Kobra 3 V2": "v2", "Kobra X": "x",
+  "Kobra S1": "s1", "Kobra S1 Max": "s1max", "Photon Mono M5s": "m5", "Photon Mono M7 Pro": "m7"
+};
+function printerArt(device) {
+  if (!device || device.conflict || !Object.hasOwn(models, device.model)) return icon("cube");
+  const kind = models[device.model];
+  const resin = device.technology === "resin";
+  const enclosed = ["s1","s1max"].includes(kind);
+  const large = ["max","large","s1max"].includes(kind);
+  const svg = icon(resin ? "vat" : enclosed ? "enclosure" : "gantry");
+  svg.replaceChildren();
+  svg.setAttribute("viewBox", "0 0 160 128");
+  svg.classList.add("machine");
+  const dark = "#192b40", edge = "#405572", silver = "#aec4d5", face = "#e2edf4";
+  const accent = resin ? "#ffb339" : ["pro","max","mini"].includes(kind) ? "#49a9ff" : "#20cfbc";
+  const path = (d, fill, opacity = 1) => {
+    const node = document.createElementNS(svg.namespaceURI, "path");
+    node.setAttribute("d", d);
+    node.setAttribute("fill", fill);
+    node.setAttribute("opacity", opacity);
+    svg.append(node);
+  };
+  path("M8 109Q56 93 152 94L105 126Z",dark,.16);
+  if (resin || enclosed) {
+    path("M28 18 98 25V118L28 108Z",resin ? "#c6741a" : silver);
+    path("M98 25 134 14V104L98 118Z",resin ? "#945027" : edge);
+    path("M28 18 65 7 134 14 98 25Z",resin ? "#ffd46a" : face);
+    path("M35 26 91 32V96L35 89Z",dark);
+    path("M43 32 84 36V79L43 75Z",edge);
+    path("M40 77 57 70 87 74 75 82Z",silver);
+    if (resin) {
+      path("M60 31h6v27L60 57ZM44 54 83 58V64L44 60Z",face);
+      path("M28 18 98 25V93L28 84Z",accent,.72);
+      path("M28 84 98 93V118L28 108Z",edge);
+      path("M98 93 134 80V104L98 118Z",dark);
+      if (kind === "m7") path("M114 49 132 43V78L114 84Z",dark);
+    } else {
+      path("M42 46 86 50V54L42 50ZM57 41 72 43V57L64 63 57 56Z",silver);
+      path("M60 49h9v5h-9ZM104 34 128 26V90L104 100Z",dark);
+      path("M93 50h4v14h-4Z",accent);
+    }
+    path("M39 28 79 32 36 78V46Z",face,.18);
+    path("M54 95 76 98V111L54 108Z",dark);
+    path("M58 98 72 100V106L58 104Z",accent);
+    if (large) path("M29 20 99 27V30L29 23Z",accent);
+  } else {
+    path("M20 88 60 75 143 84 96 103Z",edge);
+    path("M20 88 96 99V115L20 104ZM96 99 143 84V99L96 115Z",dark);
+    path("M20 88 96 99V111L20 100Z",silver);
+    path("M28 88V13L36 10 126 19V88L118 91V27L38 19V88Z",dark);
+    path("M28 13 118 22V29L28 20ZM28 20 35 21V88H28ZM111 27 118 28V92H111Z",edge);
+    path("M30 22h2v60h-2ZM113 31h2v55h-2Z",silver);
+    if (large) path("M29 20 16 92H20L34 20ZM114 29 99 97H104L118 29Z",edge);
+    path("M18 82 66 66 133 74 87 93Z",silver);
+    path("M22 82 67 68 128 75 87 90Z",edge);
+    path("M18 82 87 93 133 74V78L87 97 18 86Z",dark);
+    path("M54 80 54 70 70 64 84 67V78L68 83Z",accent);
+    path("M54 70 68 73 84 67 70 64Z",face,.65);
+    path("M68 73V83L84 78V67Z",dark,.23);
+    path("M25 42 122 53V60L25 49ZM57 38 80 40V60L68 66 57 58Z",dark);
+    path("M56 39 74 41V58L56 56Z",face);
+    path("M60 44 70 45V54L60 53Z",edge);
+    path("M25 96 55 100V103L25 99ZM55 37 75 39V42L55 40Z",accent);
+    path("M106 92 125 86 135 97 113 105Z",edge);
+    path("M111 93 124 89 130 96 115 101Z",accent);
+    if (kind === "x") {
+      for (let n=0; n<4; n++) path("M"+(48+n*12)+" "+(8+n)+"l8 1v10l-8-1Z", [accent,"#fe8769",silver,"#9086eb"][n]);
+    } else if (["mini","pro","max"].includes(kind)) {
+      path("M5 46 22 42V74L5 78Q-2 64 5 46Z",edge);
+      path("M7 50 19 47V70L7 73Z",accent);
+    } else if (kind === "v2") path("M29 13 118 22V25L29 16Z",accent);
+  }
+  if (!resin && device.ace === true) {
+    path("M3 76 16 70 64 76V106L51 114 3 107Z",dark);
+    path("M3 76 51 82V114L3 107Z",face);
+    path("M51 82 64 76V106L51 114Z",edge);
+    for (let n=0; n<4; n++) path("M"+(7+n*11)+" "+(81+n)+"l7 1v17l-7-1Z",
+      ["#1ebfa9","#f19840","#ed7269","#7093db"][n]);
+  }
+  return svg;
+}
+
 class AnyPrintHubEditor extends HTMLElement {
   setConfig(config) { this.config = config; this.draw(); }
   set hass(value) { this.source = value; this.draw(); }
@@ -60,7 +170,9 @@ class AnyPrintHubEditor extends HTMLElement {
   draw() {
     if (!this.config || !this.source) return;
     const items = sources(this.source);
-    const signature = JSON.stringify([this.source.language, this.config.entity,
+    const cameras = Object.values(this.source.states).filter(item => item.entity_id?.startsWith("camera."));
+    const signature = JSON.stringify([this.source.language, this.config.entity, this.config.camera,
+      cameras.map(item => [item.entity_id,item.attributes.friendly_name]),
       items.map(item => [item.entity_id, item.attributes.friendly_name])]);
     if (signature === this.signature) return;
     this.signature = signature;
@@ -75,21 +187,162 @@ class AnyPrintHubEditor extends HTMLElement {
     input.value = this.config.entity || "";
     input.onchange = () => {
       if (!input.value) return;
-      this.config = { ...this.config, entity: input.value };
+      if (this.config.entity !== input.value) {
+        this.config = { ...this.config, entity: input.value };
+        delete this.config.camera;
+      }
+      this.draw();
       this.dispatchEvent(new CustomEvent("config-changed", {
         detail: { config: this.config }, bubbles: true, composed: true
       }));
     };
     caption.append(input);
     this.replaceChildren(caption);
+    if (!cameras.length && !this.config.camera) return;
+    const field = add(this, "label", label(this.source, "Kamera für Livebild (optional)", "Camera for live view (optional)"));
+    const camera = add(field, "select");
+    camera.style.cssText = input.style.cssText;
+    camera.add(new Option(label(this.source,"Keine Kamera","No camera"), ""));
+    for (const item of cameras) camera.add(new Option(item.attributes.friendly_name || item.entity_id, item.entity_id));
+    if (this.config.camera && !cameras.some(item => item.entity_id === this.config.camera))
+      camera.add(new Option(label(this.source,"Nicht verfügbar","Unavailable"), this.config.camera));
+    camera.value = this.config.camera || "";
+    camera.disabled = !input.value;
+    camera.onchange = () => {
+      this.config = {...this.config};
+      if (camera.value) this.config.camera = camera.value;
+      else delete this.config.camera;
+      this.dispatchEvent(new CustomEvent("config-changed", {
+        detail: { config: this.config }, bubbles:true, composed:true
+      }));
+    };
   }
 }
 
 class AnyPrintHubCard extends HTMLElement {
+  disconnectedCallback() {
+    this.dismiss();
+  }
+
+  dismiss() {
+    const modal = this.modal;
+    if (!modal) return;
+    this.modal = null;
+    this.stream = null;
+    document.removeEventListener("visibilitychange", this.visibility);
+    modal.close();
+    modal.remove();
+    this.shadowRoot.querySelector("button." + modal.dataset.action)?.focus({preventScroll:true});
+  }
+
+  openView(action, title, tr) {
+    this.dismiss();
+    const modal = document.createElement("dialog");
+    this.modal = modal;
+    modal.dataset.action = action;
+    modal.setAttribute("aria-label", title);
+    const top = add(modal, "header");
+    add(top, "strong", title);
+    if (action === "live" || action === "zoom") {
+      const expand = iconButton(top, "expand", tr("Vollbild", "Full screen"), () => {
+        const full = modal.classList.toggle("full");
+        expand.setAttribute("aria-pressed", String(full));
+        expand.setAttribute("aria-label", full ? tr("Verkleinern", "Exit full screen") : tr("Vollbild", "Full screen"));
+        expand.replaceChildren(icon(full ? "shrink" : "expand"));
+      });
+      expand.setAttribute("aria-pressed", "false");
+    }
+    const close = iconButton(top, "close", tr("Schließen", "Close"), () => this.dismiss());
+    modal.oncancel = event => { event.preventDefault(); this.dismiss(); };
+    modal.onclick = event => {
+      if (event.target !== modal) return;
+      const r = modal.getBoundingClientRect();
+      if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom)
+        this.dismiss();
+    };
+    this.visibility = () => { if (document.hidden) this.dismiss(); };
+    document.addEventListener("visibilitychange", this.visibility);
+    const body = add(modal,"div");
+    body.className = "view";
+    this.shadowRoot.append(modal);
+    modal.showModal();
+    close.focus();
+    return body;
+  }
+
+  async liveView(tr) {
+    const body = this.openView("live", tr("Livebild", "Live view"), tr);
+    const id = this.config.camera;
+    add(body, "p", tr("Kamera wird geladen …", "Loading camera …")).role = "status";
+    try {
+      if (!cameraAvailable(this.source, id)) throw Error();
+      const helpers = await window.loadCardHelpers();
+      if (!body.isConnected || id !== this.config.camera || !cameraAvailable(this.source, id)) return;
+      const stream = helpers.createCardElement({
+        type:"picture-entity", entity:id, camera_view:"live", show_name:false, show_state:false,
+        tap_action:{action:"none"}, hold_action:{action:"none"}, double_tap_action:{action:"none"}
+      });
+      stream.hass = this.source;
+      this.stream = stream;
+      body.replaceChildren(stream);
+    } catch {
+      body.replaceChildren();
+      add(body,"p",tr("Kamera nicht verfügbar. Prüfe die Auswahl im Card-Editor.",
+        "Camera unavailable. Check your selection in the card editor.")).role = "alert";
+    }
+  }
+
+  historyView(tr, states, number) {
+    const body = this.openView("history", tr("Druckverlauf","Print history"), tr);
+    const entity = this.config.entity;
+    const date = new Intl.DateTimeFormat(german(this.source) ? "de-DE" : "en-US",
+      {dateStyle:"medium",timeStyle:"short",timeZone:this.source.config?.time_zone});
+    const list = add(body, "ol");
+    const note = add(body, "p");
+    note.role = "status";
+    const load = add(body, "button");
+    const fetchPage = async page => {
+      load.hidden = true;
+      note.textContent = tr("Verlauf wird geladen …","Loading history …");
+      try {
+        const result = await this.source.callWS({type:"anyprinthub/history", entity_id:entity, page});
+        if (!body.isConnected || this.config.entity !== entity) return;
+        for (const job of result.jobs) {
+          const item = add(list,"li");
+          item.append(icon(job.result === "finished" ? "yes" : "close"));
+          const text = add(item,"div");
+          add(text,"b",job.name || tr("Druckauftrag", "Print job")).dir = "auto";
+          const line = [states[job.result]];
+          if (job.date) line.push(date.format(new Date(job.date)));
+          add(text,"small",line.join(" · "));
+          const metrics = [];
+          if (Number.isFinite(job.minutes)) {
+            const n = Math.round(job.minutes);
+            metrics.push((n >= 60 ? Math.floor(n/60)+" h " : "") + n%60 + " min");
+          }
+          if (Number.isFinite(job.amount)) metrics.push((job.estimated ? "≈ " : "") + number.format(job.amount) + " " + job.unit);
+          if (metrics.length) add(text,"span",metrics.join("   ·   "));
+        }
+        note.textContent = list.childElementCount ? "" : tr("Keine abgeschlossenen Aufträge auf diesen Seiten.",
+          "No completed jobs on these pages.");
+        load.hidden = !result.more;
+        load.textContent = tr("Ältere Aufträge", "Older jobs");
+        load.onclick = () => fetchPage(page + 1);
+      } catch {
+        note.textContent = tr("Verlauf zurzeit nicht verfügbar.", "History currently unavailable.");
+        load.hidden = false;
+        load.textContent = tr("Erneut versuchen", "Retry");
+        load.onclick = () => fetchPage(page);
+      }
+    };
+    fetchPage(1);
+  }
+
   static getConfigElement() { return document.createElement(tag + "-editor"); }
   static getStubConfig(hass) { return { entity: sources(hass)[0]?.entity_id ?? "" }; }
   getCardSize() { return Math.max(4, Math.ceil((this.shadowRoot?.querySelector("ha-card")?.offsetHeight || 0) / 50)); }
   setConfig(config) {
+    if (this.config?.entity !== config.entity || this.config?.camera !== config.camera) this.dismiss();
     if (this.config?.entity !== config.entity) {
       this.shadowRoot?.querySelectorAll("details").forEach(box => box.open = false);
     }
@@ -106,7 +359,16 @@ class AnyPrintHubCard extends HTMLElement {
     if (!this.source || !this.config) return;
     const state = this.source.states[this.config.entity];
     const lang = this.source.language || "en";
-    if (this.last === state && lang === this.lang && this.rendered) return;
+    const imageId = state?.attributes?.job_image_entity;
+    const preview = /^image\.[a-z0-9_]+$/.test(imageId) ? this.source.states[imageId] : null;
+    const camera = this.config.camera;
+    if (this.modal && (!state?.attributes?.anyprinthub ||
+        (this.modal.dataset.action === "zoom" && (this.preview !== preview || this.last?.attributes.job_name !== state.attributes.job_name
+          || state.state !== "online" || ["finished","cancelled","failed"].includes(state.attributes.job_state))) ||
+        (this.modal.dataset.action === "live" && !cameraAvailable(this.source, camera)))) this.dismiss();
+    if (this.stream) this.stream.hass = this.source;
+    if (this.last === state && lang === this.lang && this.rendered && this.preview === preview) return;
+    this.preview = preview;
     this.last = state;
     this.lang = lang;
     this.rendered = true;
@@ -187,6 +449,57 @@ class AnyPrintHubCard extends HTMLElement {
       .profile .note { margin-top:8px; font-size:.83rem; color:var(--secondary-text-color); }
       svg { width:18px; height:18px; flex:none; stroke:currentColor; stroke-width:1.75;
         stroke-linecap:round; stroke-linejoin:round; fill:none; vertical-align:middle; }
+      button { color:inherit; font:inherit; background:none; border:none; cursor:pointer; padding:0;
+        min-width:44px; min-height:44px; border-radius:12px; }
+      button:focus-visible { outline:2px solid var(--primary-color,#1688ab); outline-offset:2px; }
+      button:hover { background-color:color-mix(in srgb,var(--primary-color,#1688ab) 12%,transparent); }
+      .identity .model { flex:none; width:clamp(72px,22%,104px); border-radius:16px;
+        background:color-mix(in srgb,var(--primary-color,#1688ab) 9%,transparent); }
+      .identity .model svg { display:block; width:100%; height:auto; background:none; box-sizing:border-box; padding:3px; }
+      svg.machine { stroke:none; }
+      .identity .name { flex:1; min-width:0; }
+      .name small { display:block; font-size:.86rem; margin-top:4px; color:var(--secondary-text-color); }
+      .actions { display:flex; gap:8px; margin-top:14px; }
+      .actions button { display:flex; flex:1; justify-content:center; align-items:center; gap:7px;
+        padding:6px; border:1px solid var(--divider-color,#8885); font-size:.9rem; font-weight:500;
+        overflow-wrap:anywhere; }
+      .actions svg { color:var(--primary-color,#1688ab); }
+      .actions .live { background:color-mix(in srgb,var(--primary-color,#1688ab) 10%,transparent); border:0; }
+      .zoom { float:right; margin:0 0 6px 10px; width:28%; max-width:110px; position:relative; }
+      .zoom img { display:block; width:100%; aspect-ratio:1; object-fit:contain; border-radius:10px; }
+      .zoom svg { position:absolute; right:0; bottom:0; padding:3px; background:#0d1828ad; color:white; border-radius:6px; }
+      .run { display:flow-root; }
+      .run dl,.run progress { clear:both; }
+      dialog { color:var(--primary-text-color,#202c39); background:var(--ha-card-background,var(--card-background-color,#fff));
+        width:min(540px,94vw); max-width:100vw; max-height:90dvh; border:0; padding:0; border-radius:20px;
+        box-shadow:0 16px 75px #0004; overscroll-behavior:contain; }
+      dialog::backdrop { background:#04101f9c; }
+      dialog[open] { display:flex; flex-direction:column; }
+      dialog header { padding:8px 10px 8px 18px; border-bottom:1px solid var(--divider-color,#8884); gap:4px; flex-wrap:nowrap; }
+      dialog header svg { width:22px; height:22px; }
+      dialog .view { overflow:auto; padding:0 18px 16px; }
+      dialog .view p { color:var(--secondary-text-color); font-size:.9rem; }
+      dialog .view p:empty { display:none; }
+      dialog .view button { width:100%; margin-top:8px; background:var(--secondary-background-color,#8882); }
+      dialog ol { margin:0; padding:0; }
+      dialog li { display:flex; gap:12px; padding:14px 0; align-items:flex-start; line-height:1.45; overflow-wrap:anywhere; }
+      dialog li + li { border-top:1px solid var(--divider-color,#8883); }
+      dialog li svg { border-radius:50%; padding:5px; background:color-mix(in srgb,currentColor 12%,transparent);
+        color:var(--warning-color,#b87118); }
+      dialog li .yes { color:var(--success-color,#279565); }
+      dialog li b, dialog li small { display:block; }
+      dialog li small { color:var(--secondary-text-color); margin:2px 0 4px; }
+      dialog li span { font-size:.9rem; font-variant-numeric:tabular-nums; }
+      dialog.full { width:100vw; height:100dvh; max-height:100dvh; border-radius:0; margin:0; }
+      dialog.full header { padding-top:max(8px,env(safe-area-inset-top)); }
+      dialog[data-action=live] .view, dialog[data-action=zoom] .view {
+        display:grid; place-items:center; min-height:0; flex:1 1 auto; padding:0; }
+      dialog[data-action=live] .view > *, dialog img { display:block; width:100%; max-height:80dvh; object-fit:contain; }
+      dialog[data-action=live] p { padding:14px; box-sizing:border-box; }
+      dialog[data-action=model] .view { text-align:center; }
+      dialog[data-action=model] .view svg { width:min(100%,320px); height:auto; }
+      dialog[data-action=model] .view b { display:block; font-size:1.2rem; }
+      dialog[data-action=model] p { margin:6px 0; }
       .identity { flex-wrap:nowrap; gap:10px; }
       .identity strong { min-width:0; }
       .identity .status { flex:none; max-width:42%; overflow-wrap:anywhere; }
@@ -220,13 +533,11 @@ class AnyPrintHubCard extends HTMLElement {
     const expanded = root.querySelector("details.connection")?.open === true;
     const profileOpen = root.querySelector("details.profile")?.open === true;
     const focused = root.activeElement?.closest("details")?.className;
-    root.replaceChildren(style, card);
-    const add = (parent, element, text = "") => {
-      const node = document.createElement(element);
-      node.textContent = text;
-      parent.append(node);
-      return node;
-    };
+    const focusButton = root.activeElement?.closest("ha-card button")?.className;
+    if (this.modal) {
+      root.querySelector("style").replaceWith(style);
+      root.querySelector("ha-card").replaceWith(card);
+    } else root.replaceChildren(style, card);
     if (!state?.attributes?.anyprinthub) {
       add(card, "span", tr("Kein AnyPrintHub-Drucker verfügbar", "No AnyPrintHub printer available"));
       return;
@@ -236,11 +547,22 @@ class AnyPrintHubCard extends HTMLElement {
     const head = add(card, "header");
     head.className = "identity";
     const device = a.device_profile;
-    const shape = device?.conflict ? "cube" : device?.technology === "resin" ? "vat" :
-      device?.technology !== "fdm" ? "cube" : ["Kobra S1","Kobra S1 Max"].includes(device.model)
-        ? "enclosure" : "gantry";
-    head.append(icon(shape));
-    add(head, "strong", (a.friendly_name || "AnyPrintHub").replace(/^AnyPrintHub /, ""));
+    if (device && !device.conflict && Object.hasOwn(models, device.model)) {
+      const title = tr("Druckeransicht", "Printer view");
+      const model = iconButton(head, "cube", title + " · " + device.model, () => {
+        const view = this.openView("model", title, tr);
+        view.append(printerArt(device));
+        add(view, "b", device.model);
+        add(view, "p", [device.technology === "fdm" ? "FDM" : "Resin / LCD",
+          device.firmware && "Firmware " + device.firmware].filter(Boolean).join(" · "));
+        if (on && device.slots) add(view,"p",device.slots + tr(" Materialplätze"," material slots"));
+      });
+      model.className = "model";
+      model.replaceChildren(printerArt(device));
+    } else head.append(icon("cube"));
+    const name = add(head,"div");
+    name.className = "name";
+    add(name, "strong", (a.friendly_name || "AnyPrintHub").replace(/^AnyPrintHub /, ""));
     const status = on ? "Online" : state.state === "offline" ? "Offline" : tr("Nicht verfügbar", "Unavailable");
     add(head, "span", status).className = on ? "status online" : "status";
     const number = new Intl.NumberFormat(german(this.source) ? "de" : "en", {maximumFractionDigits: 2});
@@ -277,6 +599,22 @@ class AnyPrintHubCard extends HTMLElement {
     if (on && active) {
       const row = add(card, "section");
       row.className = "run";
+      const url = preview?.attributes?.entity_picture;
+      if (url?.startsWith("/api/image_proxy/" + imageId + "?") && !["unknown","unavailable"].includes(preview.state)) {
+        const title = tr("Druckvorschau", "Print preview");
+        const src = url + "&v=" + encodeURIComponent(preview.state);
+        const zoom = iconButton(row,"expand",title,() => {
+          const body = this.openView("zoom", title, tr);
+          const full = add(body,"img");
+          full.alt = title;
+          full.src = src;
+        });
+        zoom.className = "zoom";
+        const img = add(zoom,"img");
+        img.alt = "";
+        img.onerror = () => zoom.remove();
+        img.src = src;
+      }
       if (a.job_name) add(row, "h3", a.job_name).dir = "auto";
       const job = add(row, "div");
       job.className = "job";
@@ -346,12 +684,25 @@ class AnyPrintHubCard extends HTMLElement {
     } else if (on) {
       const last = terminal ? a.job_state : a.last_job_result;
       if (a.work_state === "free" || a.work_state === "busy") {
-        add(card, "section", a.work_state === "free" ? tr("Leerlauf", "Idle") : tr("Beschäftigt", "Busy"));
+        add(name, "small", a.work_state === "free" ? tr("Leerlauf", "Idle") : tr("Beschäftigt", "Busy"));
       }
       if (Object.hasOwn(states, last)) {
         add(card, "div", tr("Letzter Druck · ", "Last print · ") + states[last]).className = "previous";
       }
     }
+    if (device) {
+      const actions = add(card,"div");
+      actions.className = "actions";
+      const action = (symbol, text, callback) => {
+        const button = iconButton(actions, symbol, text, callback);
+        button.append(document.createTextNode(text));
+      };
+      if (/^camera\.[a-z0-9_]+$/.test(camera))
+        action("live", tr("Livebild","Live view"), () => this.liveView(tr));
+      action("history", tr("Druckverlauf", "Print history"), () => this.historyView(tr, states, number));
+    }
+    if (focusButton && ["model","zoom","history","live"].includes(focusButton))
+      card.querySelector("button."+focusButton)?.focus({preventScroll:true});
     const groups = on ? a.filament : null;
     if (on) {
       const metrics = [

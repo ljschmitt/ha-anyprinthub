@@ -64,6 +64,13 @@ The card shows the reported phase above the progress bar, even at 0%. MQTT repor
 
 HA checks the printer list again after 60 seconds per account, or 30 seconds during preparation and printing. Idle and paused printers normally need details once a minute. Offline printers skip the detail request. A print start, finish, cancellation or transition between idle and busy schedules a shared follow-up after about 5 seconds. MQTT reports update the card immediately. Connection diagnostics show the regular account interval and the next check. Automatic checks read cloud data without sending printer commands.
 
+### Printer view, print preview and history
+
+- Tap the local model illustration for a larger view of the printer, firmware and available material slots. The card includes schematic artwork for supported models.
+- During an active print the card shows a zoomable preview when the cloud provides an image for that exact job. The **Print preview** image entity is unavailable without an unambiguous match. A previous job's image is never substituted based on the filename.
+- **Print history** loads completed and cancelled jobs for the selected printer on demand. **Older jobs** looks through up to five account pages of 50 projects each. The date, filename without path, duration and material appear when available. “≈” identifies a slicer estimate. History is cached briefly in memory and visible to users who can read the status sensor.
+- In the card editor select an existing HA camera under **Camera for live view**. Save and tap **Live view** to open it. The top right icon expands the view to the entire window. Live streaming depends on the camera integration. Closing the view or hiding the tab removes the camera component. Selecting a different printer in the editor clears the camera assignment. Without an assignment the live button stays hidden. Direct Anycubic camera startup via a printer command is not included.
+
 ### Device information
 
 The icon next to the name shows the printer type. A cube indicates an uncertain identification. In the accessory overview a check mark means detected, a dash means disconnected and a question mark means no conclusive report yet. All icons load locally with the card.

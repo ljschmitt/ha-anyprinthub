@@ -51,7 +51,7 @@ Alle V1-Schlüssel sind unten einzeln nachschlagbar. `Teilweise` bei Messwerten 
 | button | `request_ace_info` | Offen · Abrufbegrenzung und aktuelle Abos prüfen |
 | button | `drying_start_preset_1`, `drying_start_preset_2`, `drying_start_preset_3`, `drying_start_preset_4`, `drying_stop` | Offen · nur vollständig konfigurierte Vorgaben an erste ACE |
 | button | `secondary_drying_start_preset_1`, `secondary_drying_start_preset_2`, `secondary_drying_start_preset_3`, `secondary_drying_start_preset_4`, `secondary_drying_stop` | Offen · zweite ACE unabhängig bedienen |
-| image | `job_image_url` | Offen · nur passende Auftragsvorschau |
+| image | `job_image_url` | Teilweise · `image.py` liefert die Vorschau des aktiven Auftrags über eine HA-Bildentität. Geräteabnahme mit laufendem Druck offen. |
 | light | `camera_light` | Offen · Fähigkeiten und Rückmeldung |
 | select | `nozzle_selection`, `build_plate_selection` | Offen · nur im Leerlauf, Rücklesen und Schutz gegen gleichzeitige Änderungen |
 | switch | `multi_color_box_runout_refill`, `secondary_multi_color_box_runout_refill` | Offen · je Box Nachfüllen |
@@ -101,6 +101,15 @@ V1-Rückmeldungen sind keine V2-Geräteabnahme. Die allgemeine Erkennung muss au
 
 Im passiven Praxistest nach dem Core-Neustart stimmten Modell, Modellnummer und Firmware für Kobra X und Kobra 3 zwischen Sensor und HA-Geräteeintrag überein. Beide Geräte lieferten MQTT-Berichte und die reguläre Cloud-Aktualisierung funktionierte. Die ausgelieferte Card entsprach dem Paket. Im Browsertest mit den gemeldeten Werten ergaben sich sieben nutzbare Materialplätze bei interner Halterung mit ACE und vier bei einfacher ACE. Bestandsentitäten für fehlende Materialquellen blieben erhalten und waren nicht verfügbar. Die übrigen Modellvarianten, aktive Druckphasen und der Wechsel von Zubehör sind für diese Änderung nur simuliert geprüft.
 
+## Prüfung der visuellen Drucküberwachung
+
+- `image.py` lädt erst bei einem Bildabruf über die HA-Bildentität. Erforderlich sind derselbe Drucker, ein aktiver Auftrag mit passender ID und ein HTTPS-Bild auf einer zugelassenen Herstellerdomain. Keine Weiterleitungen oder Cloud-Anmeldedaten im Bildabruf. PNG, JPEG und WebP werden größenbegrenzt als PNG neu erzeugt. Auftragswechsel und Offline-Zustand verwerfen die Vorschau. Die echte Bildquelle und ihre Verfügbarkeit während eines Drucks bleiben zu bestätigen.
+- `anyprinthub/history` prüft das Leserecht für die V2-Statusentität und ordnet Konto und Drucker serverseitig zu. Die Abfrage liefert nur abgeschlossene Aufträge der gewählten Maschine. Keine Rohdaten, Bildadressen oder Projektkennungen im Verlauf. Cache je Konto und Seite für 60 Sekunden. Über den Listenendpunkt sind Abschluss und Abbruch unterscheidbar. Material ohne Einheit wird nicht umgerechnet. Angaben aus `paint_infos` sind geschätzt.
+- Die Card nutzt eine ausdrücklich gewählte HA-Kamera über die HA-Bildkarte, auch bei lokalen Streams. V1 startet Agora und Kinesis in `get_camera_session` mit `CAMERA_OPEN` über `send_order`. Ein befehlsfreier Start dieser Herstellersitzungen ist damit nicht möglich. Die direkte Herstellersitzung und ihre Geräteabnahme bleiben offen. Eine vorhandene HA-Kamera ermöglicht Livebild und Vollfensteransicht ohne diese V1-Sitzung.
+- `test_transport.py` prüft Zeit- und Materialeinheiten, Seiten und Filter. `test_ha.py` prüft WebSocket-Zuordnung und Bildwechsel. `card_browser.py` prüft die zwölf Modellansichten, den Kamera-Editor, Vergrößern und Schließen, simulierte Livekomponente, Druckbild und Verlauf bei 320 Pixeln. Ein echter Stream ist damit nicht nachgewiesen.
+
+Im passiven Praxistest nach dem Neustart waren die HA-Bildentitäten beiden Druckern zugeordnet und im Leerlauf ohne Bild. Die ausgelieferte Card entsprach dem Paket. Der WebSocket lieferte Aufträge mit Datum, Dauer und teilweise einer Materialschätzung. In einem zweiten Testfall blieb der gefilterte Verlauf auf den ersten beiden Seiten trotz positivem Druckerzähler leer. Die Ursache ist offen. Der Cloud-Verlauf kann daher vom Gerätezähler abweichen. V1 protokolliert die alternative Antwort von `printHistory` nur zu Debugzwecken. Vor einer Übernahme sind Felder und Zuordnung zum Gerät zu prüfen. Das Erscheinungsbild wurde mit anonymisierten Daten im Browser geprüft. Cloud und MQTT lieferten bei beiden Geräten neue Daten. Weder ein Druck noch eine Kamera wurde gestartet.
+
 ## Prüfung der Drucküberwachung
 
 Die neuen Einzelentitäten und die Zuordnung zum Drucker prüft `test_ha.py` mit zwei simulierten Druckern, später erkannten ACE-Werten, Pause, Abschluss ohne MQTT, veralteter Task-ID, Fehler, Abbruch und Offline-Zustand. `test_transport.py` prüft das Lesen der Projektdetails, eingebettete Einstellungen und Namen. `card_browser.py` prüft den Wechsel zwischen Druck und Leerlauf bei 320 Pixeln. Beim passiven Praxistest nach dem HA-Neustart waren beide Drucker online. Der regelmäßige Cloud-Abruf und verarbeitete MQTT-Berichte waren je Gerät nachweisbar. Die aktivierten Namenssensoren meldeten im Leerlauf keinen Auftrag. Die gefilterten Live-Werte stimmten mit den Einzelentitäten und der kompakten Card im Browser überein. Ein laufender Druck, die Prognose und der tatsächliche Druckabschluss sowie weitere Firmwarevarianten und die Migration bestehender Automationen bleiben offen.
@@ -109,13 +118,13 @@ Die neuen Einzelentitäten und die Zuordnung zum Drucker prüft `test_ha.py` mit
 
 | Bereich | Status und Ziel |
 |---|---|
-| Cloud-Projekte | Teilweise · aktuellste gelistete Aufträge aktiver Geräte, Status und Zeiten. GET auf Projektdetails für Tempo und Lüfter. Weitere Seiten, Historie, Monitor, G-Code- und Speicherinformationen fehlen. |
+| Cloud-Projekte | Teilweise · aktuellste gelistete Aufträge aktiver Geräte, Status und Zeiten. GET auf Projektdetails für Tempo und Lüfter. Der Verlauf liest bis zu fünf Kontoseiten auf Abruf. Monitor, G-Code- und Speicherinformationen fehlen. |
 | Druckstart | Offen · Upload, Cloud-Datei und G-Code-ID, lokal und USB. Erneut Gerätezuordnung prüfen. Auto-Leveling, KI-Erkennung, Flusskalibrierung, Vibrationskompensation und Zeitraffer übernehmen. Ereignis `print_cloud_start` abbilden. |
-| Kamera und WebSockets | Offen · Dateivorschau nur bei exaktem Geräte- und Dateitreffer. Kamerasitzung nur beim Öffnen, Agora und Kinesis trennen, lokale HA-Kamera je Drucker einschließlich Rinkhals/Moonraker zuordnen. Ablauf, Abbruch, Browserwechsel und Entladen testen. |
+| Kamera und WebSockets | Teilweise · HA-Kamera pro Card und WebSocket für Druckverlauf. Offen bleiben die V1-Kameradienste und Dateivorschau nur bei exaktem Geräte- und Dateitreffer. Kamerasitzung nur beim Öffnen, Agora und Kinesis trennen, lokale HA-Kamera je Drucker einschließlich Rinkhals/Moonraker zuordnen. Ablauf, Abbruch, Browserwechsel und Entladen testen. |
 | Geräteverwaltung | Teilweise · pro Konto getrennte HA-Geräte und erneute Auswahl. Modell, Firmware und dynamische Fähigkeiten aus Cloud und vorhandenen MQTT-Berichten. Umbenennung, Druckerwechsel und Bereinigung nicht mehr gewählter Einträge prüfen. |
 | Firmwareberichte | Teilweise · Temperaturen, Lüfter und Auftragsphasen. Einzelne Kalibrierungs- und Filamentschritte werden angezeigt. Detaillierte Kalibrierwerte, OTA, Materialwege, Licht, Eigenschaften und Datei-Quittungen getrennt verarbeiten. Keine erfundenen Zustände bei unbekannten Codes. |
 | Optionen | Teilweise · MQTT und Geräteauswahl. V1-Trocknungsvorgaben, Diagnoseaufnahme, Debug-Optionen und Card-Konfiguration fehlen. |
-| Dashboard | Teilweise · eingebaute Card, Editor, Status, Offline-Anzeige, Verbindungsdiagnose, Deutsch und Englisch. Panel, Einzelgeräteansicht, Nebenansicht, Materialauswahl, Steuerung und Dateimanager fehlen. |
+| Dashboard | Teilweise · eingebaute Card, Editor, Status, Offline-Anzeige, Verbindungsdiagnose, Deutsch und Englisch. Panel, Einzelgeräteansicht, Nebenansicht, Materialauswahl, Steuerung und Dateimanager fehlen. Die Card bietet bereits Modellvergrößerung, Druckbild, Verlauf und eine vergrößerbare HA-Kameraansicht. |
 | Installation und Ablösung | Teilweise · ein Paket, Versionsabgleich und Installation ohne V1. Marketplace-Validierung, Upgrade, Übersetzungen, bestehende Automationen und Dashboard-Zuordnung mit Rückweg testen. Keine Freigabe zur automatischen Änderung von V1. |
 
 ## Tests und Werkzeuge der Referenz
