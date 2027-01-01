@@ -4,6 +4,7 @@ import re
 from math import isfinite
 
 from .snapshot import Drying, Reading
+from .spools import SpoolValue, cloud_spools, mqtt_spools
 
 PLATES = {1: "textured_pei_plate", 2: "smooth_transfer_plate", 3: "low_temperature_plate"}
 MATERIALS = {1: "brass", 2: "hardened_steel"}
@@ -80,8 +81,8 @@ def _drying(raw):
     )
 
 
-def readings(row: dict, model: str, *, partial=False, allow_drying=True) -> dict[str, Reading | Drying]:
-    result = {}
+def readings(row: dict, model: str, *, partial=False, allow_drying=True) -> dict[str, Reading | Drying | SpoolValue]:
+    result = {} if partial else cloud_spools(row, model)
 
     def add(key, raw, unit=None):
         if (value := _number(raw)) is not None:
@@ -149,7 +150,7 @@ def job_readings(data: dict, model: str, state=None, *, busy=False) -> dict[str,
     return values
 
 
-def report(payload: dict, model: str) -> dict[str, Reading | Drying]:
+def report(payload: dict, model: str) -> dict[str, Reading | Drying | SpoolValue]:
     if payload.get("code", 200) not in (200, 1):
         return {}
     action, state = payload.get("action"), payload.get("state")
@@ -162,6 +163,7 @@ def report(payload: dict, model: str) -> dict[str, Reading | Drying]:
     drying_report = (payload.get("type") == "multiColorBox" and state == "success"
                      and action in ("getInfo", "autoUpdateDryStatus", "setDry"))
     values = readings(data, model, partial=True, allow_drying=drying_report)
+    values.update(mqtt_spools(payload.get("type"), action, state, data, model))
     if payload.get("type") == "print":
         # Keep the existing job state stable for automations and command checks.
         phase = state if isinstance(state, str) and state in PREPARATION else None

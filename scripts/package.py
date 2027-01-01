@@ -12,7 +12,7 @@ FILES = frozenset({
     "__init__.py", "anyprinthub-card.js", "button.py", "ca_package.py", "ca_store.py", "cloud.py",
     "config_flow.py", "connection.py", "diagnostics.py", "frontend.py",
     "manifest.json", "mqtt.py", "password_login.py", "runtime.py", "sensor.py",
-    "snapshot.py", "strings.json", "switch.py", "telemetry.py", "translations/de.json",
+    "snapshot.py", "spools.py", "strings.json", "switch.py", "telemetry.py", "translations/de.json",
     "translations/en.json",
 })
 SENSITIVE = re.compile(

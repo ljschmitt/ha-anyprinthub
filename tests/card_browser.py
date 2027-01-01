@@ -51,6 +51,44 @@ def main():
         assert page.evaluate("document.documentElement.scrollWidth <= 320")
         page.evaluate('display("en","online",{secondary_ace_humidity:45,secondary_ace_humidity_unit:"%"})')
         assert "ACE 2 · Humidity" in card.inner_text() and "ACE 1" not in card.inner_text()
+        page.evaluate("""() => {
+          const slots = start => [0,1,2,3].map(i => ({local_slot:i+1,display_slot:start+i,
+            color:[255, 255-i, 240],material_type:"PLA Silk",spool_loaded:true}));
+          const rack = slots(1), first = slots(4), second = slots(8);
+          rack[3] = {local_slot:4,reserved_by_ace:true,display_slot:null};
+          first[0].fed = true;
+          first[0].consumables_percent = 0;
+          first[1].consumables_percent = 100;
+          first[2].consumables_percent = 101;
+          first[3].spool_loaded = false;
+          second[0].spool_loaded = null;
+          second[1].material_type = "<img>";
+          window.inventory = {material_rack_spools:{source:"internal",spool_info:rack},
+            ace_spools:{spool_info:first},secondary_ace_spools:{spool_info:second}};
+          display("de","online",{filament:inventory,ace_temperature:25,ace_temperature_unit:"°C",
+            ace_humidity:32,ace_humidity_unit:"%",dry_status_is_drying:true,
+            dry_status_target_temperature:50,dry_status_remaining_time:180});
+        }""")
+        trays = card.locator(".materials")
+        assert trays.count() == 3 and trays.first.locator(".link").count() == 1
+        assert trays.locator(".slot b").all_text_contents() == ["1","2","3","↳","4","5","6","7","8","9","10","11"]
+        first = trays.nth(1)
+        assert all(t in first.inner_text() for t in
+                   ("Eingezogen · 4", "0 %", "100 %", "Leer", "25 °C", "32 %", "50 °C", "3 h"))
+        assert first.locator(".measured").count() == 2 and "101 %" not in first.inner_text()
+        assert first.locator(".fed b").inner_text() == "4"
+        assert "RGB 255, 255, 240" in first.locator(".fed").get_attribute("aria-label")
+        assert trays.last.locator(".unknown").count() == 1
+        assert not trays.locator("button,img").count()
+        assert page.evaluate("document.documentElement.scrollWidth <= 320")
+        page.evaluate("""() => {
+          inventory.material_rack_spools.spool_info[3]={display_slot:4,local_slot:4,spool_loaded:true,material_type:"TPU"};
+          display("en","online",{filament:{material_rack_spools:inventory.material_rack_spools}});
+        }""")
+        assert trays.count() == 1 and "Internal rack" in trays.inner_text() and "TPU" in trays.inner_text()
+        assert not trays.locator(".link").count() and trays.locator(".slot b").last.inner_text() == "4"
+        page.evaluate('display("en","offline",{filament:inventory})')
+        assert not trays.count() and "TPU" not in card.inner_text()
         page.evaluate("""display("de","online",{dry_status_is_drying:true,dry_status_target_temperature:50,
             dry_status_remaining_time:474,secondary_dry_status_is_drying:false,
             secondary_dry_status_target_temperature:42,secondary_dry_status_remaining_time:10})""")

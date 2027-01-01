@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from math import isfinite
 
+from .spools import SpoolValue, inventory
+
 
 @dataclass(frozen=True, slots=True)
 class Reading:
@@ -59,7 +61,7 @@ KEYS = set(METRICS) | ENUMS | {"printer_online", "work_state", *DRYING_KEYS}
 UNITS = {"°C", "°F", "K", "mm", "in", "%", "g", "kg", "lb", "s", "min", "h", "d"}
 
 
-def project(readings: Mapping[str, Reading | Drying]) -> tuple[str | None, dict]:
+def project(readings: Mapping[str, Reading | Drying | SpoolValue]) -> tuple[str | None, dict]:
     """Suppress stale readings while offline and preserve legitimate zeros."""
     online = readings.get("printer_online")
     if online is None or online.value not in {"on", "off"}:
@@ -68,6 +70,8 @@ def project(readings: Mapping[str, Reading | Drying]) -> tuple[str | None, dict]
         return "offline", {}
 
     attributes = {}
+    if groups := inventory(readings):
+        attributes["filament"] = groups
     for key in DRYING_KEYS:
         dry = readings.get(key)
         if not isinstance(dry, Drying):

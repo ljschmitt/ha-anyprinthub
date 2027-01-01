@@ -41,7 +41,7 @@ class AnyPrintHubEditor extends HTMLElement {
 class AnyPrintHubCard extends HTMLElement {
   static getConfigElement() { return document.createElement(tag + "-editor"); }
   static getStubConfig(hass) { return { entity: sources(hass)[0]?.entity_id ?? "" }; }
-  getCardSize() { return 4; }
+  getCardSize() { return Math.max(4, Math.ceil((this.shadowRoot?.querySelector("ha-card")?.offsetHeight || 0) / 50)); }
   setConfig(config) {
     if (this.config?.entity !== config.entity) this.shadowRoot?.querySelector("details")?.removeAttribute("open");
     this.config = config;
@@ -87,6 +87,36 @@ class AnyPrintHubCard extends HTMLElement {
       .drying h4 span { margin-left:auto; color:var(--secondary-text-color); font-size:.9rem; }
       .drying.active h4 span { color:var(--primary-color); font-weight:600; }
       .drying dl { margin:8px 0 0; }
+      .materials { border-top:1px solid var(--divider-color, #8884); padding-block:14px 4px; }
+      .materials h4 { margin:0; font-size:.98rem; font-weight:600; }
+      .materials header { gap:4px 10px; }
+      .materials .feed { margin-left:auto; font-size:.8rem; font-weight:600; padding:2px 8px;
+        border-radius:12px; background:color-mix(in srgb,var(--primary-color,#1688ab) 15%, transparent); }
+      .conditions { margin-top:3px; color:var(--secondary-text-color); font-size:.86rem; }
+      .slots { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:5px; margin-top:10px; }
+      .slot { position:relative; border:1px solid transparent; text-align:center; min-width:0;
+        padding:7px 1px 5px; border-radius:12px; font-size:.8rem; line-height:1.35; }
+      .slot.fed { border-color:var(--primary-color,#1688ab);
+        background:color-mix(in srgb,var(--primary-color,#1688ab) 9%,transparent); }
+      .spool { width:min(94%,62px); aspect-ratio:1; display:grid; place-items:center;
+        border-radius:50%; margin:0 auto 6px; box-sizing:border-box; }
+      .measured { background:conic-gradient(var(--primary-color,#1688ab) var(--fill),#8883 0); }
+      .coil { width:84%; aspect-ratio:1; border-radius:50%; display:grid; place-items:center;
+        background:repeating-radial-gradient(circle,#fff2 0 1px,#0001 1px 2px,transparent 2px 3px),
+          linear-gradient(140deg,#fff3,transparent 45%,#0002),var(--filament,#90969d);
+        box-shadow:inset 0 0 0 1px #7777,0 0 0 2px var(--ha-card-background,var(--card-background-color,#fff)); }
+      .spool b { display:grid; place-items:center; width:55%; aspect-ratio:1; border-radius:50%;
+        font-size:.86rem; font-variant-numeric:tabular-nums; background:var(--card-background-color,#fff);
+        color:var(--primary-text-color,#20252c); box-shadow:0 0 0 1px #8887; }
+      .slot.empty,.slot.unknown,.slot.link { color:var(--secondary-text-color); }
+      .slot:not(.full) .coil { background:none; box-shadow:none; outline:1.5px dashed #8889; }
+      .slot:not(.full) b { background:none; box-shadow:none; color:inherit; }
+      .slot.link .coil { outline-style:solid; border-radius:30%; }
+      .slot.link b { font-size:1.15rem; }
+      .slot small { display:block; font-size:.78rem; color:var(--secondary-text-color); margin-top:2px; }
+      .materials .drying { border:0; margin-top:8px; padding:0; }
+      .materials .drying h4 { font-size:.86rem; font-weight:500; }
+      @media (forced-colors:active) { .slot.fed { outline:2px solid Highlight; } }
       footer { border-top:1px solid var(--divider-color); padding-top:12px; margin-top:16px; }
       details { margin-top:10px; font-size:.88rem; }
       summary { cursor:pointer; padding:6px 0; color:var(--primary-color); }
@@ -155,6 +185,7 @@ class AnyPrintHubCard extends HTMLElement {
     } else if (on && (a.work_state === "free" || a.work_state === "busy")) {
       add(card, "section", a.work_state === "free" ? tr("Leerlauf", "Idle") : tr("Beschäftigt", "Busy"));
     }
+    const groups = on ? a.filament : null;
     if (on) {
       const metrics = [
         ["nozzle_temperature", "Düse", "Nozzle"], ["bed_temperature", "Druckbett", "Bed"],
@@ -164,7 +195,9 @@ class AnyPrintHubCard extends HTMLElement {
         ["secondary_ace_humidity", "ACE 2 · Feuchte", "ACE 2 · Humidity"],
         ["print_count", "Drucke", "Prints"], ["total_print_time", "Druckzeit", "Print time"],
         ["total_material_used", "Material", "Material"], ["nozzle_diameter", "Durchmesser", "Diameter"]
-      ].filter(([key]) => Number.isFinite(a[key]));
+      ].filter(([key]) => Number.isFinite(a[key])
+        && !(key.startsWith("ace_") && groups?.ace_spools)
+        && !(key.startsWith("secondary_ace_") && groups?.secondary_ace_spools));
       if (metrics.length) {
         const grid = add(card, "dl");
         for (const [key, de, en] of metrics) {
@@ -182,12 +215,79 @@ class AnyPrintHubCard extends HTMLElement {
       }
     }
     if (on) {
+      const boxSections = {};
+      for (const [key, box] of [["material_rack_spools", 0], ["ace_spools", 1], ["secondary_ace_spools", 2]]) {
+        const group = groups?.[key];
+        if (!Array.isArray(group?.spool_info) || !group.spool_info.length) continue;
+        const slots = group.spool_info.slice(0, 4);
+        const section = add(card, "section");
+        section.className = "materials";
+        const heading = add(section, "header");
+        const name = box ? "ACE " + box : group.source === "external"
+          ? tr("Externer Halter", "External holder") : tr("Interner Halter", "Internal rack");
+        add(heading, "h4", name);
+        const fed = slots.find(s => s?.fed && s.spool_loaded && !s.reserved_by_ace);
+        if (fed) add(heading, "span", tr("Eingezogen", "Fed") + " · " + fed.display_slot).className = "feed";
+        if (box) {
+          boxSections[box] = section;
+          const prefix = box === 1 ? "ace_" : "secondary_ace_";
+          const conditions = [];
+          for (const [field, title] of [["temperature", tr("Temperatur", "Temperature")],
+            ["humidity", tr("Feuchte", "Humidity")]]) {
+            const k = prefix + field;
+            if (Number.isFinite(a[k])) conditions.push(title + " " + number.format(a[k]) + " " + (a[k + "_unit"] || ""));
+          }
+          if (conditions.length) add(section, "div", conditions.join(" · ")).className = "conditions";
+        }
+        const tray = add(section, "div");
+        tray.className = "slots";
+        tray.setAttribute("role", "list");
+        tray.setAttribute("aria-label", name);
+        for (const s of slots) {
+          if (!s || typeof s !== "object") continue;
+          const mode = s.reserved_by_ace ? "link" : s.spool_loaded === true ? "full"
+            : s.spool_loaded === false ? "empty" : "unknown";
+          const tile = add(tray, "div");
+          tile.className = "slot " + mode + (s === fed ? " fed" : "");
+          tile.setAttribute("role", "listitem");
+          const wheel = add(tile, "div");
+          wheel.className = "spool";
+          const coil = add(wheel, "div");
+          coil.className = "coil";
+          add(coil, "b", mode === "link" ? "↳" : s.display_slot ?? "?");
+          const label = mode === "link" ? tr("ACE-Zulauf", "ACE feed") : mode === "empty" ? tr("Leer", "Empty")
+            : mode === "unknown" ? tr("Unbekannt", "Unknown") : s.material_type || tr("Belegt", "Occupied");
+          add(tile, "span", label);
+          const text = [name, tr("Fach ", "Bay ") + s.local_slot, label];
+          if (mode === "full") {
+            if (Array.isArray(s.color) && s.color.length === 3 &&
+                s.color.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) {
+              const rgb = s.color.join(", ");
+              coil.style.setProperty("--filament", "rgb(" + rgb + ")");
+              text.push("RGB " + rgb);
+            } else {
+              text.push(tr("Farbe unbekannt", "Color unknown"));
+            }
+            const fill = s.consumables_percent;
+            if (Number.isFinite(fill) && fill >= 0 && fill <= 100) {
+              wheel.style.setProperty("--fill", fill + "%");
+              wheel.classList.add("measured");
+              add(tile, "small", number.format(fill) + " %");
+              text.push(tr("Füllstand ", "Fill level ") + number.format(fill) + " %");
+            }
+          }
+          if (s === fed) text.push(tr("Eingezogen", "Fed"));
+          if (mode !== "link") text.splice(1, 0, "Slot " + s.display_slot);
+          tile.title = text.join(" · ");
+          tile.setAttribute("aria-label", tile.title);
+        }
+      }
       for (const [prefix, box] of [["dry_status_", 1], ["secondary_dry_status_", 2]]) {
         const active = a[prefix + "is_drying"];
         if (typeof active !== "boolean") continue;
-        const row = add(card, "section");
+        const row = add(boxSections[box] || card, "section");
         row.className = active ? "drying active" : "drying";
-        const title = add(row, "h4", "ACE " + box + " · " + tr("Trocknung", "Drying"));
+        const title = add(row, "h4", (boxSections[box] ? "" : "ACE " + box + " · ") + tr("Trocknung", "Drying"));
         add(title, "span", active ? tr("Aktiv", "Active") : tr("Aus", "Off"));
         if (!active) continue;
         const target = a[prefix + "target_temperature"];

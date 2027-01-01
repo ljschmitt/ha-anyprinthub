@@ -64,6 +64,20 @@ The card shows the reported phase above the progress bar, even at 0%. MQTT repor
 
 HA checks the printer list again after 60 seconds per account, or 30 seconds during preparation and printing. Idle and paused printers normally need details once a minute. Offline printers skip the detail request. A print start, finish, cancellation or transition between idle and busy schedules a shared follow-up after about 5 seconds. MQTT reports update the card immediately. Connection diagnostics show the regular account interval and the next check. Automatic checks read cloud data without sending printer commands.
 
+### Filament spools
+
+The card groups spools by holder and ACE. Each spool shows its slot number, reported color and material. **Fed** marks the bay reported by the individual unit. This alone cannot confirm which filament the printer is using. A dashed circle labeled **Empty** indicates an empty bay. **Unknown** indicates missing or ambiguous data.
+
+| Configuration | Internal rack | ACE 1 | ACE 2 |
+|---|---|---|---|
+| Kobra X without ACE | 1–4 | – | – |
+| Kobra X with ACE | 1–3 and ACE feed | 4–7 | 8–11 if present |
+| Other models with ACE | – | 1–4 | 5–8 if present |
+
+Other models without ACE can report a single external holder as slot 1. The fill ring shows an estimate only for occupied, automatically recognized ACE 2 Pro spools reporting a valid percentage. Missing values stay hidden. The display reads regular cloud and MQTT reports without sending printer commands.
+
+The three sensors `material_rack_spools`, `ace_spools` and `secondary_ace_spools` report `active` for a present source, `inactive` when unreported and `unavailable` for an offline printer. For automations, `spool_info` lists each bay with `local_slot`, `display_slot`, `spool_loaded`, `fed`, `material_type`, `color` (RGB) and `consumables_percent`. The display number is empty when `reserved_by_ace` is true. The raw `loaded_slot` index starts at 0, with -1 indicating no fed bay. Check the HA device page for the actual entity names.
+
 ### Alpha print controls
 
 Three HA buttons per printer provide pause, resume and cancel. They are **disabled by default**. Once enabled, pressing one can change or cancel a real print. Use only in a supervised test environment. V2 checks printer identity, project and state again before sending an order. Failed orders are never retried automatically. Check the actual state on the printer. Tests use simulated cloud responses. Print start, ACE controls, plate and nozzle selection, cameras and a separate panel remain planned.

@@ -21,7 +21,7 @@ from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import async_call_later
 
-from . import DOMAIN, cooldowns, storage
+from . import DOMAIN, cooldowns, spools, storage
 from .ca_store import CACHE_FILENAME, CONSENT_VERSION, valid_cache
 from .cloud import Application, Cloud, CloudError
 from .mqtt import MESSAGE_KINDS, Broker
@@ -325,10 +325,15 @@ class Runtime:
                             or job.get("id") != self.jobs.get(pid, {}).get("id")):
                         detail = readings(await self.api.info(pid), model)
                         self._details[pid] = (started, detail)
-                        values.update(detail)
+                        spools.merge_cloud(values, detail)
                     else:
+                        cached = {k: v for k, v in detail.items() if k.startswith(spools.PREFIX)}
+                        spools.merge_cloud(cached, values, cached=True)
+                        values = cached
                         for key, item in detail.items():
                             # ACE reports are merged below with their own expiry.
+                            if key.startswith(spools.PREFIX):
+                                continue
                             if key in ACE_MEASUREMENTS or key in DRYING_KEYS:
                                 values.setdefault(key, item)
                             else:
@@ -420,6 +425,11 @@ class Runtime:
                     values[key] = item
                 else:
                     del recent[key]
+            elif key.startswith(spools.PREFIX):
+                if age >= ACE_MQTT_TTL or (stamp < started and spools.superseded(key, values)):
+                    del recent[key]
+                else:
+                    values[key] = item
             elif key in ACE_MEASUREMENTS:
                 # The cloud can lag behind a single-box MQTT update. A report
                 # for the other box must not extend this measurement's lifetime.

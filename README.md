@@ -66,6 +66,20 @@ Die Card zeigt die gemeldete Druckphase über dem Fortschritt, auch bei 0 %. Üb
 
 HA ruft die Druckerliste pro Konto nach 60 Sekunden erneut ab. Während Vorbereitung oder Druck verkürzt sich die Wartezeit auf 30 Sekunden. Pausierte und untätige Drucker benötigen regulär nur einmal pro Minute Details, für Offline-Geräte entfällt der Detailabruf. Bei Start, Ende, Abbruch oder einem Wechsel zwischen Leerlauf und Beschäftigung folgt nach etwa 5 Sekunden eine gemeinsame Kontrollabfrage. MQTT-Berichte erscheinen sofort. Die Verbindungsdiagnose zeigt das reguläre Konto-Intervall und den nächsten Abruf. Alle automatischen Abfragen lesen Cloud-Daten und lösen keine Druckerbefehle aus.
 
+### Filamentspulen
+
+Die Card gruppiert Spulen nach Halter und ACE. Jede Spule zeigt Slotnummer, gemeldete Farbe und Material. **Eingezogen** markiert das von der jeweiligen Box gemeldete Fach. Ob dieses Filament gerade gedruckt wird, lässt sich daraus allein nicht ablesen. Ein gestrichelter Kreis mit **Leer** steht für ein leeres Fach, **Unbekannt** für fehlende oder unklare Daten.
+
+| Konfiguration | Interner Halter | ACE 1 | ACE 2 |
+|---|---|---|---|
+| Kobra X ohne ACE | 1–4 | – | – |
+| Kobra X mit ACE | 1–3 und ACE-Zulauf | 4–7 | 8–11, falls vorhanden |
+| Andere Modelle mit ACE | – | 1–4 | 5–8, falls vorhanden |
+
+Ein gemeldeter externer Einzelhalter erscheint bei anderen Modellen ohne ACE als Slot 1. Der Füllstandsring zeigt eine Schätzung nur für automatisch erkannte, belegte Spulen der ACE 2 Pro mit gültiger Prozentangabe. Fehlende Werte bleiben ausgeblendet. Die Anzeige liest die regulären Cloud- und MQTT-Berichte und sendet keine Druckerbefehle.
+
+Die drei Sensoren `material_rack_spools`, `ace_spools` und `secondary_ace_spools` melden je Gerät `active` bei vorhandener Quelle, `inactive` ohne gemeldete Quelle und `unavailable` bei einem Offline-Drucker. Für Automationen enthält `spool_info` die Fächer mit `local_slot`, `display_slot`, `spool_loaded`, `fed`, `material_type`, `color` (RGB) und `consumables_percent`. Bei `reserved_by_ace` ist die Anzeigenummer leer. `loaded_slot` ist der lokale Index ab 0, bei -1 ist kein Fach eingezogen. Die tatsächlichen Entitätsnamen stehen auf der HA-Geräteseite.
+
 ### Drucksteuerung in der Alpha
 
 Pro Drucker gibt es drei **standardmäßig deaktivierte** HA-Tasten für Pause, Fortsetzen und Abbrechen. Nach dem Aktivieren kann ein Tastendruck einen realen Auftrag verändern oder abbrechen. Nur in einer beaufsichtigten Testumgebung verwenden. V2 gleicht Gerät, Auftrag und Zustand vor jedem Befehl erneut ab. Bei einem Fehler wird der Befehl nicht wiederholt. Prüfe den tatsächlichen Zustand am Drucker. Getestet wurden simulierte Cloud-Antworten. Druckstart, ACE-Steuerung, Platten- und Düsenwechsel, Kamera und ein separates Panel bleiben Entwicklungsziele.

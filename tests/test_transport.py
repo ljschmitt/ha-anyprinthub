@@ -14,6 +14,7 @@ import aiohttp
 from custom_components.anyprinthub.cloud import Application, Cloud, CloudError
 from custom_components.anyprinthub.mqtt import Broker, make_client, routes
 from custom_components.anyprinthub.snapshot import project
+from custom_components.anyprinthub.spools import merge_cloud
 from custom_components.anyprinthub.telemetry import PREPARATION, job_readings, readings, report
 
 
@@ -344,6 +345,130 @@ class BrokerTests(unittest.TestCase):
         self.emit.assert_not_called()
         client.subscribe.assert_called_once()
         self.assertFalse(self.broker.session.ready)
+
+
+class FilamentTests(unittest.TestCase):
+    @staticmethod
+    def box(box_id, loaded=0):
+        return {"id": box_id, "loaded_slot": loaded, "model_id": 40002,
+                "slots": [{"index": i, "status": 5, "color": [i, 20, 200], "type": "PLA Silk",
+                           "edit_status": 0, "consumables_percent": i * 25, "sku": "not-exported"}
+                          for i in (3, 1, 0, 2)]}
+
+    def groups(self, boxes, model="20030", **extra):
+        _, attrs = project(readings(dict(device_status=1, multi_color_box=boxes, **extra), model))
+        return attrs.get("filament", {})
+
+    def test_kobra_x_no_one_or_two_aces_reordered_slots_and_boxes(self):
+        rack, first, second = self.box(-1, 3), self.box(0, 0), self.box("1", 3)
+        for boxes, expected in (([rack], [0, 1, 2, 3]),
+                                ([first, rack], [-4, -3, -2, 0, 1, 2, 3]),
+                                ([second, rack, first], [-4, -3, -2, *range(8)])):
+            groups = self.groups(boxes)
+            slots = [slot for group in groups.values() for slot in group["spool_info"]
+                     if not slot["reserved_by_ace"]]
+            self.assertEqual([s["display_slot"] for s in slots], list(range(1, len(expected) + 1)))
+            self.assertEqual([s["ams_index"] for s in slots], expected)
+            self.assertEqual([s["color"][0] for s in slots], [s["local_slot"] - 1 for s in slots])
+            self.assertEqual(slots[3]["box_id"], -1 if len(boxes) == 1 else 0)
+            self.assertNotIn("not-exported", str(groups))
+            inlet = groups["material_rack_spools"]["spool_info"][3]
+            self.assertIsNone(inlet["consumables_percent"])
+            if len(boxes) > 1:
+                self.assertTrue(inlet["reserved_by_ace"])
+                self.assertFalse(inlet["fed"])
+                for field in ("material_type", "display_slot", "ams_index", "color"):
+                    self.assertIsNone(inlet[field])
+                self.assertTrue(groups["ace_spools"]["spool_info"][0]["fed"])
+            else:
+                self.assertTrue(inlet["fed"])
+        self.assertEqual([slots[i-1]["ams_index"] for i in (5, 5, 2)], [1, 1, -3])
+        self.assertTrue(groups["secondary_ace_spools"]["spool_info"][3]["fed"])
+
+    def test_standard_models_and_partial_inventory(self):
+        for model in ("20021", "20024", "20029"):
+            groups = self.groups([self.box(1), self.box(0, -1)], model)
+            slots = [s for group in groups.values() for s in group["spool_info"]]
+            self.assertEqual([s["slot"] for s in slots], list(range(1, 9)))
+            self.assertEqual([s["ams_index"] for s in slots], list(range(8)))
+            self.assertEqual(groups["ace_spools"]["loaded_slot"], -1)
+            self.assertFalse(any(s["fed"] for s in slots[:4]))
+        self.assertEqual(self.groups([self.box(1)])["secondary_ace_spools"]["spool_info"][0]["slot"], 8)
+        self.assertEqual(self.groups([self.box(0)])["ace_spools"]["spool_info"][0]["slot"], 4)
+        self.assertFalse(self.groups([self.box(0), self.box("0"), self.box(True)]))
+        ambiguous = self.groups([self.box(-1), self.box(0), self.box("0")])
+        self.assertTrue(ambiguous["material_rack_spools"]["spool_info"][3]["reserved_by_ace"])
+        self.assertTrue(all(s["spool_loaded"] is None for s in ambiguous["ace_spools"]["spool_info"]))
+
+    def test_rack_only_detail_preserves_printer_list_ace_but_not_removed_boxes(self):
+        primary = self.box(0, 2)
+        rack = self.box(-1)
+        values = readings({"device_status": 1, "multi_color_box": [rack, primary]}, "20030")
+        detail = readings({"multi_color_box": rack}, "20030")
+        merge_cloud(values, detail)
+        groups = project(values)[1]["filament"]
+        self.assertTrue(groups["material_rack_spools"]["spool_info"][3]["reserved_by_ace"])
+        slots = groups["ace_spools"]["spool_info"]
+        self.assertEqual([s["display_slot"] for s in slots], [4, 5, 6, 7])
+        self.assertEqual([s["consumables_percent"] for s in slots], [0, 25, 50, 75])
+        self.assertNotIn("spool:0:0", detail)
+        merge_cloud(values, readings({"multi_color_box": [rack]}, "20030"))
+        self.assertEqual(set(project(values)[1]["filament"]), {"material_rack_spools"})
+        self.assertEqual(project(values)[1]["filament"]["material_rack_spools"]["spool_info"][3]["ams_index"], 3)
+
+    def test_slot_bounds_empty_unknown_and_fill_validation(self):
+        box = self.box(0)
+        zero = next(s for s in box["slots"] if s["index"] == 0)
+        for raw, expected in ((0, 0), (100, 100), (1.5, 1.5), (True, None), ("45", None),
+                              (101, None), (-1, None), (float("nan"), None)):
+            zero["consumables_percent"] = raw
+            self.assertEqual(self.groups(box)["ace_spools"]["spool_info"][0]["consumables_percent"], expected)
+        zero.update(consumables_percent=100, edit_status=1, color=[-1, 1, 2], type="<script>")
+        first = self.groups(box)["ace_spools"]["spool_info"][0]
+        self.assertIsNone(first["consumables_percent"])
+        self.assertIsNone(first["color"])
+        self.assertIsNone(first["material_type"])
+        zero.update(edit_status=0)
+        box["model_id"] = 40001
+        self.assertIsNone(self.groups(box)["ace_spools"]["spool_info"][0]["consumables_percent"])
+        zero["status"] = 4
+        box["slots"] = [zero, dict(zero, index=2), dict(zero, index=2), dict(zero, index=-1)]
+        slots = self.groups(box)["ace_spools"]["spool_info"]
+        self.assertEqual([s["spool_loaded"] for s in slots], [False, None, None, None])
+        self.assertFalse(any(s["fed"] for s in slots))
+
+    def test_external_holder_and_partial_mqtt(self):
+        holder = {"id": 0, "type": "PLA", "color": [1, 2, 3], "current_status": 5, "loaded": 1}
+        data = readings({"device_status": 1, "external_shelves": holder}, "20021")
+        self.assertFalse(self.groups([], "20021", external_shelves=dict(holder, id=None)))
+        self.assertNotIn("material_rack_spools", self.groups([self.box(0)], "20021", external_shelves=holder))
+        msg = {"type": "extfilbox", "action": "reportInfo", "state": "success", "data": {"type": "PETG"}}
+        data.update(report(msg, "20021"))
+        slot = project(data)[1]["filament"]["material_rack_spools"]["spool_info"][0]
+        self.assertEqual((slot["material_type"], slot["color"], slot["spool_loaded"]), ("PETG", [1, 2, 3], True))
+        self.assertFalse(report(dict(msg, action="auto", state="done"), "20021"))
+        self.assertFalse(report(msg, "20030"))
+
+    def test_mqtt_slot_reports_only_touch_reported_fields(self):
+        data = readings({"device_status": 1, "multi_color_box": [self.box(0), self.box(1)]}, "20030")
+        box = {"id": 1, "slots": [{"index": 2, "status": 5, "type": "ABS", "edit_status": 1}]}
+        msg = {"type": "multiColorBox", "state": "success", "data": {"multi_color_box": [box]}}
+        for action in ("refresh", "getInfo", "setInfo"):
+            data.update(report(dict(msg, action=action), "20030"))
+            self.assertFalse(report(dict(msg, action=action, state="failed"), "20030"))
+        self.assertFalse(report(dict(msg, action="refresh", code=500), "20030"))
+        data.update(report(dict(msg, action="autoUpdateInfo", state="done", data={"id": 1, "loaded_slot": 2}), "20030"))
+        groups = project(data)[1]["filament"]
+        slots = groups["secondary_ace_spools"]["spool_info"]
+        self.assertEqual([s["material_type"] for s in slots], ["PLA Silk", "PLA Silk", "ABS", "PLA Silk"])
+        self.assertTrue(slots[2]["fed"])
+        self.assertIsNone(slots[2]["consumables_percent"])
+        self.assertEqual(groups["ace_spools"]["loaded_slot"], 0)
+        data.update(report(dict(msg, action="feedFilament", state="done",
+                                data={"multi_color_box": [{"id": 1, "loaded_slot": -1}]}), "20030"))
+        self.assertEqual(project(data)[1]["filament"]["secondary_ace_spools"]["loaded_slot"], -1)
+        data.update(report({"action": "onlineReport", "state": "offline"}, "20030"))
+        self.assertEqual(project(data), ("offline", {}))
 
 
 class ReadingTests(unittest.TestCase):

@@ -123,6 +123,8 @@ async def test_failed_then_valid_login_and_cloud_only(hass, app):
         sensors = [row for row in entities if row.domain == "sensor"]
         buttons = [row for row in entities if row.domain == "button"]
         assert len(buttons) == 6 and all(row.disabled for row in buttons)
+        assert len(sensors) == 8
+        sensors = [row for row in sensors if row.unique_id.endswith("_printer_status")]
         assert len(sensors) == 2
         states = {hass.states.get(row.entity_id).state: hass.states.get(row.entity_id) for row in sensors}
         assert states["online"].attributes["ace_humidity"] == 34
@@ -497,6 +499,78 @@ def fixture_entry(hass, account="42"):
     )
     entry.add_to_hass(hass)
     return entry
+
+
+async def test_spool_sensors_follow_box_slot_and_printer(hass, app):
+    entry = fixture_entry(hass)
+    pid, other = entry.data["printers"]
+    rack = {"id": -1, "slots": [{"index": 3, "status": 5, "type": "TPU"}]}
+    primary = {"id": 0, "loaded_slot": 0, "slots": [{"index": 0, "status": 5, "type": "PLA"}]}
+    secondary = {"id": 1, "loaded_slot": -1, "slots": [{"index": 1, "status": 5, "type": "PLA"}]}
+    boxes = [secondary, rack, primary]
+    rows = {pid: {"machine_type": 20030, "device_status": 1, "multi_color_box": boxes},
+            other: {"machine_type": 20021, "device_status": 2}}
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value=rows),
+        # The real X can report all sources in the list and just the rack in /info.
+        patch.object(Cloud, "info", return_value={"multi_color_box": rack}),
+        patch.object(Cloud, "hardware", return_value={}),
+        patch.object(Cloud, "control", new_callable=AsyncMock) as send,
+        patch.object(runtime, "time") as clock,
+    ):
+        clock.monotonic.return_value = 100
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        active = entry.runtime_data
+        active._mqtt_event("ready")
+        registry = er.async_get(hass)
+        entities = {e.unique_id: e for e in er.async_entries_for_config_entry(registry, entry.entry_id)
+                    if e.domain == "sensor"}
+
+        def entity(key, printer=pid):
+            return entities[f"{entry.entry_id}_{printer}_{key}"]
+
+        def state(key, printer=pid):
+            return hass.states.get(entity(key, printer).entity_id)
+
+        assert len(entities) == 8
+        for key in ("material_rack_spools", "ace_spools", "secondary_ace_spools"):
+            assert entity(key).device_id == entity("printer_status").device_id
+            assert state(key).state == "active"
+            assert state(key, other).state == "unavailable"
+            assert state(key).attributes["spool_info"] == state("printer_status").attributes["filament"][key]["spool_info"]
+        assert state("material_rack_spools").attributes["spool_info"][3]["reserved_by_ace"]
+
+        def emit(action, status, data):
+            event = report({"type": "multiColorBox", "action": action, "state": status, "data": data}, "20030")
+            active._mqtt_event("report", pid, event, "multiColorBox")
+
+        emit("refresh", "success", {"multi_color_box": [{"id": 1, "slots": [
+            {"index": 1, "type": "PETG", "status": 5, "sku": "private-value"}]}]})
+        emit("autoUpdateInfo", "done", {"id": 1, "loaded_slot": 1})
+        clock.monotonic.return_value = 160
+        await active._tick(None)
+        slot = state("secondary_ace_spools").attributes["spool_info"][1]
+        assert (slot["display_slot"], slot["material_type"], slot["fed"]) == (9, "PETG", True)
+        assert "private-value" not in str(state("printer_status").attributes)
+        assert state("ace_spools").attributes["loaded_slot"] == 0
+        emit("autoUpdateInfo", "done", {"id": 1, "loaded_slot": -1})
+        assert not state("secondary_ace_spools").attributes["spool_info"][1]["fed"]
+        clock.monotonic.return_value = 220
+        await active._tick(None)
+        assert state("secondary_ace_spools").attributes["spool_info"][1]["material_type"] == "PLA"
+        emit("getInfo", "success", {"multi_color_box": [secondary]})
+        boxes[:] = [rack]
+        clock.monotonic.return_value = 280
+        await active._tick(None)
+        assert state("secondary_ace_spools").state == state("ace_spools").state == "inactive"
+        assert state("material_rack_spools").attributes["spool_info"][3]["ams_index"] == 3
+        active._mqtt_event("report", pid, {"printer_online": Reading("off")}, "onlineReport")
+        assert state("material_rack_spools").state == "unavailable"
+        assert "filament" not in state("printer_status").attributes
+        send.assert_not_awaited()
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        assert not active.listeners
 
 
 async def test_ace_partial_report_and_cloud_refresh(hass, app):

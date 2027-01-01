@@ -96,6 +96,27 @@
   },
   "entity": {
     "sensor": {
+      "material_rack_spools": {
+        "name": "Filamenthalter",
+        "state": {
+          "active": "Vorhanden",
+          "inactive": "Nicht gemeldet"
+        }
+      },
+      "ace_spools": {
+        "name": "ACE 1 Spulen",
+        "state": {
+          "active": "Vorhanden",
+          "inactive": "Nicht gemeldet"
+        }
+      },
+      "secondary_ace_spools": {
+        "name": "ACE 2 Spulen",
+        "state": {
+          "active": "Vorhanden",
+          "inactive": "Nicht gemeldet"
+        }
+      },
       "printer_status": {
         "name": "Printer status",
         "state": {

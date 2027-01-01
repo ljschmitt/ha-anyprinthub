@@ -96,6 +96,27 @@
   },
   "entity": {
     "sensor": {
+      "material_rack_spools": {
+        "name": "Filament holder",
+        "state": {
+          "active": "Present",
+          "inactive": "Not reported"
+        }
+      },
+      "ace_spools": {
+        "name": "ACE 1 spools",
+        "state": {
+          "active": "Present",
+          "inactive": "Not reported"
+        }
+      },
+      "secondary_ace_spools": {
+        "name": "ACE 2 spools",
+        "state": {
+          "active": "Present",
+          "inactive": "Not reported"
+        }
+      },
       "printer_status": {
         "name": "Printer status",
         "state": {
