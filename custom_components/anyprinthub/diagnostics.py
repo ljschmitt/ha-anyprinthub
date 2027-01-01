@@ -35,6 +35,8 @@ async def async_get_config_entry_diagnostics(hass, entry):
     details = runtime.connection_details(None)
     details["last_slice_report"] = runtime.last_slice_report
     result = {}
+    if details.get("cloud_poll_interval") in (30, 60):
+        result["cloud_poll_interval"] = details["cloud_poll_interval"]
     for key, allowed in (
         ("cloud_status", _CLOUD), ("mqtt_status", _MQTT),
         ("last_error_source", {"cloud", "mqtt"}), ("last_error", _CLOUD | _MQTT),

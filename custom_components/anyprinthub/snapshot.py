@@ -14,6 +14,23 @@ class Reading:
     unit: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class Drying:
+    """Keep the state, target and minutes from one box report together."""
+    active: bool
+    target: float | None = None
+    remaining: int | None = None
+
+    def elapsed(self, seconds: float) -> Drying:
+        if not self.active or not self.remaining:
+            return self
+        minutes = self.remaining - int(max(0, seconds) // 60)
+        return Drying(True, self.target, minutes) if minutes > 0 else Drying(False)
+
+
+DRYING_KEYS = ("dry_status", "secondary_dry_status")
+
+
 # Map semantic keys to fixed output keys, independent of user-defined entity names.
 METRICS = {
     "curr_nozzle_temp": "nozzle_temperature",
@@ -37,12 +54,12 @@ METRICS = {
     "total_material_used": "total_material_used",
     "nozzle_diameter": "nozzle_diameter",
 }
-ENUMS = {"job_state", "build_plate_type", "nozzle_material"}
-KEYS = set(METRICS) | ENUMS | {"printer_online", "work_state"}
+ENUMS = {"job_state", "job_phase", "build_plate_type", "nozzle_material"}
+KEYS = set(METRICS) | ENUMS | {"printer_online", "work_state", *DRYING_KEYS}
 UNITS = {"°C", "°F", "K", "mm", "in", "%", "g", "kg", "lb", "s", "min", "h", "d"}
 
 
-def project(readings: Mapping[str, Reading]) -> tuple[str | None, dict]:
+def project(readings: Mapping[str, Reading | Drying]) -> tuple[str | None, dict]:
     """Suppress stale readings while offline and preserve legitimate zeros."""
     online = readings.get("printer_online")
     if online is None or online.value not in {"on", "off"}:
@@ -51,6 +68,17 @@ def project(readings: Mapping[str, Reading]) -> tuple[str | None, dict]:
         return "offline", {}
 
     attributes = {}
+    for key in DRYING_KEYS:
+        dry = readings.get(key)
+        if not isinstance(dry, Drying):
+            continue
+        attributes[f"{key}_is_drying"] = dry.active
+        if not dry.active or dry.target is not None:
+            attributes[f"{key}_target_temperature"] = dry.target if dry.active else 0
+            attributes[f"{key}_target_temperature_unit"] = "°C"
+        if not dry.active or dry.remaining is not None:
+            attributes[f"{key}_remaining_time"] = dry.remaining if dry.active else 0
+            attributes[f"{key}_remaining_time_unit"] = "min"
     work = readings.get("work_state")
     if work and work.value in ("free", "busy"):
         attributes["work_state"] = work.value

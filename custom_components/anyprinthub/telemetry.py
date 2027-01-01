@@ -3,7 +3,7 @@
 import re
 from math import isfinite
 
-from .snapshot import Reading
+from .snapshot import Drying, Reading
 
 PLATES = {1: "textured_pei_plate", 2: "smooth_transfer_plate", 3: "low_temperature_plate"}
 MATERIALS = {1: "brass", 2: "hardened_steel"}
@@ -16,6 +16,7 @@ PREPARATION = {
     "extfilbox_filament_unfeeding", "ace_filament_feeding", "ace_filament_unfeeding",
 }
 TERMINAL = {"finished", "failed", "cancelled"}
+ACTIVE = set(PRINT_STATES.values()) - TERMINAL
 
 
 def _mapping(value):
@@ -39,7 +40,47 @@ def _seconds(value):
     return int(minutes * 60) if minutes is not None and 0 <= minutes < 10**10 else None
 
 
-def readings(row: dict, model: str) -> dict[str, Reading]:
+def _ace_boxes(raw, *, partial):
+    """MQTT may report just one changed box. Never infer its ID from position."""
+    boxes = [raw] if isinstance(raw, dict) else raw
+    if not isinstance(boxes, list):
+        return
+    if not partial and len(boxes) <= 2 and all("id" not in _mapping(b) for b in boxes):
+        # Older cloud snapshots supply only an ordered pair or a single box.
+        for index, box in enumerate(boxes):
+            yield index, _mapping(box)
+        return
+    by_id = {}
+    for box in boxes:
+        key = _mapping(box).get("id")
+        if type(key) not in (int, str) or key not in (0, 1, "0", "1"):
+            continue
+        index = int(key)
+        # Duplicate IDs are ambiguous even when the last value looks valid.
+        by_id[index] = box if index not in by_id else None
+    for index, box in by_id.items():
+        if box is not None:
+            yield index, box
+
+
+def _drying(raw):
+    data = _mapping(raw)
+    status = _number(data.get("status"))
+    if status == 0:
+        return Drying(False)
+    if status != 1:
+        return None
+    target = _number(data.get("target_temp"))
+    # remain_time is in minutes, even on firmware sending duration in seconds.
+    minutes = _number(data.get("remain_time"))
+    return Drying(
+        True,
+        target if target is not None and target > 0 else None,
+        int(minutes) if minutes is not None and minutes.is_integer() and 0 <= minutes < 10**9 else None,
+    )
+
+
+def readings(row: dict, model: str, *, partial=False, allow_drying=True) -> dict[str, Reading | Drying]:
     result = {}
 
     def add(key, raw, unit=None):
@@ -59,17 +100,15 @@ def readings(row: dict, model: str) -> dict[str, Reading]:
     mass = base.get("material_used", row.get("material_used"))
     if isinstance(mass, str) and (match := re.fullmatch(r"(\d+(?:\.\d+)?)\s*(kg|g)", mass.strip().lower())):
         add("total_material_used", float(match[1]) / (1000 if match[2] == "g" else 1), "kg")
-    boxes = row.get("multi_color_box")
-    if isinstance(boxes, dict):
-        boxes = [boxes]
-    if isinstance(boxes, list):
-        if model == "20030":
-            boxes = [box for box in boxes if _number(_mapping(box).get("id")) != -1]
-        for index, box in enumerate(boxes[:2]):
-            box = _mapping(box)
-            add("secondary_ace_current_temperature" if index else "ace_current_temperature", box.get("temp"), "°C")
-            if str(box.get("model_id")) == "40002":
-                add("secondary_ace_humidity" if index else "ace_humidity", box.get("humidity"), "%")
+    for index, box in _ace_boxes(row.get("multi_color_box"), partial=partial):
+        prefix = "secondary_" if index else ""
+        add(prefix + "ace_current_temperature", box.get("temp"), "°C")
+        if allow_drying and (dry := _drying(box.get("drying_status"))) is not None:
+            result[prefix + "dry_status"] = dry
+        if str(box.get("model_id")) == "40002":
+            humidity = _number(box.get("humidity"))
+            if humidity is not None and 0 <= humidity <= 100:
+                add(prefix + "ace_humidity", humidity, "%")
     if model == "20030":
         hardware = _mapping(row.get("hardware_settings"))
         plate = _mapping(row.get("hotbed_settings"))
@@ -106,10 +145,11 @@ def job_readings(data: dict, model: str, state=None, *, busy=False) -> dict[str,
         state = "paused"
     if state in (*PRINT_STATES.values(), "paused", "failed"):
         values["job_state"] = Reading(state)
+        values["job_phase"] = Reading(state)
     return values
 
 
-def report(payload: dict, model: str) -> dict[str, Reading]:
+def report(payload: dict, model: str) -> dict[str, Reading | Drying]:
     if payload.get("code", 200) not in (200, 1):
         return {}
     action, state = payload.get("action"), payload.get("state")
@@ -119,13 +159,32 @@ def report(payload: dict, model: str) -> dict[str, Reading]:
     if action == "onlineReport" and state in ("online", "offline"):
         return {"printer_online": Reading("on" if state == "online" else "off")}
     data = _mapping(payload.get("data"))
-    values = readings(data, model)
+    drying_report = (payload.get("type") == "multiColorBox" and state == "success"
+                     and action in ("getInfo", "autoUpdateDryStatus", "setDry"))
+    values = readings(data, model, partial=True, allow_drying=drying_report)
     if payload.get("type") == "print":
-        if isinstance(state, str) and state in PREPARATION:
+        # Keep the existing job state stable for automations and command checks.
+        phase = state if isinstance(state, str) and state in PREPARATION else None
+        if phase:
             state = "preheating"
         elif state in ("stoped", "stopped", "canceled"):
             state = "cancelled"
+        elif state == "resumed":
+            state = "printing"
+        elif state in ("pausing", "resuming"):
+            phase = state
+            state = "paused"
+        elif state == "stopping":
+            phase = state
+        elif state == "levelling":
+            state = "leveling"
         elif state == "updated" and (_number(data.get("progress")) or 0) > 0:
             state = "printing"
         values.update(job_readings(data, model, state))
+        if phase:
+            values["job_phase"] = Reading(phase)
+        settings = _mapping(data.get("settings"))
+        for key in ("target_hotbed_temp", "target_nozzle_temp"):
+            if key not in values and (target := _number(settings.get(key))) is not None:
+                values[key] = Reading(str(target), "°C")
     return values

@@ -72,12 +72,21 @@ class AnyPrintHubCard extends HTMLElement {
       .status::before { content:""; display:inline-block; width:8px; height:8px;
         margin-right:6px; border-radius:50%; background:currentColor; }
       .online::before { background:var(--success-color, #279565); }
-      section { margin-top:16px; }
+      section { margin-top:16px; line-height:1.45; overflow-wrap:anywhere; }
+      .phase { font-weight:600; }
+      .job { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 12px; }
+      .job b { margin-left:auto; font-variant-numeric:tabular-nums; }
       progress { display:block; width:100%; height:9px; margin-top:6px; accent-color:var(--primary-color); }
       dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(126px,100%),1fr));
         gap:14px; margin:16px 0 0; }
       dt { color:var(--secondary-text-color); font-size:.83rem; }
       dd { font-weight:500; margin:3px 0 0; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+      .drying { border-top:1px solid var(--divider-color); padding-top:12px; }
+      .drying h4 { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 12px;
+        margin:0; font-size:1rem; font-weight:500; }
+      .drying h4 span { margin-left:auto; color:var(--secondary-text-color); font-size:.9rem; }
+      .drying.active h4 span { color:var(--primary-color); font-weight:600; }
+      .drying dl { margin:8px 0 0; }
       footer { border-top:1px solid var(--divider-color); padding-top:12px; margin-top:16px; }
       details { margin-top:10px; font-size:.88rem; }
       summary { cursor:pointer; padding:6px 0; color:var(--primary-color); }
@@ -105,13 +114,39 @@ class AnyPrintHubCard extends HTMLElement {
     const number = new Intl.NumberFormat(german(this.source) ? "de" : "en", {maximumFractionDigits: 2});
     const states = {
       printing: tr("Druckt", "Printing"), paused: tr("Pausiert", "Paused"),
+      pausing: tr("Druck wird pausiert", "Pausing print"),
+      resuming: tr("Druck wird fortgesetzt", "Resuming print"),
+      stopping: tr("Druck wird abgebrochen", "Cancelling print"),
       leveling: tr("Nivellierung", "Leveling"), finished: tr("Fertig", "Finished"),
-      preheating: tr("Vorheizen", "Preheating"), failed: tr("Fehlgeschlagen", "Failed")
+      preheating: tr("Vorheizen", "Preheating"), failed: tr("Fehlgeschlagen", "Failed"),
+      cancelled: tr("Abgebrochen", "Cancelled"), slicing: tr("Modell slicen", "Slicing model"),
+      downloading: tr("Datei herunterladen", "Downloading file"),
+      checking: tr("Druckdatei prüfen", "Checking print file"),
+      hotbed_heating: tr("Druckbett aufheizen", "Heating bed"),
+      hotbed_cooling_off: tr("Druckbett abkühlen", "Cooling bed"),
+      nozzle_heating: tr("Düse aufheizen", "Heating nozzle"),
+      nozzle_cooling: tr("Düse abkühlen", "Cooling nozzle"),
+      nozzle_cooling_off: tr("Düse abkühlen", "Cooling nozzle"),
+      nozzle_wiping: tr("Düse reinigen", "Wiping nozzle"),
+      nozzle_purging: tr("Düse spülen", "Purging nozzle"),
+      auto_leveling: tr("Automatische Nivellierung", "Automatic leveling"),
+      z_offset_calibrating: tr("Z-Offset kalibrieren", "Calibrating Z offset"),
+      frequency_sweeping: tr("Vibrationskalibrierung", "Vibration calibration"),
+      filament_cutting: tr("Filament schneiden", "Cutting filament"),
+      ace_filament_feeding: tr("ACE-Filament zuführen", "Loading ACE filament"),
+      ace_filament_unfeeding: tr("ACE-Filament zurückziehen", "Unloading ACE filament"),
+      extfilbox_filament_feeding: tr("Externes Filament zuführen", "Loading external filament"),
+      extfilbox_filament_unfeeding: tr("Externes Filament zurückziehen", "Unloading external filament")
     };
-    if (on && (states[a.job_state] || Number.isFinite(a.progress))) {
-      const row = add(card, "section", states[a.job_state] || tr("Fortschritt", "Progress"));
+    const phase = Object.hasOwn(states, a.job_phase) ? states[a.job_phase] :
+      Object.hasOwn(states, a.job_state) ? states[a.job_state] : null;
+    if (on && (phase || Number.isFinite(a.progress))) {
+      const row = add(card, "section");
+      const job = add(row, "div");
+      job.className = "job";
+      add(job, "span", phase || tr("Fortschritt", "Progress")).className = "phase";
       if (Number.isFinite(a.progress)) {
-        add(row, "b", " · " + number.format(a.progress) + " %");
+        add(job, "b", number.format(a.progress) + " %");
         const bar = add(row, "progress");
         bar.max = 100;
         bar.value = a.progress;
@@ -123,9 +158,10 @@ class AnyPrintHubCard extends HTMLElement {
     if (on) {
       const metrics = [
         ["nozzle_temperature", "Düse", "Nozzle"], ["bed_temperature", "Druckbett", "Bed"],
-        ["ace_temperature", "ACE-Temperatur", "ACE temperature"],
-        ["ace_humidity", "Luftfeuchtigkeit", "Humidity"],
+        ["ace_temperature", "ACE 1 · Temperatur", "ACE 1 · Temperature"],
+        ["ace_humidity", "ACE 1 · Feuchte", "ACE 1 · Humidity"],
         ["secondary_ace_temperature", "ACE 2 · Temperatur", "ACE 2 · Temperature"],
+        ["secondary_ace_humidity", "ACE 2 · Feuchte", "ACE 2 · Humidity"],
         ["print_count", "Drucke", "Prints"], ["total_print_time", "Druckzeit", "Print time"],
         ["total_material_used", "Material", "Material"], ["nozzle_diameter", "Durchmesser", "Diameter"]
       ].filter(([key]) => Number.isFinite(a[key]));
@@ -137,8 +173,37 @@ class AnyPrintHubCard extends HTMLElement {
           const hours = key === "total_print_time" && a[key + "_unit"] === "s";
           const value = hours ? a[key] / 3600 : a[key];
           const unit = hours ? "h" : a[key + "_unit"] || "";
-          add(metric, "dd", (number.format(value) + " " + unit).trim());
+          const target = a["target_" + key];
+          const heating = (key === "nozzle_temperature" || key === "bed_temperature")
+            && Number.isFinite(target) && target > 0 && a["target_" + key + "_unit"] === unit;
+          const formatted = number.format(value) + (heating ? " → " + number.format(target) : "");
+          add(metric, "dd", (formatted + " " + unit).trim());
         }
+      }
+    }
+    if (on) {
+      for (const [prefix, box] of [["dry_status_", 1], ["secondary_dry_status_", 2]]) {
+        const active = a[prefix + "is_drying"];
+        if (typeof active !== "boolean") continue;
+        const row = add(card, "section");
+        row.className = active ? "drying active" : "drying";
+        const title = add(row, "h4", "ACE " + box + " · " + tr("Trocknung", "Drying"));
+        add(title, "span", active ? tr("Aktiv", "Active") : tr("Aus", "Off"));
+        if (!active) continue;
+        const target = a[prefix + "target_temperature"];
+        const minutes = a[prefix + "remaining_time"];
+        const grid = add(row, "dl");
+        const temp = add(grid, "div");
+        add(temp, "dt", tr("Solltemperatur", "Target temperature"));
+        add(temp, "dd", Number.isFinite(target) && target > 0 ? number.format(target) + " °C" : "—");
+        const time = add(grid, "div");
+        add(time, "dt", tr("Restlaufzeit", "Time remaining"));
+        const duration = [];
+        if (Number.isSafeInteger(minutes) && minutes >= 0) {
+          if (minutes >= 60) duration.push(number.format(Math.floor(minutes / 60)) + " h");
+          if (minutes % 60 || minutes === 0) duration.push(minutes % 60 + " min");
+        }
+        add(time, "dd", duration.join(" ") || "—");
       }
     }
     const footer = add(card, "footer");
@@ -179,6 +244,9 @@ class AnyPrintHubCard extends HTMLElement {
       return Number.isFinite(stamp) ? date.format(stamp) : "—";
     };
     field(tr("Letzte Druckerliste", "Last printer list"), when(a.last_cloud_success));
+    if ([30, 60].includes(a.cloud_poll_interval)) {
+      field(tr("Cloud-Intervall", "Cloud interval"), a.cloud_poll_interval + " s");
+    }
     if (a.mqtt_status !== "disabled") {
       if (a.mqtt_status === "ready" && typeof a.mqtt_subscribed === "boolean") {
         field(tr("Drucker-Abos", "Printer subscriptions"), a.mqtt_subscribed

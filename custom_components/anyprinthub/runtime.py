@@ -19,13 +19,28 @@ from homeassistant.exceptions import (
 )
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.event import async_call_later
 
 from . import DOMAIN, cooldowns, storage
 from .ca_store import CACHE_FILENAME, CONSENT_VERSION, valid_cache
 from .cloud import Application, Cloud, CloudError
 from .mqtt import MESSAGE_KINDS, Broker
-from .telemetry import TERMINAL, job_readings, readings
+from .snapshot import DRYING_KEYS
+from .telemetry import ACTIVE, PREPARATION, TERMINAL, job_readings, readings
+
+ACTIVE_INTERVAL = 30
+IDLE_INTERVAL = 60
+CONFIRM_DELAY = 5
+ACE_MQTT_TTL = 120
+ACE_MEASUREMENTS = {
+    "ace_current_temperature", "secondary_ace_current_temperature",
+    "ace_humidity", "secondary_ace_humidity",
+}
+
+
+def _value(values, key):
+    item = values.get(key)
+    return item.value if item else None
 
 
 def _utc(deadline=None):
@@ -76,7 +91,13 @@ class Runtime:
         self._pending_commands = {}
         self._broker_generation = 0
         self._mqtt_ca = None
-        self._busy = False
+        self._busy = set()
+        self._details = {}
+        self._checks = {}
+        self._cancel_poll = None
+        self._cancel_drying = None
+        self._drying_due = None
+        self._scheduled = None
         self._idle_since = None
         self._refresh_after = 0
         self.manual_mqtt = False
@@ -230,10 +251,10 @@ class Runtime:
             self._notify()
 
     def start(self):
-        self._remove.append(async_track_time_interval(self.hass, self._tick, timedelta(seconds=30)))
         # shutdown owns removal on both stop and unload. A one-shot listener
         # would already have been removed by HA before shutdown runs.
         self._remove.append(self.hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, self.shutdown))
+        self._schedule_poll()
         if self.broker:
             self.broker.start()
 
@@ -241,6 +262,12 @@ class Runtime:
         if self._closed:
             return
         self._closed = True
+        if self._cancel_poll:
+            self._cancel_poll()
+            self._cancel_poll = None
+        if self._cancel_drying:
+            self._cancel_drying()
+            self._cancel_drying = None
         for unsubscribe in self._remove:
             unsubscribe()
         self._remove.clear()
@@ -251,6 +278,8 @@ class Runtime:
     async def _poll(self):
         # A concurrent MQTT event must win over the older HTTP snapshot.
         started = time.monotonic()
+        checking = self._checks
+        self._checks = {}
         rows = await self.api.printers()
         self.available_printers = {
             pid: str(row.get("name") or row.get("model") or "Printer") for pid, row in rows.items()
@@ -276,28 +305,35 @@ class Runtime:
             self.names.setdefault(pid, str((row or {}).get("name") or "Printer"))
             if not row:
                 fresh[pid] = {}
-                self._traffic.pop(pid, None)
-                self._hardware.pop(pid, None)
-                self._updates.pop(pid, None)
-                self._recent.pop(pid, None)
                 continue
             self.models[pid] = model = str(row.get("machine_type", ""))
             routes[pid] = {"machine_type": model, "key": row.get("key")}
-            if self._routes.get(pid) != routes[pid]:
-                self._recent.pop(pid, None)
+            changed = self._routes.get(pid) != routes[pid]
+            if changed:
                 self._hardware.pop(pid, None)
-                self._updates.pop(pid, None)
-                self._traffic.pop(pid, None)
-            if self.jobs.get(pid, {}).get("id") != jobs.get(pid, {}).get("id"):
-                recent = self._recent.get(pid, {})
-                for key in list(recent):
-                    if key.startswith("job_"):
-                        del recent[key]
+                self._details.pop(pid, None)
             values = readings(row, model)
             if str(row.get("device_status")) == "1":
                 try:
-                    detail = await self.api.info(pid)
-                    values.update(readings(detail, model))
+                    # The list is shared. Only fetch idle/paused details once a minute
+                    # while a second printer needs the faster cadence.
+                    job = jobs.get(pid, {})
+                    printing = pid in busy and str(job.get("pause")) != "1"
+                    stamp, detail = self._details.get(pid, (float("-inf"), {}))
+                    if (printing or pid in checking or started - stamp >= IDLE_INTERVAL
+                            or (pid in busy) != (pid in self._busy)
+                            or job.get("id") != self.jobs.get(pid, {}).get("id")):
+                        detail = readings(await self.api.info(pid), model)
+                        self._details[pid] = (started, detail)
+                        values.update(detail)
+                    else:
+                        for key, item in detail.items():
+                            # ACE reports are merged below with their own expiry.
+                            if key in ACE_MEASUREMENTS or key in DRYING_KEYS:
+                                values.setdefault(key, item)
+                            else:
+                                newer = self._recent.get(pid, {}).get(key)
+                                values.setdefault(key, newer[1] if newer and newer[0] >= stamp else item)
                     if model == "20030" and "build_plate_type" not in values:
                         stamp, hardware = self._hardware.get(pid, (float("-inf"), {}))
                         if started - stamp >= 300:
@@ -310,15 +346,34 @@ class Runtime:
                     partial = True
                 if pid in jobs:
                     values.update(job_readings(jobs[pid], model, busy=True))
-            for key, (stamp, item) in self._recent.get(pid, {}).items():
-                if stamp >= started or (key not in values and started - stamp <= 180):
-                    values[key] = item
-            if values.get("printer_online") and values["printer_online"].value == "off":
-                self._recent.pop(pid, None)
-                values = {"printer_online": values["printer_online"]}
+            else:
+                self._details.pop(pid, None)
             fresh[pid] = values
+        if self._closed:
+            return
+        # Merge after the final await, including reports received for an earlier
+        # printer while another printer's detail request was outstanding.
+        for pid, values in fresh.items():
+            if pid not in routes or self._routes.get(pid) != routes[pid]:
+                self._traffic.pop(pid, None)
+                self._updates.pop(pid, None)
+                self._recent.pop(pid, None)
+                self._checks.pop(pid, None)
+                if pid not in routes:
+                    self._details.pop(pid, None)
+                    self._hardware.pop(pid, None)
+                if _value(values, "printer_online") == "off":
+                    fresh[pid] = {"printer_online": values["printer_online"]}
+                continue
+            old_id = self.jobs.get(pid, {}).get("id")
+            new_id = jobs.get(pid, {}).get("id")
+            if self._last_poll is not None and pid not in checking and (
+                (pid in busy) != (pid in self._busy) or (old_id and new_id and old_id != new_id)
+            ):
+                self._confirm(pid)
+            self._merge_reports(pid, values, started, old_id, new_id)
         self._routes = routes
-        self._busy = bool(busy)
+        self._busy = busy
         self.jobs = jobs
         self.values = fresh
         self._last_poll = time.monotonic()
@@ -327,6 +382,59 @@ class Runtime:
         if partial:
             self._problem("cloud", "partial")
         self.last_http_status = self.last_server_code = None
+
+    def _merge_reports(self, pid, values, started, old_id, new_id):
+        recent = self._recent.get(pid, {})
+        current = time.monotonic()
+        cloud_state = _value(values, "job_state")
+        previous = _value(self.values[pid], "job_state")
+        # A completed project disappears from the active cloud list. Keep the
+        # final MQTT report briefly, but never carry it to the next project.
+        completed = previous in TERMINAL and "job_state" in recent
+        replaced = new_id is not None and old_id != new_id and (old_id is not None or completed)
+        removed = old_id is not None and new_id is None and not completed
+        for key, (stamp, item) in list(recent.items()):
+            age = current - stamp
+            if key.startswith("job_"):
+                if replaced or (removed and stamp < started):
+                    del recent[key]
+                    continue
+                if stamp < started:
+                    # A specific preparation step survives a generic cloud
+                    # "preheating" response, but never a new job or terminal state.
+                    detail = (key == "job_phase" and item.value in PREPARATION
+                              and cloud_state == "preheating")
+                    if (age > IDLE_INTERVAL or cloud_state in TERMINAL
+                            or (key in values and not detail and not completed)):
+                        del recent[key]
+                        continue
+                values[key] = item
+            elif key in DRYING_KEYS:
+                # An empty cloud status can persist for an entire Kobra X run.
+                # Protect explicit stops from stale active snapshots as well.
+                countdown = self.models.get(pid) == "20030" and item.active and item.remaining
+                lifetime = item.remaining * 60 if countdown else ACE_MQTT_TTL
+                if age >= lifetime:
+                    del recent[key]
+                elif countdown or not item.active or stamp >= started or key not in values:
+                    values[key] = item
+                else:
+                    del recent[key]
+            elif key in ACE_MEASUREMENTS:
+                # The cloud can lag behind a single-box MQTT update. A report
+                # for the other box must not extend this measurement's lifetime.
+                if age >= ACE_MQTT_TTL:
+                    del recent[key]
+                else:
+                    values[key] = item
+            elif stamp >= started or (key not in values and age <= 180):
+                values[key] = item
+        if _value(values, "printer_online") == "off":
+            self._recent.pop(pid, None)
+            self._details.pop(pid, None)
+            for key in list(values):
+                if key != "printer_online":
+                    del values[key]
 
     def can_control(self, pid, action):
         job = self.jobs.get(pid, {})
@@ -383,14 +491,59 @@ class Runtime:
             key = self.entry.entry_id
             deadlines[key] = max(deadlines.get(key, 0), error.retry_at or self._last_poll + 300)
 
+    def _confirm(self, pid):
+        # Coalesce a burst of preparation messages without postponing the check.
+        self._checks.setdefault(pid, time.monotonic() + CONFIRM_DELAY)
+
+    def _poll_interval(self):
+        if self.cloud_status not in ("connected", "partial"):
+            return IDLE_INTERVAL
+        for pid, values in self.values.items():
+            state = _value(values, "job_state")
+            if _value(values, "printer_online") != "on" or state == "paused" or state in TERMINAL:
+                continue
+            if pid in self._busy or state in ACTIVE:
+                return ACTIVE_INTERVAL
+        return IDLE_INTERVAL
+
     def _next_poll(self):
         if self.cloud_status in {"invalid_auth", "wrong_account"} or self._closed:
             return None
         until = cooldowns(self.hass).get(self.entry.entry_id, 0)
         if self._last_poll is None or self.cloud_status == "rate_limited":
             return until
-        interval = 300 if self.mqtt_status == "ready" and self.cloud_status == "connected" else 60
-        return max(until, self._last_poll + interval)
+        if self._checks:
+            return max(until, min(self._checks.values()))
+        return max(until, self._last_poll + self._poll_interval())
+
+    @callback
+    def _schedule_poll(self):
+        if not self._remove or self._closed:
+            return
+        due = self._next_poll()
+        if due == self._scheduled and self._cancel_poll is not None:
+            return
+        if self._cancel_poll:
+            self._cancel_poll()
+            self._cancel_poll = None
+        self._scheduled = due
+        if due is not None:
+            delay = max(0.1, due - time.monotonic())
+            if self.cloud_status == "rate_limited":
+                delay = min(delay, 30)  # Expire stale readings without contacting the server.
+            self._cancel_poll = async_call_later(self.hass, delay, self._timer_fired)
+
+    async def _timer_fired(self, now):
+        self._scheduled = self._cancel_poll = None
+        try:
+            await self._tick(now)
+        except Exception:
+            # Never retry an unexpected failure in a tight loop.
+            self._checks.clear()
+            self._cloud_error(CloudError("cannot_connect"))
+            raise
+        finally:
+            self._schedule_poll()
 
     def printer_traffic(self, pid, *, breakdown=False):
         stats = self._traffic.get(pid) or PrinterTraffic()
@@ -417,6 +570,7 @@ class Runtime:
             "mqtt_status": self.mqtt_status,
             "mqtt_ready": self.mqtt_status == "ready",
             "last_cloud_success": self.last_cloud_success,
+            "cloud_poll_interval": self._poll_interval(),
             "mqtt_retry_at": self.mqtt_retry_at,
             **self.last_problem,
         }
@@ -428,14 +582,14 @@ class Runtime:
         return {key: value for key, value in details.items() if value is not None}
 
     async def _tick(self, now):
-        if self._closed or self._lock.locked():
-            return
-        due = self._next_poll()
-        if due is None or time.monotonic() < due:
-            if self.cloud_status not in {"connected", "partial"}:
-                self._notify()  # Readings can expire during a long cooldown.
+        if self._closed:
             return
         async with self._lock:
+            due = self._next_poll()
+            if due is None or time.monotonic() < due:
+                if self.cloud_status not in {"connected", "partial"}:
+                    self._notify()  # Readings can expire during a long cooldown.
+                return
             try:
                 await self._sync_account()
             except CloudError as error:
@@ -462,11 +616,23 @@ class Runtime:
                 return
             state = update.get("job_state")
             previous = self.values[pid].get("job_state")
-            if previous and state:
-                if previous.value in TERMINAL and state.value not in TERMINAL:
-                    update = {k: v for k, v in update.items() if not k.startswith("job_")}
-                elif state.value == "preheating" and previous.value in {"printing", "paused"}:
-                    update = {k: v for k, v in update.items() if k != "job_state"}
+            work = _value(update, "work_state")
+            prior_work = _value(self.values[pid], "work_state")
+            if work and work != prior_work and (work == "busy" or prior_work == "busy"):
+                self._confirm(pid)
+            if state and ((state.value in ACTIVE and (not previous or previous.value in TERMINAL)
+                           and pid not in self._busy)
+                          or (state.value in TERMINAL and (not previous or previous.value not in TERMINAL))):
+                self._confirm(pid)
+            if previous and previous.value in TERMINAL and (not state or state.value not in TERMINAL):
+                update = {k: v for k, v in update.items() if not k.startswith("job_")}
+            elif previous and state and state.value == "preheating" and previous.value in {"printing", "paused"}:
+                update = {k: v for k, v in update.items() if k != "job_state"}
+                if previous.value == "paused" or _value(update, "job_phase") not in PREPARATION:
+                    update.pop("job_phase", None)
+            if "job_state" in update and "job_phase" not in update:
+                self.values[pid].pop("job_phase", None)
+                self._recent.get(pid, {}).pop("job_phase", None)
             stats.record(kind, bool(update))
             if not update:
                 self._notify()
@@ -475,6 +641,7 @@ class Runtime:
             if "printer_online" in update and update["printer_online"].value == "off":
                 self.values[pid] = {}
                 self._recent.pop(pid, None)
+                self._details.pop(pid, None)
             self._recent.setdefault(pid, {}).update({
                 key: (self._updates[pid], item) for key, item in update.items()
             })
@@ -493,10 +660,49 @@ class Runtime:
     def current(self, pid):
         if self.cloud_status not in {"connected", "partial"} and time.monotonic() - self._updates.get(pid, -1000) > 180:
             return {}
-        return self.values.get(pid, {})
+        values = self.values.get(pid, {})
+        if self.models.get(pid) != "20030":
+            return values
+        result = values.copy()
+        for key in DRYING_KEYS:
+            if (recent := self._recent.get(pid, {}).get(key)) and values.get(key) is recent[1]:
+                stamp, dry = recent
+                result[key] = dry.elapsed(time.monotonic() - stamp)
+        return result
+
+    @callback
+    def _schedule_drying(self):
+        """Refresh only local displays at minute boundaries, never poll a printer."""
+        now = time.monotonic()
+        due = None
+        for pid, recent in self._recent.items():
+            if self.models.get(pid) != "20030" or _value(self.values.get(pid, {}), "printer_online") != "on":
+                continue
+            for key in DRYING_KEYS:
+                if key not in recent:
+                    continue
+                stamp, dry = recent[key]
+                if dry.active and dry.remaining and now < stamp + dry.remaining * 60:
+                    tick = stamp + ((now - stamp) // 60 + 1) * 60
+                    due = tick if due is None else min(due, tick)
+        if due == self._drying_due:
+            return
+        if self._cancel_drying:
+            self._cancel_drying()
+            self._cancel_drying = None
+        self._drying_due = due
+        if due is not None:
+            self._cancel_drying = async_call_later(self.hass, max(0.1, due - now), self._drying_tick)
+
+    @callback
+    def _drying_tick(self, now):
+        self._drying_due = self._cancel_drying = None
+        self._notify()
 
     @callback
     def _notify(self):
         if not self._closed:
+            self._schedule_poll()
+            self._schedule_drying()
             for listener in tuple(self.listeners):
                 listener()

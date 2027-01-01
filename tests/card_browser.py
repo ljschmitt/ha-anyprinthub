@@ -43,8 +43,43 @@ def main():
         assert "MQTT · Warte auf Bestätigung" in content
         assert page.locator("img").count() == 0
         assert page.evaluate("document.documentElement.scrollWidth <= 320")
+        page.evaluate("""display("de", "online", {ace_humidity:34,ace_humidity_unit:"%",
+            secondary_ace_temperature:25,secondary_ace_temperature_unit:"°C",
+            secondary_ace_humidity:0,secondary_ace_humidity_unit:"%"})""")
+        assert card.locator("dt", has_text="ACE 1 · Feuchte").locator("+ dd").inner_text() == "34 %"
+        assert card.locator("dt", has_text="ACE 2 · Feuchte").locator("+ dd").inner_text() == "0 %"
+        assert page.evaluate("document.documentElement.scrollWidth <= 320")
+        page.evaluate('display("en","online",{secondary_ace_humidity:45,secondary_ace_humidity_unit:"%"})')
+        assert "ACE 2 · Humidity" in card.inner_text() and "ACE 1" not in card.inner_text()
+        page.evaluate("""display("de","online",{dry_status_is_drying:true,dry_status_target_temperature:50,
+            dry_status_remaining_time:474,secondary_dry_status_is_drying:false,
+            secondary_dry_status_target_temperature:42,secondary_dry_status_remaining_time:10})""")
+        boxes = card.locator(".drying")
+        assert boxes.count() == 2
+        assert all(t in boxes.first.inner_text() for t in
+                   ("ACE 1 · Trocknung", "Aktiv", "Solltemperatur", "50 °C", "Restlaufzeit", "7 h 54 min"))
+        assert "ACE 2 · Trocknung" in boxes.last.inner_text() and "Aus" in boxes.last.inner_text()
+        assert not boxes.last.locator("dd").count() and not boxes.locator("button").count()
+        assert page.evaluate("document.documentElement.scrollWidth <= 320")
+        page.evaluate("""display("en","online",{secondary_dry_status_is_drying:true,
+            secondary_dry_status_remaining_time:0})""")
+        assert boxes.count() == 1
+        assert all(t in boxes.first.inner_text() for t in
+                   ("ACE 2 · Drying", "Active", "Target temperature", "—", "Time remaining", "0 min"))
+        page.evaluate('display("de","online",{dry_status_is_drying:"unknown",dry_status_remaining_time:3})')
+        assert not boxes.count()
         page.locator("summary").click()
         page.wait_for_function("() => card.shadowRoot.querySelector('details').open")
+        page.evaluate("""display("de","online",{job_state:"preheating",job_phase:"auto_leveling",
+            progress:0,cloud_poll_interval:30,nozzle_temperature:143,nozzle_temperature_unit:"°C",
+            target_nozzle_temperature:215,target_nozzle_temperature_unit:"°C"})""")
+        content = card.inner_text()
+        assert all(t in content for t in ("Automatische Nivellierung", "0 %", "143 → 215 °C", "30 s"))
+        assert "Vorheizen" not in content and page.evaluate("document.documentElement.scrollWidth <= 320")
+        page.evaluate('display("en","online",{job_state:"preheating",job_phase:"hotbed_heating"})')
+        assert "Heating bed" in card.inner_text() and "Preheating" not in card.inner_text()
+        page.evaluate('display("de","online",{job_phase:"nozzle_heating"})')
+        assert "Düse aufheizen" in card.inner_text()
         page.evaluate("""display("de", "offline", {
             cloud_status:"rate_limited", mqtt_status:"timeout",
             last_cloud_success:"2026-01-02T10:00:00Z", last_mqtt_report:"invalid",
@@ -75,10 +110,13 @@ def main():
         assert "CA prüfen" not in content
         assert page.evaluate("document.documentElement.scrollWidth <= 320")
         page.locator("summary").click()
-        page.evaluate('display("de","offline",{progress:95,work_state:"busy",ace_humidity:31,mqtt_status:"disconnected"})')
+        page.evaluate("""display("de","offline",{progress:95,work_state:"busy",ace_humidity:31,secondary_ace_humidity:32,
+            dry_status_is_drying:true,secondary_dry_status_is_drying:false,
+            job_phase:"nozzle_heating",mqtt_status:"disconnected"})""")
         content = card.inner_text()
         assert "Offline" in content and "MQTT · getrennt" in content
-        assert all(text not in content for text in ["NaN", "invalid duration", "95", "31", "Beschäftigt"])
+        assert "ACE" not in content
+        assert all(text not in content for text in ["NaN", "invalid duration", "95", "31", "Beschäftigt", "Düse aufheizen"])
         page.evaluate("""() => {
           const editor = card.constructor.getConfigElement();
           document.body.append(editor);

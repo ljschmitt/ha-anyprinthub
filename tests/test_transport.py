@@ -14,7 +14,7 @@ import aiohttp
 from custom_components.anyprinthub.cloud import Application, Cloud, CloudError
 from custom_components.anyprinthub.mqtt import Broker, make_client, routes
 from custom_components.anyprinthub.snapshot import project
-from custom_components.anyprinthub.telemetry import job_readings, readings, report
+from custom_components.anyprinthub.telemetry import PREPARATION, job_readings, readings, report
 
 
 def response(payload, status=200, retry=None):
@@ -361,6 +361,23 @@ class ReadingTests(unittest.TestCase):
             values = report({"type": "print", "state": state, "data": data}, "20030")
             self.assertEqual(values["job_state"].value, expected)
 
+    def test_detailed_phases_and_targets(self):
+        data = {"settings": {"target_hotbed_temp": 60, "target_nozzle_temp": 210}, "progress": 0}
+        for phase in PREPARATION:
+            values = report({"type": "print", "state": phase, "data": data}, "20030")
+            _, attrs = project({**readings({"device_status": 1}, "20030"), **values})
+            self.assertEqual(attrs["job_state"], "preheating")
+            self.assertEqual(attrs["job_phase"], phase)
+            self.assertEqual(attrs["target_bed_temperature"], 60)
+            self.assertEqual(attrs["target_nozzle_temperature"], 210)
+            self.assertEqual(attrs["progress"], 0)
+        for name, phase in (("resumed", "printing"), ("stoped", "cancelled"),
+                            ("levelling", "leveling"), ("resuming", "resuming"),
+                            ("pausing", "pausing"), ("stopping", "stopping")):
+            self.assertEqual(report({"type": "print", "state": name}, "20030")["job_phase"].value, phase)
+        self.assertNotIn("job_phase", report({"type": "print", "state": "unrecognized"}, "20030"))
+        self.assertEqual(job_readings({"print_status": 9}, "20030")["job_phase"].value, "leveling")
+
     def test_kobra_x_rack_is_not_an_ace(self):
         data = readings({"device_status": 1, "multi_color_box": [
             {"id": -1, "temp": 99}, {"id": 0, "model_id": 40001, "temp": 25},
@@ -370,6 +387,72 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(attrs["ace_temperature"], 25)
         self.assertEqual(attrs["secondary_ace_humidity"], 0)
         self.assertNotIn("ace_humidity", attrs)
+
+    def test_partial_ace_reports_use_box_id_not_list_position(self):
+        primary = {"id": 0, "temp": 21, "model_id": 40001, "humidity": 70}
+        secondary = {"id": "1", "temp": 26, "model_id": "40002", "humidity": 0}
+        for model in ("20021", "20030"):
+            full = readings({"device_status": 1, "multi_color_box": [secondary, primary]}, model)
+            for partial in (secondary, [secondary], [{"id": -1, "temp": 99}, secondary]):
+                update = report({"type": "multiColorBox", "action": "getInfo", "state": "success",
+                                 "data": {"multi_color_box": partial}}, model)
+                self.assertEqual(set(update), {"secondary_ace_current_temperature", "secondary_ace_humidity"})
+            _, attrs = project(full)
+            self.assertEqual(attrs["ace_temperature"], 21)
+            self.assertEqual(attrs["secondary_ace_temperature"], 26)
+            self.assertEqual(attrs["secondary_ace_humidity"], 0)
+            self.assertNotIn("ace_humidity", attrs)
+
+    def test_ambiguous_boxes_do_not_replace_known_readings(self):
+        for invalid in (-1, 2, 0.5, None, False, "invalid", [], {}):
+            self.assertFalse(readings({"multi_color_box": {"id": invalid, "temp": 99}}, "20030"))
+        boxes = [{"id": 0, "temp": 25}, {"id": "0", "temp": 99}, {"id": 1, "temp": 28}]
+        self.assertEqual(set(readings({"multi_color_box": boxes}, "20021")), {"secondary_ace_current_temperature"})
+        self.assertFalse(report({"data": {"multi_color_box": {"temp": 90}}}, "20030"))
+        self.assertFalse(readings({"multi_color_box": [{"id": -1}, {"temp": 90}]}, "20030"))
+        for invalid in (-1, 101, True, "NaN", "inf", None):
+            box = {"id": 1, "model_id": 40002, "temp": 20, "humidity": invalid}
+            update = report({"data": {"multi_color_box": box}}, "20030")
+            self.assertEqual(set(update), {"secondary_ace_current_temperature"})
+
+    def test_drying_cloud_status_by_box_and_unknown_fields(self):
+        boxes = [
+            {"id": -1, "drying_status": {"status": 1, "target_temp": 90}},
+            {"id": "1", "drying_status": {"status": 0, "target_temp": 40, "remain_time": 10}},
+            {"id": 0, "drying_status": {"status": "1", "target_temp": "50", "remain_time": "474",
+                                       "duration": 28800, "private": "ignored"}},
+        ]
+        data = readings({"device_status": 1, "multi_color_box": boxes}, "20030")
+        _, attrs = project(data)
+        self.assertIs(attrs["dry_status_is_drying"], True)
+        self.assertEqual(attrs["dry_status_remaining_time"], 474)
+        self.assertEqual(attrs["dry_status_remaining_time_unit"], "min")
+        self.assertEqual(attrs["dry_status_target_temperature"], 50)
+        self.assertEqual(attrs["dry_status_target_temperature_unit"], "°C")
+        self.assertIs(attrs["secondary_dry_status_is_drying"], False)
+        self.assertEqual(attrs["secondary_dry_status_remaining_time"], 0)
+        self.assertEqual(attrs["secondary_dry_status_target_temperature"], 0)
+        self.assertNotIn("ignored", str(attrs))
+        for raw in (None, {}, [], {"status": True}, {"status": 2}, {"status": "on"}):
+            self.assertFalse(readings({"multi_color_box": {"drying_status": raw}}, "20021"))
+        for value in (None, -1, True, "NaN", "inf", "unknown"):
+            dry = {"status": 1, "target_temp": value, "remain_time": value}
+            _, attrs = project(readings({"device_status": 1, "multi_color_box": {"drying_status": dry}}, "20021"))
+            self.assertEqual(attrs, {"dry_status_is_drying": True})
+
+    def test_drying_accepts_only_confirmed_mqtt_reports(self):
+        box = {"id": 1, "drying_status": {"status": 1, "remain_time": 8, "target_temp": 50}}
+        msg = {"type": "multiColorBox", "state": "success", "data": {"multi_color_box": [box]}}
+        for action in ("getInfo", "autoUpdateDryStatus", "setDry"):
+            data = report(dict(msg, action=action), "20029")
+            self.assertEqual(set(data), {"secondary_dry_status"})
+            self.assertEqual(data["secondary_dry_status"].remaining, 8)
+            self.assertFalse(report(dict(msg, action=action, state="failed"), "20029"))
+            self.assertFalse(report(dict(msg, action=action, code=500), "20029"))
+        self.assertFalse(report(dict(msg, action="other"), "20030"))
+        self.assertFalse(report(dict(msg, action="getInfo", type="print"), "20030"))
+        box.pop("id")
+        self.assertFalse(report(dict(msg, action="getInfo"), "20030"))
 
     def test_printer_list_and_details(self):
         data = readings({"device_status": 1, "print_count": 65, "parameter": {"curr_nozzle_temp": 22}}, "20030")

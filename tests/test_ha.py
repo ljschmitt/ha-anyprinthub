@@ -20,6 +20,7 @@ from custom_components.anyprinthub.ca_store import CONSENT_VERSION
 from custom_components.anyprinthub.cloud import Application, Cloud, CloudError
 from custom_components.anyprinthub.diagnostics import async_get_config_entry_diagnostics
 from custom_components.anyprinthub.snapshot import Reading
+from custom_components.anyprinthub.telemetry import report
 
 pytest_plugins = ["pytest_homeassistant_custom_component"]
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
@@ -498,6 +499,261 @@ def fixture_entry(hass, account="42"):
     return entry
 
 
+async def test_ace_partial_report_and_cloud_refresh(hass, app):
+    entry = fixture_entry(hass)
+    pid, other = entry.data["printers"]
+    rows = {pid: {"machine_type": 20030, "device_status": 1},
+            other: {"machine_type": 20021, "device_status": 2}}
+    boxes = [{"id": -1, "temp": 99}, {"id": 1, "model_id": 40002, "temp": 21, "humidity": 34},
+             {"id": 0, "model_id": 40002, "temp": 23, "humidity": 40}]
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value=rows),
+        patch.object(Cloud, "info", return_value={"multi_color_box": boxes}),
+        patch.object(Cloud, "hardware", return_value={}),
+        patch.object(Cloud, "control", new_callable=AsyncMock) as send,
+        patch.object(runtime, "time") as clock,
+    ):
+        clock.monotonic.return_value = 100
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        active = entry.runtime_data
+        active._mqtt_event("ready")
+        sensor = next(s.entity_id for s in hass.states.async_all("sensor")
+                      if s.attributes.get("anyprinthub") and s.state == "online")
+
+        def measurements():
+            attrs = hass.states.get(sensor).attributes
+            return tuple(attrs.get(k) for k in ("ace_temperature", "ace_humidity",
+                                                "secondary_ace_temperature", "secondary_ace_humidity"))
+
+        assert measurements() == (23, 40, 21, 34)
+        update = report({"type": "multiColorBox", "action": "getInfo", "state": "success",
+                         "data": {"multi_color_box": [{"id": 1, "model_id": 40002,
+                                                       "temp": 29, "humidity": 0}]}}, "20030")
+        active._mqtt_event("report", pid, update, "multiColorBox")
+        assert measurements() == (23, 40, 29, 0)
+        boxes[2]["temp"] = 24
+        clock.monotonic.return_value = 160
+        await active._tick(None)
+        assert measurements() == (24, 40, 29, 0)
+        # A later report for box 0 must not refresh the timestamps for box 1.
+        first = report({"type": "multiColorBox", "action": "getInfo", "state": "success",
+                        "data": {"multi_color_box": {"id": 0, "temp": 27}}}, "20030")
+        active._mqtt_event("report", pid, first, "multiColorBox")
+        assert measurements() == (27, 40, 29, 0)
+        clock.monotonic.return_value = 220
+        await active._tick(None)
+        assert measurements() == (27, 40, 21, 34)
+        active._mqtt_event("report", pid, update, "multiColorBox")
+        active._mqtt_event("report", pid, {"printer_online": Reading("off")}, "onlineReport")
+        assert measurements() == (None, None, None, None)
+        clock.monotonic.return_value = 280
+        await active._tick(None)
+        assert measurements() == (24, 40, 21, 34)
+        send.assert_not_awaited()
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_kobra_x_drying_tracks_each_box_without_commands(hass, app):
+    entry = fixture_entry(hass)
+    pid, other = entry.data["printers"]
+    rows = {pid: {"machine_type": 20030, "device_status": 1},
+            other: {"machine_type": 20029, "device_status": 2}}
+    boxes = [{"id": -1}, {"id": 0, "drying_status": {"status": 0}},
+             {"id": 1, "drying_status": {"status": 1, "remain_time": 45, "target_temp": 40}}]
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value=rows) as printers,
+        patch.object(Cloud, "info", return_value={"multi_color_box": boxes}) as info,
+        patch.object(Cloud, "hardware", return_value={}),
+        patch.object(Cloud, "control", new_callable=AsyncMock) as send,
+        patch.object(runtime, "async_call_later") as timer,
+        patch.object(runtime, "time") as clock,
+    ):
+        clock.monotonic.return_value = 100
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        active = entry.runtime_data
+        active._mqtt_event("ready")
+        sensor = next(s.entity_id for s in hass.states.async_all("sensor")
+                      if s.attributes.get("anyprinthub") and s.state == "online")
+
+        def attrs():
+            return hass.states.get(sensor).attributes
+
+        def emit(box, status, action="autoUpdateDryStatus"):
+            message = {"type": "multiColorBox", "action": action, "state": "success",
+                       "data": {"multi_color_box": [{"id": box, "drying_status": status}]}}
+            active._mqtt_event("report", pid, report(message, "20030"), "multiColorBox")
+
+        assert attrs()["dry_status_is_drying"] is False
+        assert attrs()["secondary_dry_status_remaining_time"] == 45
+        emit(0, {"status": 1, "duration": 28800, "remain_time": 3, "target_temp": 50})
+        assert attrs()["dry_status_is_drying"] is True
+        assert attrs()["dry_status_target_temperature"] == 50
+        assert attrs()["dry_status_remaining_time"] == 3
+        assert timer.call_args.args[1:] == (60, active._drying_tick)
+        clock.monotonic.return_value = 160
+        timer.call_args.args[2](None)
+        assert attrs()["dry_status_remaining_time"] == 2
+        assert printers.await_count == info.await_count == 1
+        await active._tick(None)
+        assert attrs()["dry_status_remaining_time"] == 2
+        emit(0, None, "getInfo")
+        assert attrs()["dry_status_remaining_time"] == 2
+        emit(1, {"status": 1, "target_temp": 46, "remain_time": 8}, "getInfo")
+        assert attrs()["secondary_dry_status_target_temperature"] == 46
+        clock.monotonic.return_value = 220
+        await active._tick(None)
+        assert attrs()["dry_status_remaining_time"] == 1
+        assert attrs()["secondary_dry_status_remaining_time"] == 7
+        emit(1, {"status": 0}, "setDry")
+        assert attrs()["secondary_dry_status_is_drying"] is False
+        assert attrs()["secondary_dry_status_target_temperature"] == 0
+        clock.monotonic.return_value = 280
+        active._drying_tick(None)
+        assert attrs()["dry_status_is_drying"] is False
+        assert attrs()["dry_status_remaining_time"] == 0
+        assert active._cancel_drying is None
+        await active._tick(None)
+        assert attrs()["secondary_dry_status_is_drying"] is False
+        emit(0, {"status": 1, "remain_time": 10})
+        active._mqtt_event("report", pid, {"printer_online": Reading("off")}, "onlineReport")
+        assert not any("dry_status" in key for key in attrs())
+        assert active._cancel_drying is None
+        active._mqtt_event("report", pid, {"printer_online": Reading("on")}, "onlineReport")
+        emit(0, {"status": 1, "remain_time": 10})
+        assert active._cancel_drying is not None
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        assert active._cancel_drying is None
+        send.assert_not_awaited()
+
+
+async def test_dynamic_polling_and_job_transitions(hass, app):
+    entry = fixture_entry(hass)
+    pid, other = entry.data["printers"]
+    rows = {key: {"device_status": 1, "machine_type": 20024} for key in (pid, other)}
+    job = {"id": 7, "print_status": 6, "pause": 0, "progress": 0}
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value=rows) as printers,
+        patch.object(Cloud, "projects", side_effect=lambda _: {pid: job.copy()}) as projects,
+        patch.object(Cloud, "info", return_value={"curr_nozzle_temp": 20}) as info,
+        patch.object(Cloud, "control", new_callable=AsyncMock) as send,
+        patch.object(runtime, "async_call_later") as timer,
+        patch.object(runtime, "time") as clock,
+    ):
+        clock.monotonic.return_value = 100
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        active = entry.runtime_data
+        active._mqtt_event("ready")
+
+        def emit(state):
+            active._mqtt_event("report", pid, report({"type": "print", "state": state}, "20024"))
+
+        async def fire(at):
+            assert active._next_poll() == at
+            clock.monotonic.return_value = at
+            await timer.call_args.args[2](None)
+
+        assert timer.call_args.args[1] == 60
+        projects.assert_not_awaited()
+        active._mqtt_event("report", pid, {"work_state": Reading("free")})
+        assert active._next_poll() == 160
+        clock.monotonic.return_value = 110
+        active._mqtt_event("report", pid, {"work_state": Reading("busy")})
+        assert timer.call_args.args[1] == 5 and "job_state" not in active.current(pid)
+        clock.monotonic.return_value = 112
+        active._mqtt_event("report", pid, {"work_state": Reading("busy")})
+        active._mqtt_event("report", other, {"curr_nozzle_temp": Reading("25", "°C")})
+        emit("hotbed_heating")
+        emit("auto_leveling")
+        await active._tick(None)
+        assert printers.await_count == 1
+        rows[pid]["is_printing"] = 2
+        await fire(115)
+        assert active.current(pid)["job_phase"].value == "auto_leveling"
+        assert active.current(other)["curr_nozzle_temp"].value == "25"
+        assert timer.call_args.args[1] == 30
+        assert (await async_get_config_entry_diagnostics(hass, entry))["cloud_poll_interval"] == 30
+        assert any(s.attributes.get("job_phase") == "auto_leveling" for s in hass.states.async_all("sensor"))
+        job["print_status"] = 1
+        await fire(145)
+        assert [c.args[0] for c in info.await_args_list] == [pid, other, pid, pid]
+        assert active.current(pid)["job_phase"].value == "printing"
+        emit("paused")
+        job["pause"] = 1
+        await fire(205)
+        assert active._poll_interval() == 60
+        emit("resumed")
+        job["pause"] = 0
+        assert active._next_poll() == 235
+        clock.monotonic.return_value = 209
+        emit("canceled")
+        await fire(214)  # Cloud still lists the old print.
+        assert active.current(pid)["job_state"].value == "cancelled"
+        assert active._poll_interval() == 60
+        job["id"] = 8
+        await fire(274)
+        assert active.current(pid)["job_phase"].value == "printing"
+        await fire(279)
+        rows[pid]["device_status"] = 2
+        await fire(309)
+        assert active.current(pid) == {"printer_online": Reading("off")}
+        await fire(314)
+        assert active._next_poll() == 374
+        send.assert_not_awaited()
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_report_during_other_printer_request_and_cooldown(hass, app):
+    entry = fixture_entry(hass)
+    pid, other = entry.data["printers"]
+    rows = {key: {"device_status": 1, "machine_type": 20024} for key in (pid, other)}
+    rows[pid]["is_printing"] = 2
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value=rows) as printers,
+        patch.object(Cloud, "projects", return_value={pid: {"id": 1, "print_status": 1}}),
+        patch.object(Cloud, "info", return_value={}) as info,
+        patch.object(Cloud, "control", new_callable=AsyncMock) as send,
+        patch.object(runtime, "async_call_later"),
+        patch.object(runtime, "time") as clock,
+        patch("custom_components.anyprinthub.time", clock),
+    ):
+        clock.monotonic.return_value = 100
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        active = entry.runtime_data
+        active._mqtt_event("ready")
+
+        async def detail(key):
+            if key == other:
+                clock.monotonic.return_value = 161
+                active._mqtt_event("report", pid, report({"type": "print", "state": "finished",
+                                                        "data": {"progress": 100}}, "20024"))
+            return {}
+
+        info.side_effect = detail
+        clock.monotonic.return_value = 160
+        await active._tick(None)
+        assert active.current(pid)["job_phase"].value == "finished"
+        assert active._next_poll() == 166
+        rows[pid]["is_printing"] = 1
+        clock.monotonic.return_value = 166
+        await active._tick(None)
+        assert active.current(pid)["job_progress"].value == "100.0"
+        assert active._next_poll() == 226
+        printers.side_effect = CloudError("rate_limited", 429, retry_at=300)
+        clock.monotonic.return_value = 226
+        await active._tick(None)
+        active._mqtt_event("report", pid, {"work_state": Reading("busy")})
+        assert active._next_poll() == 300
+        clock.monotonic.return_value = 240
+        await active._tick(None)
+        assert printers.await_count == 4
+        send.assert_not_awaited()
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 @pytest.mark.parametrize("stop_first", [True, False])
 async def test_stop_and_unload_release_runtime_once(hass, app, caplog, stop_first):
     entry = fixture_entry(hass)
@@ -508,7 +764,7 @@ async def test_stop_and_unload_release_runtime_once(hass, app, caplog, stop_firs
         patch.object(Cloud, "printers", return_value={"991111": row}),
         patch.object(runtime, "valid_cache", return_value=b"synthetic"),
         patch.object(runtime, "Broker") as broker,
-        patch.object(runtime, "async_track_time_interval") as timer,
+        patch.object(runtime, "async_call_later") as timer,
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         active = entry.runtime_data

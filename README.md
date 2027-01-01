@@ -56,6 +56,16 @@ Die Card wird direkt von der Integration geladen. Nach der ersten Einrichtung de
 
 Pro ausgewähltem Drucker gibt es einen Statussensor mit Messwerten als Attributen. Die Card zeigt gemeldete Temperaturen, ACE-2-Pro-Feuchte, Druckfortschritt und Statistik, soweit verfügbar. Cloud- und MQTT-Status werden getrennt angezeigt. MQTT gilt erst nach Bestätigung aller Abonnements als bereit. Im Offline-Zustand werden Messwerte ausgeblendet.
 
+Die Card zeigt Temperatur und unterstützte Feuchtewerte getrennt für ACE 1 (Box-ID 0) und ACE 2 (Box-ID 1). Beim Cloud-Abgleich haben neue MQTT-Messwerte je Box zwei Minuten lang Vorrang. MQTT-Berichte ohne eindeutige Box-ID ändern die ACE-Werte nicht.
+
+Meldet eine Box ihren Trocknungsstatus, zeigt die Card **Aktiv** oder **Aus**. Bei laufender Trocknung erscheinen Solltemperatur und Restlaufzeit. Ein Strich kennzeichnet fehlende Angaben. Beim Kobra X zählt HA eine positive, per MQTT gemeldete Restlaufzeit lokal in Minuten herunter. Die Anzeige ist eine Schätzung bis zum nächsten Bericht. Andere Modelle zeigen die gemeldete Restzeit. Die Anzeige sendet keine Druckerbefehle.
+
+Der Statussensor liefert `dry_status_is_drying` als Wahrheitswert, `dry_status_target_temperature` in °C und `dry_status_remaining_time` in Minuten. Für die zweite Box steht jeweils `secondary_` vor dem Namen. Im Zustand **Aus** sind beide Zahlen null. Ohne Statusmeldung oder bei einem Offline-Drucker entfallen die Trocknungsattribute.
+
+Die Card zeigt die gemeldete Druckphase über dem Fortschritt, auch bei 0 %. Über MQTT kann sie beispielsweise zwischen dem Aufheizen von Bett und Düse, der automatischen Nivellierung und der Z-Offset-Kalibrierung unterscheiden. Bei verfügbarem Heizsollwert erscheint die Temperatur als Ist → Soll. Das Attribut `job_phase` enthält den einzelnen Schritt. `job_state` bleibt der übergeordnete Zustand für Automationen. Ohne passende Meldung sind kurze Phasen zwischen zwei Cloud-Abrufen möglicherweise nicht sichtbar.
+
+HA ruft die Druckerliste pro Konto nach 60 Sekunden erneut ab. Während Vorbereitung oder Druck verkürzt sich die Wartezeit auf 30 Sekunden. Pausierte und untätige Drucker benötigen regulär nur einmal pro Minute Details, für Offline-Geräte entfällt der Detailabruf. Bei Start, Ende, Abbruch oder einem Wechsel zwischen Leerlauf und Beschäftigung folgt nach etwa 5 Sekunden eine gemeinsame Kontrollabfrage. MQTT-Berichte erscheinen sofort. Die Verbindungsdiagnose zeigt das reguläre Konto-Intervall und den nächsten Abruf. Alle automatischen Abfragen lesen Cloud-Daten und lösen keine Druckerbefehle aus.
+
 ### Drucksteuerung in der Alpha
 
 Pro Drucker gibt es drei **standardmäßig deaktivierte** HA-Tasten für Pause, Fortsetzen und Abbrechen. Nach dem Aktivieren kann ein Tastendruck einen realen Auftrag verändern oder abbrechen. Nur in einer beaufsichtigten Testumgebung verwenden. V2 gleicht Gerät, Auftrag und Zustand vor jedem Befehl erneut ab. Bei einem Fehler wird der Befehl nicht wiederholt. Prüfe den tatsächlichen Zustand am Drucker. Getestet wurden simulierte Cloud-Antworten. Druckstart, ACE-Steuerung, Platten- und Düsenwechsel, Kamera und ein separates Panel bleiben Entwicklungsziele.
@@ -68,7 +78,7 @@ Pro Drucker gibt es drei **standardmäßig deaktivierte** HA-Tasten für Pause, 
 
 Die Card zeigt `status/workReport` als **Leerlauf** oder **Beschäftigt**, wenn der Drucker online ist und kein konkreter Auftragsstatus angezeigt wird. Dieser Betriebszustand allein bestätigt keinen Druckauftrag. Die Diagnose sendet keine Druckerbefehle.
 
-Bei einer Server-Wartezeit behält HA die Sitzung und berücksichtigt `Retry-After` sowie Drosselungshinweise in JSON-Antworten. Die Sperre gilt für den betroffenen Eintrag, übersteht das Neuladen und endet spätestens mit dem HA-Neustart. Die Card zeigt den frühesten nächsten Abruf. HA prüft alle 30 Sekunden, ob er fällig ist. Bei MQTT-Abbruch greift die Cloud-Abfrage unter Beachtung dieser Wartezeit. Nach einer MQTT-Ablehnung oder einem Zertifikatsfehler gibt es keinen automatischen MQTT-Neuversuch.
+Bei einer Server-Wartezeit behält HA die Sitzung und berücksichtigt `Retry-After` sowie Drosselungshinweise in JSON-Antworten. Die Sperre gilt für den betroffenen Eintrag, übersteht das Neuladen und endet spätestens mit dem HA-Neustart. Die Card zeigt den frühesten nächsten Abruf. Die Wartezeit gilt auch für Kontrollabfragen. Bei MQTT-Abbruch greift die Cloud-Abfrage unter Beachtung dieser Wartezeit. Nach einer MQTT-Ablehnung oder einem Zertifikatsfehler gibt es keinen automatischen MQTT-Neuversuch.
 
 Über das Menü des AnyPrintHub-Eintrags in **Einstellungen → Geräte & Dienste** kannst du die Diagnose herunterladen. Der AnyPrintHub-Teil enthält feste Zustands- und Fehlerkategorien, Zeitpunkte in UTC, gegebenenfalls HTTP- und MQTT-Codes sowie Berichtszeiten in der Reihenfolge der Druckerauswahl. HA ergänzt eigene Systeminformationen und verwendet die Eintragskennung im Dateinamen. Prüfe Datei und Dateinamen vor einer Weitergabe.
 

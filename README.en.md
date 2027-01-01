@@ -54,6 +54,16 @@ The integration loads its own card. Refresh the browser after the first setup. S
 
 Each selected printer has a status sensor with readings as attributes. The card displays reported temperatures, ACE 2 Pro humidity, progress and statistics where available. Cloud and MQTT are shown separately. MQTT is ready only after all subscriptions are acknowledged. Offline printers hide readings.
 
+The card shows temperature and supported humidity readings separately for ACE 1 (box ID 0) and ACE 2 (box ID 1). During cloud refresh, each MQTT reading takes priority for two minutes. MQTT reports without an unambiguous box ID leave ACE readings unchanged.
+
+When a box reports its drying status, the card shows **Active** or **Off**. While drying, it displays target temperature and time remaining. A dash indicates missing details. For Kobra X, HA counts down a positive remaining time received over MQTT in one-minute steps. This is an estimate until the next report. Other models show the reported time. The display sends no printer commands.
+
+The status sensor exposes `dry_status_is_drying` as a boolean, `dry_status_target_temperature` in °C and `dry_status_remaining_time` in minutes. The second box uses the prefix `secondary_`. Both numbers are zero when drying is **Off**. Drying attributes are omitted when no status is available or the printer is offline.
+
+The card shows the reported phase above the progress bar, even at 0%. MQTT reports can distinguish bed and nozzle heating, automatic leveling and Z offset calibration. When a heating target is available, the card shows current → target temperature. The `job_phase` attribute identifies the step while `job_state` keeps the broader state for automations. Without a matching report, brief phases between cloud checks may go unseen.
+
+HA checks the printer list again after 60 seconds per account, or 30 seconds during preparation and printing. Idle and paused printers normally need details once a minute. Offline printers skip the detail request. A print start, finish, cancellation or transition between idle and busy schedules a shared follow-up after about 5 seconds. MQTT reports update the card immediately. Connection diagnostics show the regular account interval and the next check. Automatic checks read cloud data without sending printer commands.
+
 ### Alpha print controls
 
 Three HA buttons per printer provide pause, resume and cancel. They are **disabled by default**. Once enabled, pressing one can change or cancel a real print. Use only in a supervised test environment. V2 checks printer identity, project and state again before sending an order. Failed orders are never retried automatically. Check the actual state on the printer. Tests use simulated cloud responses. Print start, ACE controls, plate and nozzle selection, cameras and a separate panel remain planned.
@@ -66,7 +76,7 @@ Expand **Connection diagnostics** at the bottom of the card. Times use the brows
 
 The card shows `status/workReport` as **Idle** or **Busy** while the printer is online and no specific job status is displayed. This device state alone does not confirm a print job. Diagnostics send no printer commands.
 
-HA retains the session during throttling and respects both `Retry-After` and JSON rate-limit responses. The affected entry's cooldown survives a reload but resets on HA restart. The card shows the earliest next cloud check. HA checks every 30 seconds whether polling is due. Cloud fallback after MQTT disconnection respects the same cooldown. Broker refusal or certificate failure stops automatic MQTT retries.
+HA retains the session during throttling and respects both `Retry-After` and JSON rate-limit responses. The affected entry's cooldown survives a reload but resets on HA restart. The card shows the earliest next cloud check. The cooldown also applies to follow-up checks. Cloud fallback after MQTT disconnection respects the same cooldown. Broker refusal or certificate failure stops automatic MQTT retries.
 
 Download diagnostics from the AnyPrintHub entry menu in **Settings → Devices & services**. The AnyPrintHub section contains fixed status and error categories, UTC times, available HTTP and MQTT codes and report times in printer selection order. HA adds system information and uses the entry identifier in the filename. Review both before sharing.
 
