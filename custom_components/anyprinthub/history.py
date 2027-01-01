@@ -289,6 +289,14 @@ class History:
         finally:
             self.schedule(900)
 
+    async def statistics(self, pid):
+        from homeassistant.util import dt as dt_util
+
+        try:
+            return await self._db(archive.statistics, self.scopes[pid], dt_util.now().tzinfo)
+        except (OSError, sqlite3.Error, ValueError, TypeError):
+            raise CloudError() from None
+
     async def read(self, pid, page):
         try:
             data = await self._db(archive.page, self.scopes[pid], page)

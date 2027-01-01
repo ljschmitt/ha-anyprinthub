@@ -50,6 +50,15 @@ Startup only checks the local cache. Revisit options if it is missing or damaged
 
 ## Dashboard
 
+Open **AnyPrintHub** in the HA sidebar. One dashboard is registered automatically across configured accounts. Reload the page if the entry is missing after an update. Navigation moves to the bottom on small screens. The panel follows HA light and dark mode.
+
+- **Overview** shows accessible printers, status, reported temperatures and progress. Kobra 3 and Kobra X product illustrations were generated with AI using the V1 images as references. Color dots and slot details reflect the actual reported materials.
+- **Printer** opens readings, controls and preview. Only **Start live view** starts the camera. Use the selector at the top to switch printers. Switching closes the current view and discards file selections.
+- **Spools** shows FDM materials, colors, remaining amounts and inventory. Under **Files**, drop G-code or tap to choose it. Spool management, the file manager and native cameras require administrator rights. Listing local printer or USB directories requires confirmation.
+- **Statistics** uses the selected printer’s local history. Success rate covers all completed jobs including cancellations and failures. The monthly chart ends with the most recent dated job. Missing duration and weight are excluded. The admin cost summary covers recorded spool usage across the current account.
+
+### Card for custom dashboards
+
 The integration loads its own card. Refresh the browser after the first setup. Select **Add card → AnyPrintHub** and choose the printer in the editor. No extra package or manual resource registration is needed. Existing cards from other integrations remain unchanged.
 
 Each selected printer has a status sensor with readings as attributes. The card displays reported temperatures, ACE 2 Pro humidity, progress and statistics where available. Cloud and MQTT are shown separately. MQTT is ready only after all subscriptions are acknowledged. Offline printers hide readings.
@@ -173,7 +182,7 @@ Open **Files → Cloud** and select or drop a print-ready `.gcode` or `.gcode.gz
 
 ### Alpha print controls
 
-Three HA buttons per printer provide pause, resume and cancel. They are **disabled by default**. Once enabled, pressing one can change or cancel a real print. Use only in a supervised test environment. V2 checks printer identity, project and state again before sending an order. Failed orders are never retried automatically. Check the actual state on the printer. Tests use simulated cloud responses. Native camera hardware validation and a separate panel remain pending.
+Three HA buttons per printer provide pause, resume and cancel. They are **disabled by default**. Once enabled, pressing one can change or cancel a real print. Use only in a supervised test environment. V2 checks printer identity, project and state again before sending an order. Failed orders are never retried automatically. Check the actual state on the printer. Tests use simulated cloud responses. Native camera hardware validation remains pending.
 
 ### Connection diagnostics
 

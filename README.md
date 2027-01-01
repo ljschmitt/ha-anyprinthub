@@ -52,6 +52,15 @@ Der Start prüft nur den Cache. Bei fehlender oder beschädigter CA die Optionen
 
 ## Dashboard
 
+Öffne **AnyPrintHub** in der HA-Seitenleiste. Die Integration registriert automatisch ein gemeinsames Dashboard für alle eingerichteten Konten. Falls es nach dem Update fehlt, lade die Seite neu. Die Navigation sitzt auf kleinen Bildschirmen unten und übernimmt den Hell- oder Dunkelmodus von HA.
+
+- **Übersicht** zeigt die für dich sichtbaren Drucker mit Status, gemeldeten Temperaturen und Fortschritt. Die Modellbilder von Kobra 3 und Kobra X sind KI-Illustrationen nach den V1-Vorlagen. Die Farbpunkte und die Slotanzeige geben die tatsächlich gemeldete Belegung wieder.
+- **Drucker** öffnet die Detailansicht mit Messwerten, Bedienelementen und Vorschau. Die Kamera startet erst nach einem eigenen Klick auf **Livebild starten**. Oben wechselst du den Drucker. Ein Wechsel schließt offene Ansichten und verwirft die aktuelle Dateiauswahl.
+- **Spulen** zeigt bei FDM-Druckern Material, Farben, Restmengen und Bestand. Ziehe unter **Dateien** G-Code in die Ablage oder tippe sie an. Für Spulenverwaltung, Dateimanager und native Kamera sind Adminrechte erforderlich. Eine Ordnerabfrage auf Drucker oder USB benötigt eine Bestätigung.
+- **Statistik** wertet den lokalen Verlauf des gewählten Druckers aus. Die Erfolgsquote umfasst alle abgeschlossenen Aufträge einschließlich Abbrüchen und Fehlern. Der Monatsvergleich endet mit dem letzten datierten Auftrag. Fehlende Zeit- und Gewichtsdaten bleiben unberücksichtigt. Die Kostenübersicht für Admins verwendet die gebuchten Spulenmengen aller Drucker des aktuellen Kontos.
+
+### Card für eigene Dashboards
+
 Die Card wird direkt von der Integration geladen. Nach der ersten Einrichtung den Browser neu laden. Im Dashboard **Karte hinzufügen → AnyPrintHub** auswählen und den Drucker im Editor festlegen. Es ist kein zusätzliches Paket und kein manueller Ressourceneintrag erforderlich. Bestehende Karten anderer Integrationen bleiben unverändert.
 
 Pro ausgewähltem Drucker gibt es einen Statussensor mit Messwerten als Attributen. Die Card zeigt gemeldete Temperaturen, ACE-2-Pro-Feuchte, Druckfortschritt und Statistik, soweit verfügbar. Cloud- und MQTT-Status werden getrennt angezeigt. MQTT gilt erst nach Bestätigung aller Abonnements als bereit. Im Offline-Zustand werden Messwerte ausgeblendet.
@@ -175,7 +184,7 @@ Start ist auf bekannte FDM-Modelle und druckfertige G-Code-Formate begrenzt. Ger
 
 ### Drucksteuerung in der Alpha
 
-Pro Drucker gibt es drei **standardmäßig deaktivierte** HA-Tasten für Pause, Fortsetzen und Abbrechen. Nach dem Aktivieren kann ein Tastendruck einen realen Auftrag verändern oder abbrechen. Nur in einer beaufsichtigten Testumgebung verwenden. V2 gleicht Gerät, Auftrag und Zustand vor jedem Befehl erneut ab. Bei einem Fehler wird der Befehl nicht wiederholt. Prüfe den tatsächlichen Zustand am Drucker. Getestet wurden simulierte Cloud-Antworten. Die Geräteabnahme der nativen Kamerasitzungen und das separate Panel stehen noch aus.
+Pro Drucker gibt es drei **standardmäßig deaktivierte** HA-Tasten für Pause, Fortsetzen und Abbrechen. Nach dem Aktivieren kann ein Tastendruck einen realen Auftrag verändern oder abbrechen. Nur in einer beaufsichtigten Testumgebung verwenden. V2 gleicht Gerät, Auftrag und Zustand vor jedem Befehl erneut ab. Bei einem Fehler wird der Befehl nicht wiederholt. Prüfe den tatsächlichen Zustand am Drucker. Getestet wurden simulierte Cloud-Antworten. Die Geräteabnahme der nativen Kamerasitzungen steht noch aus.
 
 ### Verbindungsdiagnose
 

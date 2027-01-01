@@ -141,6 +141,10 @@ async def test_failed_then_valid_login_and_cloud_only(hass, app):
         await hass.async_block_till_done()
         assert identify.await_count == 2
         assert hass.data[DOMAIN]["card_registered"]
+        assert frontend.async_panel_exists(hass, DOMAIN)
+        panel = hass.data[frontend.DATA_PANELS][DOMAIN]
+        assert panel.config["_panel_custom"]["module_url"] == "/anyprinthub-static/panel.js"
+        assert not panel.require_admin
         modules = hass.data[frontend.DATA_EXTRA_MODULE_URL]
         assert list(modules.urls).count("/anyprinthub-static/anyprinthub-card.js") == 1
         active = entry.runtime_data
@@ -148,6 +152,7 @@ async def test_failed_then_valid_login_and_cloud_only(hass, app):
         await hass.async_block_till_done()
         assert not active.listeners
         assert not hasattr(entry, "runtime_data")
+        assert not frontend.async_panel_exists(hass, DOMAIN)
         broker.assert_not_called()
         download.assert_not_called()
 
@@ -1341,6 +1346,25 @@ async def test_device_profiles_resin_firmware_and_reappearing_accessories(hass, 
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 
+async def test_panel_multiple_accounts_and_collision(hass, app):
+    from custom_components.anyprinthub.frontend import register_panel, remove_panel
+    first = fixture_entry(hass)
+    second = fixture_entry(hass, "43")
+    hass.data.setdefault(DOMAIN, {})["card_lock"] = asyncio.Lock()
+    frontend.async_register_built_in_panel(hass, "other", frontend_url_path=DOMAIN)
+    panels = hass.data[frontend.DATA_PANELS]
+    original = panels[DOMAIN]
+    await asyncio.gather(register_panel(hass, first), register_panel(hass, second))
+    path = "anyprinthub-dashboard"
+    assert panels[path].sidebar_title == "AnyPrintHub"
+    assert panels[path].config["_panel_custom"]["name"] == "anyprinthub-panel"
+    remove_panel(hass, first)
+    assert path in panels
+    remove_panel(hass, second)
+    assert path not in panels and panels[DOMAIN] is original
+    frontend.async_remove_panel(hass, DOMAIN)
+
+
 async def test_history_and_image_lifecycle(hass, app, hass_ws_client):
     from io import BytesIO
     from unittest.mock import MagicMock
@@ -1415,6 +1439,15 @@ async def test_history_and_image_lifecycle(hass, app, hass_ws_client):
                 assert msg["result"] == {"jobs": [{"name": "cube.gcode", "result": "finished", "minutes": 15,
                                                     "amount": 7, "unit": "g", "estimated": False}], "more": False,
                                          "total": None, "saved": 1, "sync": "ready"}
+        for seq, target, valid in ((4, image, False), (5, status, True)):
+            await client.send_json({"id": seq, "type": "anyprinthub/history", "entity_id": target, "statistics": True})
+            msg = await client.receive_json()
+            assert msg["success"] is valid
+            if valid:
+                stats = msg["result"]
+                assert stats["totals"]["grams"] == 7 and stats["totals"]["timed"] == 1
+                assert stats["results"] == {"finished": 1, "failed": 0, "cancelled": 0}
+                assert stats["months"] == [] and "cube.gcode" not in str(stats)
         pages.assert_awaited_once_with(1)
         job.update(id=14, img=None)
         await poll()

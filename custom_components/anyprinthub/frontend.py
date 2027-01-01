@@ -8,7 +8,7 @@ import aiohttp
 import voluptuous as vol
 from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.components import frontend, websocket_api
+from homeassistant.components import frontend, panel_custom, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.helpers import config_validation as cv, entity_registry as er
 
@@ -29,7 +29,7 @@ async def register_card(hass):
         await hass.http.async_register_static_paths([
             StaticPathConfig(URL, str(path), cache_headers=False),
             *(StaticPathConfig("/anyprinthub-static/" + name, str(path.with_name(name)), cache_headers=False)
-              for name in ("viewer.js", "agora-4.24.4.js")),
+              for name in ("panel.js", "viewer.js", "agora-4.24.4.js", "kobra-3.webp", "kobra-x.webp")),
             StaticPathConfig(HARDWARE_IMAGE, str(path.with_name("hardware.webp")), cache_headers=False),
         ])
         hass.http.register_view(UploadView())
@@ -41,6 +41,36 @@ async def register_card(hass):
         websocket_api.async_register_command(hass, websocket_ace)
         websocket_api.async_register_command(hass, websocket_hardware)
         shared["card_registered"] = True
+
+
+async def register_panel(hass, entry):
+    """One local sidebar entry across accounts. Leave unrelated panels alone."""
+    shared = hass.data[DOMAIN]
+    async with shared["card_lock"]:
+        owners = shared.setdefault("panel_entries", set())
+        if not owners:
+            path = DOMAIN
+            if frontend.async_panel_exists(hass, path):
+                path = "anyprinthub-dashboard"
+            if frontend.async_panel_exists(hass, path):
+                return
+            await panel_custom.async_register_panel(
+                hass, webcomponent_name="anyprinthub-panel", frontend_url_path=path,
+                sidebar_title="AnyPrintHub", sidebar_icon="mdi:printer-3d-nozzle",
+                module_url="/anyprinthub-static/panel.js", require_admin=False,
+            )
+            shared["panel"] = hass.data[frontend.DATA_PANELS][path]
+        owners.add(entry.entry_id)
+
+
+def remove_panel(hass, entry):
+    shared = hass.data.get(DOMAIN, {})
+    owners = shared.get("panel_entries", set())
+    owners.discard(entry.entry_id)
+    if not owners and (panel := shared.pop("panel", None)):
+        path = panel.frontend_url_path
+        if hass.data.get(frontend.DATA_PANELS, {}).get(path) is panel:
+            frontend.async_remove_panel(hass, path)
 
 
 def _control_target(hass, connection, msg, *, reading=False):
@@ -236,6 +266,7 @@ async def websocket_ace(hass, connection, msg):
 @websocket_api.websocket_command({
     vol.Required("type"): "anyprinthub/history",
     vol.Required("entity_id"): cv.entity_id,
+    vol.Optional("statistics", default=False): bool,
     vol.Optional("page", default=1): vol.All(int, vol.Range(min=1, max=1000000)),
 })
 @websocket_api.async_response
@@ -257,7 +288,12 @@ async def websocket_history(hass, connection, msg):
         connection.send_error(msg["id"], "not_found", "Printer unavailable")
         return
     try:
-        data = await runtime.history.read(pid, msg["page"])
+        if msg["statistics"]:
+            data = await runtime.history.statistics(pid)
+            if connection.user.is_admin and not runtime.rolls.error:
+                data["account"] = runtime.rolls.totals
+        else:
+            data = await runtime.history.read(pid, msg["page"])
     except CloudError:
         connection.send_error(msg["id"], "unavailable", "History unavailable")
         return

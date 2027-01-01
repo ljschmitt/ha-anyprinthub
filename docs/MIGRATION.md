@@ -151,8 +151,16 @@ Nach dem HA-Neustart wurden Kobra X und Kobra 3 passiv geprüft. Beide meldeten 
 | Geräteverwaltung | Teilweise · pro Konto getrennte HA-Geräte und erneute Auswahl. Modell, Firmware und dynamische Fähigkeiten aus Cloud und vorhandenen MQTT-Berichten. Umbenennung, Druckerwechsel und Bereinigung nicht mehr gewählter Einträge prüfen. |
 | Firmwareberichte | Teilweise · Temperaturen, Lüfter und Auftragsphasen. Einzelne Kalibrierungs- und Filamentschritte werden angezeigt. Detaillierte Kalibrierwerte, OTA, Materialwege, Licht, Eigenschaften und Datei-Quittungen getrennt verarbeiten. Keine erfundenen Zustände bei unbekannten Codes. |
 | Optionen | Teilweise · MQTT und Geräteauswahl. Vier Trocknungsvorgaben in der Card. Diagnoseaufnahme, Debug-Optionen und Card-Konfiguration fehlen. |
-| Dashboard | Teilweise · eingebaute Card, Editor, Status, Offline-Anzeige, Verbindungsdiagnose, Deutsch und Englisch. Dateimanager und Materialzuordnung in der Card. Panel, Einzelgeräteansicht und Nebenansicht fehlen. Die Card bietet bereits Modellvergrößerung, Druckbild, Verlauf und eine vergrößerbare HA-Kameraansicht. |
+| Dashboard | Teilweise · eingebaute Card, Editor, Status, Offline-Anzeige, Verbindungsdiagnose, Deutsch und Englisch. Dateimanager und Materialzuordnung in der Card. Gemeinsames HA-Panel mit Mehrdruckerübersicht, Einzelansicht, Spulen, Dateien und Statistik. Separate V1-Nebenansicht noch abgleichen. Die Card bietet bereits Modellvergrößerung, Druckbild, Verlauf und eine vergrößerbare HA-Kameraansicht. |
 | Installation und Ablösung | Teilweise · ein Paket, Versionsabgleich und Installation ohne V1. Marketplace-Validierung, Upgrade, Übersetzungen, bestehende Automationen und Dashboard-Zuordnung mit Rückweg testen. Keine Freigabe zur automatischen Änderung von V1. |
+
+### Dashboard in der Seitenleiste
+
+`panel.js` nutzt die V2-Card für Kamera, Dateien, Spulen und Verlauf. Einträge teilen sich das Panel. Beim Entladen des letzten Kontos wird nur das eigene Panel entfernt. Bei belegtem Pfad `anyprinthub` weicht es auf `anyprinthub-dashboard` aus. Sind beide belegt, bleibt die Card nutzbar. Die lokalen WebP-Abbildungen für Kobra 3 und Kobra X sind KI-Varianten der V1-Produktbilder. Andere Modelle und Ladefehler nutzen die bestehenden Illustrationen.
+
+Die zusätzliche Statistikabfrage liest abgeschlossene Drucke je Drucker, ohne Vorschaubilder und Dateinamen zurückzugeben. Die letzten sechs Monate bis zum neuesten datierten Druck werden in HA-Ortszeit zusammengefasst. Gramm und Kilogramm werden gemeinsam gezählt. Kosten aus Spulenbuchungen sind kontoweit und nur für Admins sichtbar. `test_core.py` prüft Einheiten, Zeitzone, Jahreswechsel und Trennung der Geräte. `test_ha.py` prüft Registrierung, Daten und Berechtigungen. `card_browser.py` prüft Navigation, Vorschau, Dateimanager, Bestand, Diagramme, Berechtigungswechsel und Offline-Anzeige mit 320, 768 und 1200 Pixeln.
+
+Beim passiven HA-Test waren der Seitenleisteneintrag und der Frontend-Pfad erreichbar. Panel, Card und Produktbilder stimmten mit dem Paket überein. Mit gefilterten Daten zweier Geräte liefen alle fünf Ansichten isoliert im Browser, einschließlich eines leeren Verlaufs trotz positivem Druckerzähler. Beide Geräte lieferten nach dem Neustart MQTT-Berichte. In der produktiven Instanz wurden weder Kamera noch Druckeraktionen ausgelöst. Die vollständige Navigation im angemeldeten HA-Frontend und reale Kostenbuchungen bleiben zu prüfen.
 
 ### Passive Abnahme der Kameravorschau
 
@@ -173,7 +181,7 @@ Die Namen bezeichnen V1-Testdateien unter `tests/`. V2 nutzt eigene synthetische
 | `test_cloud_transport.py`, `test_config_flow_auth_retry.py`, `test_password_login.py`, `test_setup_error_handling.py` | `test_transport.py`, `test_password_login.py`, `test_ha.py` für Authentifizierung, Sitzungswechsel, Fehler und Wartezeiten |
 | `test_ca_store.py`, `test_mqtt_certificate_flow.py`, `test_mqtt_tls.py`, `test_mqtt_reconnect.py` | `test_ca_store.py`, `test_ha.py`, `test_transport.py` für TLS, Paket, Erlaubnis, Wiederverbindung und Quittungen |
 | `test_connection_events.py`, `test_connection_trace.py`, `test_printer_diagnostics.py` | `test_ha.py` für Diagnosegrenzen. Ereignisfilter, Rotation und Aufnahme offen. |
-| `test_device_registration.py`, `test_entry_lifecycle.py` | `test_ha.py` für Einrichtung, Geräte, Reload und Entladen. Panel und gemeinsame Dienste offen. |
+| `test_device_registration.py`, `test_entry_lifecycle.py` | `test_ha.py` für Einrichtung, Geräte, Reload und Entladen. Panel-Lebenszyklus bei mehreren Konten und fremdem Pfad geprüft. Gemeinsame Dienste offen. |
 | `test_slicer_token_commands.py`, `test_slicer_token_recovery.py` | Autorisierte Eingabe und Reauth testen. Keine Übernahme von Zugriffen auf fremde Speicher oder Logs. |
 | `test_print_time_units.py`, `test_mqtt_firmware_reports.py` | `test_transport.py` und `test_ha.py` für Zeiten, Leveling und verspätete Meldungen. Vollständige Firmware-Replays offen. |
 | `test_ace_drying.py`, `test_loaded_slot.py`, `test_rack_printing.py`, `test_external_shelves.py`, `test_print_slot_mapping.py` | Passive Spulen- und Trocknungsanzeige, lokale und sichtbare Slotnummern, Zuordnungsindizes, Füllstand und Teilberichte getestet. ACE-Aufträge mit simulierten Antworten geprüft. Haltersteuerung und aktive Geräteabnahme offen. |

@@ -70,6 +70,9 @@ const artwork = {
   files: "M2 5h8l2 3h10v12H2Z",
   upload: "M12 16V3M6 9l6-6 6 6M3 15v5h18v-5",
   trash: "M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7",
+  grid:"M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  chart:"M3 3v18h18M8 16v-5m5 5V5m5 11V8",
+  printer:"M5 8V3h14v5M5 18H3V8h18v10h-2M6 14h12v7H6zM17 11h1",
   color: "M12 10a4 4 0 1 1 0-8 4 4 0 0 1 0 8ZM10 16a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM22 16a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"
 };
 function icon(key) {
@@ -159,7 +162,7 @@ function hardwareIcon(key,value) {
   return part;
 }
 
-function printerArt(device) {
+function printerArt(device, fallback=false) {
   if (!device || device.conflict || !Object.hasOwn(models, device.model)) return icon("cube");
   const kind = models[device.model];
   const resin = device.technology === "resin";
@@ -169,6 +172,16 @@ function printerArt(device) {
   svg.replaceChildren();
   svg.setAttribute("viewBox", "0 0 160 128");
   svg.classList.add("machine");
+  const product = {"Kobra 3":"kobra-3", "Kobra 3 Combo":"kobra-3", "Kobra X":"kobra-x"}[device.model];
+  if (product && !fallback) {
+    const photo = document.createElementNS(svg.namespaceURI,"image");
+    photo.setAttribute("width","160");
+    photo.setAttribute("height","128");
+    photo.addEventListener("error",()=>svg.replaceChildren(...printerArt(device,true).childNodes),{once:true});
+    photo.setAttribute("href","/anyprinthub-static/"+product+".webp");
+    svg.append(photo);
+    return svg;
+  }
   const dark = "#192b40", edge = "#405572", silver = "#aec4d5", face = "#e2edf4";
   const accent = resin ? "#ffb339" : ["pro","max","mini"].includes(kind) ? "#49a9ff" : "#20cfbc";
   const path = (d, fill, opacity = 1) => {
@@ -383,6 +396,33 @@ function paths3D(parent, encoded, tr) {
   render();
   return ()=>{observer.disconnect();cancelAnimationFrame(frame);canvas.remove();};
 }
+
+const jobLabels = tr => ({
+      printing: tr("Druckt", "Printing"), paused: tr("Pausiert", "Paused"),
+      pausing: tr("Druck wird pausiert", "Pausing print"),
+      resuming: tr("Druck wird fortgesetzt", "Resuming print"),
+      stopping: tr("Druck wird abgebrochen", "Cancelling print"),
+      leveling: tr("Nivellierung", "Leveling"), finished: tr("Fertig", "Finished"),
+      preheating: tr("Vorheizen", "Preheating"), failed: tr("Fehlgeschlagen", "Failed"),
+      cancelled: tr("Abgebrochen", "Cancelled"), slicing: tr("Modell slicen", "Slicing model"),
+      downloading: tr("Datei herunterladen", "Downloading file"),
+      checking: tr("Druckdatei prüfen", "Checking print file"),
+      hotbed_heating: tr("Druckbett aufheizen", "Heating bed"),
+      hotbed_cooling_off: tr("Druckbett abkühlen", "Cooling bed"),
+      nozzle_heating: tr("Düse aufheizen", "Heating nozzle"),
+      nozzle_cooling: tr("Düse abkühlen", "Cooling nozzle"),
+      nozzle_cooling_off: tr("Düse abkühlen", "Cooling nozzle"),
+      nozzle_wiping: tr("Düse reinigen", "Wiping nozzle"),
+      nozzle_purging: tr("Düse spülen", "Purging nozzle"),
+      auto_leveling: tr("Automatische Nivellierung", "Automatic leveling"),
+      z_offset_calibrating: tr("Z-Offset kalibrieren", "Calibrating Z offset"),
+      frequency_sweeping: tr("Vibrationskalibrierung", "Vibration calibration"),
+      filament_cutting: tr("Filament schneiden", "Cutting filament"),
+      ace_filament_feeding: tr("ACE-Filament zuführen", "Loading ACE filament"),
+      ace_filament_unfeeding: tr("ACE-Filament zurückziehen", "Unloading ACE filament"),
+      extfilbox_filament_feeding: tr("Externes Filament zuführen", "Loading external filament"),
+      extfilbox_filament_unfeeding: tr("Externes Filament zurückziehen", "Unloading external filament")
+});
 
 class AnyPrintHubCard extends HTMLElement {
   disconnectedCallback() {
@@ -798,6 +838,21 @@ class AnyPrintHubCard extends HTMLElement {
     form();
   }
 
+  // Embed the same views in the sidebar without opening a blocking dialog.
+  mountWorkspace(action) {
+    const tr = (de,en) => label(this.source,de,en);
+    const state = this.source.states[this.config.entity];
+    if (!state?.attributes?.anyprinthub || (action !== "history" && !this.source.user?.is_admin)) return;
+    this.workspace = action;
+    this.setAttribute("data-workspace",action);
+    const a = state.attributes;
+    if (action === "files") this.fileView(tr);
+    if (action === "reel" && a.device_profile?.technology === "fdm") this.spoolView(tr);
+    if (action === "history") this.historyView(tr,jobLabels(tr),new Intl.NumberFormat(this.source.language,{maximumFractionDigits:2}));
+    if (action === "native" && a.native_camera?.revision && state.state === "online")
+      this.nativeView(tr,a.device_profile,a.native_camera);
+  }
+
   dismiss() {
     const modal = this.modal;
     if (!modal) return;
@@ -808,6 +863,12 @@ class AnyPrintHubCard extends HTMLElement {
     modal.onDismiss?.();
     modal.close();
     modal.remove();
+    if (this.workspace) {
+      if (this.workspace === "native" && this.isConnected) queueMicrotask(() => {
+        if (this.isConnected && !this.modal) this.mountWorkspace("native");
+      });
+      return;
+    }
     this.shadowRoot.querySelector(modal.origin || "button." + modal.dataset.action)?.focus({preventScroll:true});
   }
 
@@ -837,12 +898,19 @@ class AnyPrintHubCard extends HTMLElement {
         this.dismiss();
     };
     this.visibility = () => { if (document.hidden) this.dismiss(); };
-    document.addEventListener("visibilitychange", this.visibility);
+    if (!this.workspace || action === "native") document.addEventListener("visibilitychange", this.visibility);
     const body = add(modal,"div");
     body.className = "view";
     this.shadowRoot.append(modal);
-    modal.showModal();
-    close.focus();
+    if (this.workspace === action) {
+      modal.show();
+      modal.onkeydown = event => {
+        if (event.key === "Escape" && modal.classList.contains("full")) top.querySelector("button.expand").click();
+      };
+    } else {
+      modal.showModal();
+      close.focus();
+    }
     return body;
   }
 
@@ -1637,7 +1705,7 @@ class AnyPrintHubCard extends HTMLElement {
       const {signal} = control;
       start.disabled = true;
       start.hidden = true;
-      modal.querySelector("button.close").focus();
+      modal.querySelector(this.workspace ? "button.expand" : "button.close").focus();
       const fail = () => {
         if (signal.aborted) return;
         stop();
@@ -2234,6 +2302,21 @@ class AnyPrintHubCard extends HTMLElement {
       summary:focus-visible { outline:2px solid var(--primary-color,#1688ab); outline-offset:2px; border-radius:4px; }
       summary .arrow { margin-left:auto; }
       details[open] summary .arrow { transform:rotate(180deg); }
+      :host([data-workspace]) { display:block; min-width:0; }
+      :host([data-workspace]) ha-card { display:none; }
+      :host([data-workspace]) dialog:not(.full) { display:flex; position:relative; inset:auto; width:100%;
+        box-sizing:border-box; max-width:100%; max-height:none; margin:0; box-shadow:none; border-radius:16px; }
+      :host([data-workspace]) dialog.full { position:fixed; z-index:20; inset:0; }
+      :host([data-workspace]) dialog header { min-height:44px; padding:8px 18px; }
+      :host([data-workspace]) dialog header strong { font-size:1.04rem; }
+      :host([data-workspace]) dialog header button.close,
+      :host([data-workspace=reel]) dialog header,
+      :host([data-workspace=files]) dialog:has(.fileTabs) header { display:none; }
+      :host([data-workspace]) dialog.full { background:var(--ha-card-background); }
+      :host([data-workspace]) dialog[data-action=native].full .screen { min-height:0; }
+      :host([data-workspace]) dialog .library { padding-block:14px 20px; }
+      :host([data-workspace]) dialog[data-action=history] .view { padding-top:8px; }
+      :host([data-detail]) .actions { display:none; }
       details dl { margin-top:8px; grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr)); }
     `;
     const card = document.createElement("ha-card");
@@ -2273,32 +2356,7 @@ class AnyPrintHubCard extends HTMLElement {
     const status = on ? "Online" : state.state === "offline" ? "Offline" : tr("Nicht verfügbar", "Unavailable");
     add(head, "span", status).className = on ? "status online" : "status";
     const number = new Intl.NumberFormat(german(this.source) ? "de" : "en", {maximumFractionDigits: 2});
-    const states = {
-      printing: tr("Druckt", "Printing"), paused: tr("Pausiert", "Paused"),
-      pausing: tr("Druck wird pausiert", "Pausing print"),
-      resuming: tr("Druck wird fortgesetzt", "Resuming print"),
-      stopping: tr("Druck wird abgebrochen", "Cancelling print"),
-      leveling: tr("Nivellierung", "Leveling"), finished: tr("Fertig", "Finished"),
-      preheating: tr("Vorheizen", "Preheating"), failed: tr("Fehlgeschlagen", "Failed"),
-      cancelled: tr("Abgebrochen", "Cancelled"), slicing: tr("Modell slicen", "Slicing model"),
-      downloading: tr("Datei herunterladen", "Downloading file"),
-      checking: tr("Druckdatei prüfen", "Checking print file"),
-      hotbed_heating: tr("Druckbett aufheizen", "Heating bed"),
-      hotbed_cooling_off: tr("Druckbett abkühlen", "Cooling bed"),
-      nozzle_heating: tr("Düse aufheizen", "Heating nozzle"),
-      nozzle_cooling: tr("Düse abkühlen", "Cooling nozzle"),
-      nozzle_cooling_off: tr("Düse abkühlen", "Cooling nozzle"),
-      nozzle_wiping: tr("Düse reinigen", "Wiping nozzle"),
-      nozzle_purging: tr("Düse spülen", "Purging nozzle"),
-      auto_leveling: tr("Automatische Nivellierung", "Automatic leveling"),
-      z_offset_calibrating: tr("Z-Offset kalibrieren", "Calibrating Z offset"),
-      frequency_sweeping: tr("Vibrationskalibrierung", "Vibration calibration"),
-      filament_cutting: tr("Filament schneiden", "Cutting filament"),
-      ace_filament_feeding: tr("ACE-Filament zuführen", "Loading ACE filament"),
-      ace_filament_unfeeding: tr("ACE-Filament zurückziehen", "Unloading ACE filament"),
-      extfilbox_filament_feeding: tr("Externes Filament zuführen", "Loading external filament"),
-      extfilbox_filament_unfeeding: tr("Externes Filament zurückziehen", "Unloading external filament")
-    };
+    const states = jobLabels(tr);
     const phase = Object.hasOwn(states, a.job_phase) ? states[a.job_phase] :
       Object.hasOwn(states, a.job_state) ? states[a.job_state] : null;
     const terminal = ["finished","cancelled","failed"].includes(a.job_state);
@@ -2775,3 +2833,5 @@ if (!customElements.get(tag)) {
   window.customCards = window.customCards || [];
   window.customCards.push({ type: tag, name: "AnyPrintHub", description: "Printer, ACE and connection status" });
 }
+
+export {add, filamentColor, icon, jobLabels, label, printerArt, sources};

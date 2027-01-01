@@ -150,6 +150,126 @@ def native_camera(browser, script):
     page.close()
 
 
+def dashboard(browser):
+    """Serve the actual sidebar modules. Block every non-fixture request."""
+    page = browser.new_page(viewport={"width": 1200, "height": 780})
+    page.set_default_timeout(4000)
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(exc.name))
+    page.route("**/*", lambda route: route.abort())
+    page.route("https://example.test/", lambda r: r.fulfill(
+        content_type="text/html", body="<style>html,body{margin:0;height:100%}</style>"))
+    for name in ("panel.js", "anyprinthub-card.js"):
+        page.route("**/"+name, lambda route: route.fulfill(content_type="text/javascript",
+                   path=Path("custom_components/anyprinthub") / route.request.url.split("/")[-1]))
+    page.goto("https://example.test/")
+    for asset in ("kobra-3.webp","kobra-x.webp"):
+        page.route("**/"+asset, lambda route: route.fulfill(content_type="image/webp",
+                   path=Path("custom_components/anyprinthub") / route.request.url.split("/")[-1]))
+    page.add_script_tag(url="/anyprinthub-static/panel.js", type="module")
+    page.wait_for_function("() => !!customElements.get('anyprinthub-panel')")
+    page.evaluate("""() => {
+      const slots=[[27,194,182],[255,157,49],[241,230,212],[117,124,242]].map((color,i)=>({
+        slot:i+1,source:"ace",color,material:i===2?"PETG":"PLA",roll:String(i+1)}));
+      const rolls=slots.map((s,i)=>({...s,id:s.roll,name:["Lagune","Mandarine","Creme","Lavendel"][i],
+        remaining:[625,85,736,285][i],estimated:true,capacity:1000,threshold:100,price:20}));
+      const stat=grams=>({grams,cost:grams*0.02,missing:0,estimated:true});
+      const account={day:stat(32),month:stat(285),all:stat(1098)};
+      const summary={results:{finished:38,cancelled:4,failed:1},totals:{count:43,minutes:6840,timed:43,
+        grams:1098,estimated:true,weighed:39},account,months:[5,9,7,3,7,12].map((count,i)=>({
+        year:2025,month:i+1,count,minutes:count*160,grams:count*24,weighed:count,timed:count}))};
+      function device(id,model,active) {
+        return {entity_id:id,state:"online",attributes:{
+          friendly_name:model,anyprinthub:true,device_profile:{model,technology:"fdm",units:{"0":"ace_1_pro"},online:true},
+          cloud_status:"connected",mqtt_status:"ready",mqtt_ready:true,native_camera:{revision:"demo",detected:true},
+          nozzle_temperature:active?215:22,nozzle_temperature_unit:"°C",bed_temperature:active?60:21,bed_temperature_unit:"°C",
+          print_count:43,total_print_time:410400,total_print_time_unit:"s",
+          filament:{ace_spools:{source:"ace",spool_info:slots.map((s,i)=>({
+            spool_loaded:true,display_slot:s.slot,local_slot:s.slot,material_type:s.material,color:s.color,
+            remaining_g:rolls[i].remaining,capacity_g:1000,low:i===1}))}},
+          work_state:active?"busy":"free",...(active?{job_name:"Planetengetriebe.gcode",job_state:"printing",
+            progress:68,job_time_remaining:37}:{})}};
+      }
+      window.calls=[];
+      window.source={language:"de",themes:{darkMode:false},user:{is_admin:true},
+        states:{"sensor.one":device("sensor.one","Kobra 3",true),"sensor.two":device("sensor.two","Kobra X",false)},
+        callWS:async m=>{
+          calls.push(m);
+          if(m.type==="anyprinthub/history") return m.statistics?summary:{total:43,saved:43,sync:"ready",
+            jobs:["Halter","Lager","Spulenadapter","Deckel","Clip"].map((name,i)=>({name:name+".gcode",minutes:60+i*20,
+              amount:25+i,unit:"g",date:"2025-06-11T12:10:00Z",result:i===1?"cancelled":"finished"}))};
+          if(m.type==="anyprinthub/spools"&&m.action==="list") return {rolls,slots,revision:"fixture",stats:account};
+          if(m.type==="anyprinthub/files"&&m.action==="cloud") return {items:[],space:{total_bytes:100000,used_bytes:5000}};
+          throw Error("Unexpected request");
+        }};
+      window.panel=document.createElement("anyprinthub-panel");
+      panel.hass=source;
+      document.body.append(panel);
+    }""")
+    nav = page.locator("nav")
+
+    def fit():
+        assert page.evaluate("""() => {
+          const root=panel.shadowRoot;
+          const nodes=[...root.querySelectorAll(".scroller,main,nav"),...Array.from(root.querySelectorAll("anyprinthub-card"),
+            el=>el.shadowRoot.querySelector("dialog .view") || el.shadowRoot.querySelector("ha-card"))];
+          return nodes.every(el=>el.scrollWidth<=el.clientWidth+1);
+        }""")
+
+    assert page.locator(".tile").count() == 2
+    assert page.locator(".tile svg.machine image").evaluate_all(
+        "items=>items.map(item=>item.href.baseVal.split('/').pop())") == ["kobra-3.webp", "kobra-x.webp"]
+    assert "68 %" in page.locator(".tile").first.inner_text()
+    assert page.evaluate("calls.length===0")
+    fit()
+    page.locator(".tile .open").last.click()
+    page.locator(".screen .poster").wait_for()
+    assert "Kobra X" in page.locator(".detail ha-card").inner_text()
+    assert page.evaluate("calls.length===0")
+    fit()
+    page.locator("select").first.select_option("sensor.one")
+    assert "Planetengetriebe" in page.locator(".detail ha-card").inner_text()
+    nav.locator("[data-tab=reel]").click()
+    page.locator(".rollRow").first.wait_for()
+    fit()
+    page.locator(".rollRow").first.click()
+    page.evaluate("panel.hass={...source,states:{...source.states}}")
+    assert page.evaluate("calls.length===1 && calls[0].action==='list'")
+    nav.locator("[data-tab=files]").click()
+    page.locator(".fileDrop").wait_for()
+    fit()
+    page.evaluate("panel.hass={...source,states:{...source.states}}")
+    assert page.evaluate("calls.length===2 && calls[1].action==='cloud'")
+    nav.locator("[data-tab=stats]").click()
+    page.locator(".ring").wait_for()
+    assert page.locator(".bar").count() == 6 and "88 %" in page.locator(".ring").inner_text()
+    assert "21,96" in page.locator(".bill").last.inner_text()
+    page.locator(".measures button").last.click()
+    assert "288" in page.locator(".bar").last.inner_text()
+    fit()
+    for width in (768, 320):
+        page.set_viewport_size({"width":width,"height":700})
+        page.evaluate("panel.hass={...source,themes:{darkMode:true}}")
+        for tab in ("overview","printer","reel","files","stats"):
+            nav.locator("[data-tab="+tab+"]").click()
+            fit()
+    assert page.evaluate("""calls.every(m=>!m.confirmed && (m.type==='anyprinthub/history' ||
+      (m.type==='anyprinthub/files' && m.action==='cloud') ||
+      (m.type==='anyprinthub/spools' && m.action==='list')))""")
+    page.evaluate("""() => {
+      const one=source.states['sensor.one'];
+      panel.hass={...source,language:"en",user:{is_admin:false},states:{'sensor.one':{...one,state:'offline'}}};
+    }""")
+    assert not nav.locator("[data-tab=files],[data-tab=reel]").count()
+    nav.locator("[data-tab=overview]").click()
+    assert page.locator(".tile").count()==1 and "Offline" in page.locator(".tile").inner_text()
+    assert not page.locator("progress").count()
+    page.evaluate("panel.hass={...source,language:'en',states:{}}")
+    assert "No printers available" in page.locator("main").inner_text()
+    assert not errors, errors
+    page.close()
+
+
 def main():
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel=os.getenv("BROWSER_CHANNEL"), headless=True)
@@ -731,6 +851,7 @@ def main():
             assert page.evaluate("document.documentElement.scrollWidth <= 320")
         assert not errors, errors
         native_camera(browser, script)
+        dashboard(browser)
         browser.close()
         print("Card render, updates, offline, editor, duplicate load and narrow viewport passed")
 

@@ -5,7 +5,7 @@
     "@ljschmitt"
   ],
   "config_flow": true,
-  "dependencies": ["frontend", "http"],
+  "dependencies": ["frontend", "http", "panel_custom"],
   "documentation": "https://github.com/ljschmitt/ha-anyprinthub",
   "integration_type": "hub",
   "iot_class": "cloud_polling",

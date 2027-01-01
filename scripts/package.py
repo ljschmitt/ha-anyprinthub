@@ -10,13 +10,13 @@ ROOT = Path(__file__).resolve().parents[1]
 COMPONENT = Path("custom_components/anyprinthub")
 FILES = frozenset({
     "__init__.py", "anyprinthub-card.js", "binary_sensor.py", "button.py", "monitor.py",
-    "toolpath.py", "camera_session.py", "viewer.js", "agora-4.24.4.js", "Agora-LICENSE.txt",
+    "panel.js", "toolpath.py", "camera_session.py", "viewer.js", "agora-4.24.4.js", "Agora-LICENSE.txt",
     "models.py", "capabilities.py", "ca_package.py", "ca_store.py", "cloud.py",
     "config_flow.py", "connection.py", "diagnostics.py", "frontend.py", "ace.py", "archive.py",
     "gcode.py", "transfer.py", "files.py", "file_manager.py", "rolls.py", "hardware.py", "light.py", "select.py", "history.py", "image.py",
     "manifest.json", "mqtt.py", "password_login.py", "runtime.py", "sensor.py",
     "snapshot.py", "spools.py", "strings.json", "switch.py", "telemetry.py", "translations/de.json",
-    "translations/en.json", "hardware.webp",
+    "translations/en.json", "hardware.webp", "kobra-3.webp", "kobra-x.webp",
 })
 SENSITIVE = re.compile(
     rb"-----BEGIN (?:[A-Z0-9 ]*PRIVATE KEY|CERTIFICATE)-----"

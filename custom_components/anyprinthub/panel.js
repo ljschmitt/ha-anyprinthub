@@ -1,0 +1,583 @@
+// Home Assistant sidebar. All interactive workflows are owned by the shared card.
+import {add, filamentColor, icon, jobLabels, label, printerArt, sources} from "./anyprinthub-card.js";
+
+function part(parent,kind,cls,text="") {
+  const node=add(parent,kind,text);
+  node.className=cls;
+  return node;
+}
+function button(parent,cls,glyph,text,fn) {
+  const el=part(parent,"button",cls);
+  el.type="button";
+  if(glyph) el.append(icon(glyph));
+  if(text) add(el,"span",text);
+  el.onclick=fn;
+  return el;
+}
+const finite=Number.isFinite;
+const online=p=>p.state==="online";
+const running=p=>online(p) && !["finished","failed","cancelled"].includes(p.attributes.job_state) &&
+  (!!p.attributes.job_state || finite(p.attributes.progress) || p.attributes.work_state==="busy");
+const title=p=>(p.attributes.friendly_name||"").replace(/^AnyPrintHub\s+/i,"")
+  .replace(/\s+(?:Druckerstatus|Printer status)$/i,"") || p.attributes.device_profile?.model || "AnyPrintHub";
+const fmt=(h,n,d=1)=>finite(n)?n.toLocaleString(h.language,{maximumFractionDigits:d}):"—";
+function loaded(p) {
+  return online(p)?Object.values(p.attributes.filament||{}).flatMap(g=>g.spool_info||[])
+    .filter(s=>s.spool_loaded && !s.reserved_by_ace):[];
+}
+function swatch(parent,slot,tr) {
+  const dot=part(parent,"span","dot");
+  const c=slot.color;
+  if(Array.isArray(c)&&c.length===3&&c.every(n=>Number.isInteger(n)&&n>=0&&n<=255))
+    dot.style.backgroundColor="rgb("+c.join(",")+")";
+  dot.title=[slot.display_slot,slot.material_type,filamentColor(c,tr)].filter(Boolean).join(" · ");
+  dot.setAttribute("aria-label",dot.title);
+  return dot;
+}
+
+class AnyPrintHubPanel extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({mode:"open"});
+    this.tab="overview";
+    this.tr=(de,en)=>label(this.source,de,en);
+  }
+  set narrow(value) {
+    this.compact=value;
+    if(this.menu) this.menu.narrow=value;
+  }
+  set hass(value) {
+    this.source=value;
+    if(this.menu) this.menu.hass=value;
+    if(this.isConnected) this.update();
+  }
+  connectedCallback() {
+    this.key=null;
+    this.update();
+  }
+  disconnectedCallback() {
+    this.shadowRoot.replaceChildren();
+    this.cards=[];
+    this.menu=null;
+    this.key=null;
+  }
+  go(tab,id=this.selected) {
+    this.tab=tab;
+    this.selected=id;
+    this.key=null;
+    this.update();
+    this.scroller.scrollTop=0;
+    this.heading?.focus({preventScroll:true});
+  }
+  tabs(p) {
+    const t=this.tr;
+    const tabs=[["overview","grid",t("Übersicht","Overview")],["printer","printer",t("Drucker","Printer")]];
+    if(this.source.user?.is_admin && p) {
+      if(p.attributes.device_profile?.technology==="fdm") tabs.push(["reel","reel",t("Spulen","Spools")]);
+      tabs.push(["files","files",t("Dateien","Files")]);
+    }
+    tabs.push(["stats","chart",t("Statistik","Statistics")]);
+    return tabs;
+  }
+  update() {
+    const h=this.source, t=this.tr;
+    if(!h) return;
+    const list=sources(h).sort((a,b)=>title(a).localeCompare(title(b),h.language,{numeric:true}));
+    let p=list.find(s=>s.entity_id===this.selected);
+    if(!p) {
+      this.tab="overview";
+      p=list[0];
+      this.selected=p?.entity_id;
+    }
+    const tabs=this.tabs(p);
+    if(!tabs.some(([key])=>key===this.tab)) this.tab="overview";
+    const a=p?.attributes;
+    // Do not tear down uploads, forms or video on unrelated HA state updates.
+    const key=JSON.stringify([h.language,!!h.user?.is_admin,h.user?.id,this.tab,this.selected,
+      this.tab==="printer"?[a?.native_camera?.revision,a?.device_profile?.model,!!a?.device_profile?.conflict]:null]);
+    const dark=h.themes?.darkMode;
+    if(typeof dark==="boolean") this.dataset.theme=dark?"dark":"light";
+    else delete this.dataset.theme;
+    if(this.key!==key) {
+      this.key=key;
+      this.cards=[];
+      const root=this.shadowRoot;
+      root.replaceChildren();
+      add(root,"style",styles);
+      const shell=part(root,"div","shell");
+      const bar=part(shell,"header","toolbar");
+      this.menu=add(bar,"ha-menu-button");
+      this.menu.hass=h;
+      this.menu.narrow=this.compact;
+      const brand=button(bar,"brand","cube","AnyPrintHub",()=>this.go("overview"));
+      brand.title=t("Zur Übersicht","Back to overview");
+      const nav=add(bar,"nav");
+      nav.setAttribute("aria-label","AnyPrintHub");
+      for(const [id,glyph,text] of tabs) {
+        const b=button(nav,"tab",glyph,text,()=>this.go(id));
+        b.dataset.tab=id;
+        b.disabled=!p && id!=="overview";
+        if(id===this.tab)b.setAttribute("aria-current","page");
+      }
+      this.scroller=part(shell,"div","scroller");
+      const main=add(this.scroller,"main");
+      const top=part(main,"div","top");
+      this.heading=add(top,"h1",this.tab==="overview"?t("Meine Drucker","My printers"):
+        this.tab==="reel"?t("Spulenverwaltung","Spool manager"):
+        this.tab==="files"?t("Dateimanager","File manager"):
+        this.tab==="printer"?t("Druckeransicht","Printer view"):t("Statistik","Statistics"));
+      this.heading.tabIndex=-1;
+      this.selection=part(top,"div","selection");
+      this.content=part(main,"div","content "+this.tab);
+      this.previous=null;
+      this.options=null;
+      if(p && this.tab!=="overview") this.page(p);
+    }
+    if(this.tab==="overview") {
+      if(!this.previous || list.length!==this.previous.length || list.some((s,i)=>s!==this.previous[i]))
+        this.overview(list);
+    } else {
+      const signature=JSON.stringify(list.map(s=>[s.entity_id,title(s),s.state]));
+      if(this.options!==signature) {
+        this.options=signature;
+        this.selection.replaceChildren();
+        const select=add(this.selection,"select");
+        select.setAttribute("aria-label",t("Drucker auswählen","Select printer"));
+        const names=list.map(title);
+        for(const [i,s] of list.entries()) {
+          const n=names[i];
+          const suffix=names.filter(x=>x===n).length>1 ? " · "+(i+1) : "";
+          select.add(new Option(n+suffix+(online(s)?"":" · Offline"),s.entity_id));
+        }
+        select.value=this.selected;
+        select.onchange=()=>this.go(this.tab,select.value);
+      }
+      for(const card of this.cards) card.hass=h;
+      if(this.aside && (!this.previous || !this.previous.includes(p))) this.context(p);
+      if(this.tab==="stats" && this.previous && this.oldCount!==a.print_count) this.statistics(p);
+      this.oldCount=a.print_count;
+    }
+    this.previous=list;
+  }
+  overview(list) {
+    const h=this.source,t=this.tr, states=jobLabels(t);
+    const last=this.shadowRoot.activeElement?.dataset.focus;
+    const main=this.content;
+    main.replaceChildren();
+    this.selection.replaceChildren();
+    if(!list.length) {
+      const empty=part(main,"section","paper empty");
+      empty.append(icon("printer"));
+      add(empty,"h2",t("Keine Drucker verfügbar","No printers available"));
+      add(empty,"p",t("Prüfe die Druckerauswahl und deine Leserechte.","Check printer selection and your read permissions."));
+      return;
+    }
+    const connected=list.filter(online).length;
+    part(this.selection,"span",connected?"summary":"summary none",connected+" / "+list.length+" online");
+    const active=list.filter(running).length;
+    if(active) part(this.selection,"span","summary active",active+t(" im Druck"," printing"));
+    for(const p of list) {
+      const a=p.attributes,d=a.device_profile||{},on=online(p),busy=running(p);
+      const tile=part(main,"article","paper tile"+(on?"":" offline"));
+      const open=button(tile,"open",null,"",()=>this.go("printer",p.entity_id));
+      open.dataset.focus="printer"+p.entity_id;
+      const frame=part(open,"span","frame");
+      frame.append(printerArt(d));
+      const units=Object.keys(d.units||{}).length;
+      if(on && units) part(frame,"small","aceTag",units>1?units+" × ACE":"ACE");
+      const info=part(open,"span","info");
+      const name=part(info,"b","name",title(p));
+      name.append(icon("chevron"));
+      if(d.model && !title(p).toLowerCase().includes(d.model.toLowerCase())) part(info,"span","model",d.model);
+      const state=on ? (busy ? (states[a.job_phase]||states[a.job_state]||t("Beschäftigt","Busy")) :
+        a.work_state==="free"?t("Leerlauf","Idle"):"Online") : p.state==="offline"?"Offline":t("Nicht verfügbar","Unavailable");
+      part(info,"span","badge"+(busy?" busy":"")+(a.job_state==="paused"?" paused":""),state);
+      if(on) {
+        const temperatures=part(info,"span","temperatures");
+        for(const [field,glyph,desc] of [["nozzle_temperature","nozzle",t("Düse","Nozzle")],
+          ["bed_temperature","bed",t("Druckbett","Bed")]]) {
+          if(!finite(a[field])) continue;
+          const val=add(temperatures,"span",fmt(h,a[field])+" °C");
+          val.prepend(icon(glyph));val.title=desc;val.setAttribute("aria-label",desc+" "+val.textContent);
+        }
+        if(!temperatures.childElementCount && finite(a.print_count))
+          add(temperatures,"span",a.print_count+t(" Drucke"," prints")).prepend(icon("cube"));
+      }
+      const line=part(open,"span","line");
+      if(busy) {
+        const pct=finite(a.progress)?Math.max(0,Math.min(100,a.progress)):null;
+        const row=part(line,"span","between");
+        part(row,"b","job",a.job_name||t("Druckauftrag","Print job")).dir="auto";
+        if(pct!==null) add(row,"b",fmt(h,pct)+" %");
+        const progress=add(line,"progress");
+        progress.max=100;
+        progress.setAttribute("aria-label",t("Druckfortschritt","Print progress"));
+        if(pct!==null) progress.value=pct;
+        if(finite(a.job_time_remaining)) {
+          const n=Math.max(0,Math.round(a.job_time_remaining));
+          add(line,"small",t("Noch ","Remaining ")+(n>=60?Math.floor(n/60)+" h ":"")+n%60+" min");
+        }
+      } else if(on) {
+        const row=part(line,"span","between");
+        const seen=loaded(p);
+        if(seen.length) {
+          const colors=part(row,"span","colors");
+          for(const s of seen.slice(0,8)) swatch(colors,s,t);
+          if(seen.length>8) add(colors,"small","+"+(seen.length-8));
+        }
+        if(finite(a.print_count)) add(row,"span",a.print_count+t(" Drucke"," prints"));
+        if(finite(a.total_print_time) && a.total_print_time_unit==="s")
+          add(row,"span",fmt(h,a.total_print_time/3600)+" h").prepend(icon("clock"));
+      } else add(line,"small",t("Keine Live-Daten","No live data"));
+      const foot=part(tile,"footer","quick");
+      for(const [id,glyph,text] of this.tabs(p).slice(2)) {
+        const b=button(foot,"",glyph,text,()=>this.go(id,p.entity_id));
+        b.dataset.focus=id+p.entity_id;
+        b.title=title(p)+" · "+text;
+      }
+    }
+    if(last) Array.from(main.querySelectorAll("button")).find(el=>el.dataset.focus===last)?.focus({preventScroll:true});
+  }
+  card(node,p,view) {
+    const card=add(node,"anyprinthub-card");
+    card.setConfig({entity:p.entity_id});
+    if(!view) card.setAttribute("data-detail","");
+    card.hass=this.source;
+    if(view) card.mountWorkspace(view);
+    this.cards.push(card);
+  }
+  page(p) {
+    const main=this.content,a=p.attributes,t=this.tr;
+    this.aside=null;
+    if(this.tab==="printer") {
+      const col=part(main,"div","column");
+      if(this.source.user?.is_admin && online(p) && a.native_camera?.revision) {
+        this.card(part(col,"section","paper"),p,"native");
+      } else {
+        this.aside=part(col,"aside","paper fallback");
+      }
+      const shortcuts=part(col,"div","quick paper");
+      for(const [id,glyph,text] of this.tabs(p).slice(2))
+        button(shortcuts,"",glyph,text,()=>this.go(id));
+      this.card(part(main,"section","detail"),p);
+    } else if(this.tab==="stats") {
+      this.charts=part(main,"section","column");
+      this.statistics(p);
+      this.card(part(main,"section","paper records"),p,"history");
+    } else {
+      this.aside=part(main,"aside","paper");
+      this.card(part(main,"section","paper workspace"),p,this.tab);
+    }
+  }
+  context(p) {
+    const t=this.tr,h=this.source,a=p.attributes,root=this.aside;
+    root.replaceChildren();
+    const frame=part(root,"div","frame");
+    const id=a.job_image_entity;
+    const url=h.states[id]?.attributes?.entity_picture;
+    if(this.tab==="printer" && running(p) && /^image\.[a-z0-9_]+$/.test(id) &&
+        url?.startsWith("/api/image_proxy/"+id+"?")) {
+      const img=add(frame,"img");
+      img.alt=t("Druckvorschau","Print preview");
+      img.onerror=()=>frame.replaceChildren(printerArt(a.device_profile));
+      img.src=url;
+    } else frame.append(printerArt(a.device_profile));
+    const text=part(root,"div","side");
+    add(text,"h2",title(p));
+    if(this.tab==="printer") {
+      add(text,"p",online(p)?t("Modell- und Druckvorschau","Model and print preview"):t("Drucker offline","Printer offline"));
+      return;
+    }
+    const rows=loaded(p);
+    if(!rows.length) {
+      add(text,"p",online(p)?t("Keine geladenen Spulen gemeldet.","No loaded spools reported."):t("Drucker offline","Printer offline"));
+      return;
+    }
+    for(const slot of rows) {
+      const row=part(text,"div","slot");
+      swatch(row,slot,t);
+      add(row,"b",(slot.display_slot??"–")+" · "+(slot.material_type||"—"));
+      const mass=part(row,"span",slot.low?"low":"",finite(slot.remaining_g)?
+        (slot.estimated?"≈ ":"")+fmt(h,slot.remaining_g)+" g":"—");
+      mass.title=slot.low?t("Wenig Material","Running low"):t("Restmenge","Remaining");
+    }
+  }
+  async statistics(p) {
+    const t=this.tr,h=this.source;
+    const charts=this.charts;
+    const generation=this.sequence=Symbol();
+    const n=(v,d)=>fmt(h,v,d);
+    charts.replaceChildren();
+    part(charts,"div","paper block",t("Statistik wird geladen …","Loading statistics …")).role="status";
+    try {
+      const data=await h.callWS({type:"anyprinthub/history",entity_id:p.entity_id,statistics:true});
+      if(!charts.isConnected || this.sequence!==generation) return;
+      charts.replaceChildren();
+      const {results,totals,months,account}=data;
+      const panel=part(charts,"div","paper block");
+      const heading=part(panel,"div","between");
+      add(heading,"h2",t("Druckbilanz","Print results"));
+      const refresh=button(heading,"refresh","refill","",()=>this.statistics(p));
+      refresh.title=t("Aktualisieren","Refresh");
+      refresh.setAttribute("aria-label",refresh.title);
+      const full=totals.count;
+      if(full) {
+        const outcome=part(panel,"div","outcome");
+        const ring=part(outcome,"div","ring");
+        const completed=100*results.finished/full, stopped=completed+100*results.cancelled/full;
+        ring.style.background="conic-gradient(var(--jade) "+completed+"%, var(--amber) 0 "+stopped+"%, var(--red) 0)";
+        const core=part(ring,"div","core");
+        add(core,"strong",n(completed,0)+" %");
+        add(core,"small",t("Erfolg","Success"));
+        const legend=part(outcome,"div","legend");
+        for(const [id,color] of [["finished","jade"],["cancelled","amber"],["failed","red"]]) {
+          const line=part(legend,"div","legendRow");
+          part(line,"i","").style.background="var(--"+color+")";
+          add(line,"span",jobLabels(t)[id]);
+          add(line,"b",n(results[id]));
+        }
+        const metrics=part(panel,"div","metrics");
+        const metric=(label,value,info)=>{
+          const field=add(metrics,"div");
+          add(field,"small",label);
+          add(field,"strong",value);
+          if(info) add(field,"small",info);
+        };
+        metric(t("Drucke","Prints"),n(full),t("Lokal","Local"));
+        const share=count=>count<full ? count+t(" von "," of ")+full:"";
+        metric(t("Druckzeit","Print time"),totals.timed?n(totals.minutes/60)+" h":"—",share(totals.timed));
+        metric(t("Material","Material"),totals.weighed?(totals.estimated?"≈ ":"")+n(totals.grams)+" g":"—",share(totals.weighed));
+        if(totals.estimated) add(panel,"p",t("≈ enthält Slicer-Schätzungen.","≈ includes slicer estimates."));
+      } else add(panel,"p",t("Es gibt noch keine abgeschlossenen Aufträge im lokalen Verlauf.","No completed jobs in local history yet."));
+      if(months.length) {
+        const trend=part(charts,"div","paper block");
+        add(trend,"h2",t("Monatsvergleich","Monthly comparison"));
+        const tabs=part(trend,"div","measures");
+        const graph=part(trend,"div","bars");
+        const stamp=m=>new Intl.DateTimeFormat(h.language,{month:"short",year:"numeric"}).format(new Date(m.year,m.month-1,1));
+        const range=add(trend,"small",stamp(months[0])+" – "+stamp(months.at(-1)));
+        range.className="range";
+        const draw=(key,unit)=>{
+          for(const btn of tabs.children) btn.setAttribute("aria-pressed",String(btn.dataset.key===key));
+          graph.replaceChildren();
+          const values=months.map(m=>key==="count"?m.count:key==="grams"?(m.weighed?m.grams:null):(m.timed?m.minutes/60:null));
+          const max=Math.max(.01,...values.filter(finite));
+          months.forEach((m,i)=>{
+            const col=part(graph,"div","bar");
+            const v=values[i];
+            const val=finite(v)?(key==="grams"&&m.estimated?"≈":"")+n(v,1):"—";
+            col.title=stamp(m)+" · "+val+unit;
+            add(col,"b",val);
+            part(col,"div","").style.height=finite(v)&&v>0?Math.max(3,90*v/max)+"px":"0";
+            add(col,"small",new Intl.DateTimeFormat(h.language,{month:"short"}).format(new Date(m.year,m.month-1,1)));
+          });
+        };
+        for(const [id,text,unit] of [["count",t("Drucke","Prints"),""],["minutes",t("Zeit (h)","Time (h)")," h"],["grams",t("Material (g)","Material (g)")," g"]]) {
+          const el=button(tabs,"",null,text,()=>draw(id,unit));
+          el.dataset.key=id;
+        }
+        draw("count","");
+      }
+      if(account?.all) {
+        const box=part(charts,"div","paper block");
+        add(box,"h2",t("Spulenverbrauch & Kosten","Spool usage & costs"));
+        add(box,"p",t("Gebuchte Mengen aller Drucker dieses Kontos","Recorded usage across this account"));
+        for(const [k,text] of [["day",t("Heute","Today")],["month",t("Dieser Monat","This month")],["all",t("Gesamt","Total")]]) {
+          const r=account[k],row=part(box,"div","bill");
+          add(row,"span",text);
+          add(row,"span",(r.estimated?"≈ ":"")+n(r.grams)+" g");
+          add(row,"b",finite(r.cost)?r.cost.toLocaleString(h.language,{style:"currency",currency:"EUR"})+(r.missing?" *":""):"—");
+        }
+        if(account.all.missing) add(box,"small",t("* Spulen ohne Preis sind nicht eingerechnet.","* Excludes unpriced spools."));
+        if(account.all.cost==null) add(box,"small",t("Kosten erscheinen nach der ersten Buchung mit Spulenpreis.","Cost appears after the first booking with a spool price."));
+      }
+    } catch {
+      if(!charts.isConnected || this.sequence!==generation) return;
+      charts.replaceChildren();
+      const panel=part(charts,"div","paper block");
+      add(panel,"p",t("Statistik nicht verfügbar.","Statistics unavailable.")).role="alert";
+      button(panel,"retry","refill",t("Erneut laden","Reload"),()=>this.statistics(p));
+    }
+  }
+}
+const styles=`
+  :host {display:block; height:100%; min-height:0; color-scheme:light; --bg:#f2f5f8; --surface:#fff;
+    --ink:#192b40; --muted:#52677b; --border:#dce4ec; --accent:#006e68; --wash:#def5f0;
+    --well:#ecf2f7; --jade:#099987; --amber:#e4a247; --red:#ce5265;
+    --shadow:0 2px 4px #172a4110; font-family:var(--ha-font-family-body,Roboto,Arial,sans-serif);
+    font-size:15px; line-height:1.45; color:var(--ink); font-variant-numeric:tabular-nums;}
+  :host([data-theme=dark]) {color-scheme:dark; --bg:#101821; --surface:#1a2634; --ink:#edf5fc; --muted:#adbed1;
+    --border:#2c3c4d; --accent:#58dece; --wash:#153d40; --well:#223548; --jade:#29bead; --red:#f47787;}
+  @media(prefers-color-scheme:dark) {
+    :host(:not([data-theme])) {color-scheme:dark; --bg:#101821; --surface:#1a2634; --ink:#edf5fc; --muted:#adbed1;
+      --border:#2c3c4d; --accent:#58dece; --wash:#153d40; --well:#223548; --jade:#29bead; --red:#f47787;}
+  }
+  * {box-sizing:border-box;min-width:0;}
+  .shell {height:100%;position:relative; display:flex; flex-direction:column; background:var(--bg); container-type:inline-size;
+    --primary-text-color:var(--ink); --secondary-text-color:var(--muted); --ha-card-background:var(--surface);
+    --card-background-color:var(--surface); --divider-color:var(--border); --secondary-background-color:var(--well);
+    --primary-color:var(--accent); --ha-card-border-width:0px; --ha-card-border-radius:16px;}
+  .toolbar,.brand,button,nav,.top,.selection,.summary,.badge,.temperatures,.temperatures span,.quick,.colors,
+  .between,.between>span,.slot,.outcome,.legendRow,.measures,.bill {display:flex;align-items:center;}
+  .toolbar {flex:none; padding:0 20px 0 8px; min-height:64px; gap:10px; background:var(--surface);border-bottom:1px solid var(--border);}
+  ha-menu-button {flex:none;}
+  button,select {font:inherit;color:inherit;cursor:pointer;background:none;border:0;padding:0;min-height:44px;
+    border-radius:11px;gap:8px;justify-content:center;text-align:left;}
+  button:disabled {opacity:.55;cursor:default;}
+  button:focus-visible,select:focus-visible {outline:3px solid var(--jade);outline-offset:-3px;}
+  svg {width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none;}
+  svg.machine {stroke:none;}
+  .brand {font-size:19px;letter-spacing:-.6px;font-weight:720;flex:none;}
+  .brand svg {width:32px;height:32px;padding:5px;border-radius:10px;background:#087d76;color:white;}
+  nav {gap:4px;margin-left:auto;}
+  .tab {font-weight:550;font-size:14px;color:var(--muted);padding:0 13px;}
+  .tab[aria-current],.measures button[aria-pressed=true] {background:var(--wash); color:var(--accent);}
+  .scroller {flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;}
+  main {max-width:1220px;margin:auto;padding:clamp(16px,3.8cqw,42px);}
+  .top,.between {justify-content:space-between;gap:12px;}
+  .top {margin-bottom:22px;flex-wrap:wrap;}
+  h1,h2,p {margin:0;overflow-wrap:anywhere;}
+  h1 {font-size:clamp(23px,3cqw,31px);letter-spacing:-.8px;line-height:1.2;outline:none;}
+  h2 {font-size:18px;letter-spacing:-.35px;}
+  p,small,.model {color:var(--muted);font-size:13px;}
+  p {margin:6px 0 12px;}
+  .selection {gap:10px;flex-wrap:wrap;max-width:100%;}
+  select {min-width:180px;max-width:100%;padding:0 12px;background:var(--surface);border:1px solid var(--border);font-weight:600;}
+  .summary,.badge {gap:7px; color:var(--accent);font-size:13px;font-weight:600;}
+  .summary::before,.badge::before {content:"";width:8px;height:8px;border-radius:50%;background:var(--jade);flex:none;}
+  .summary.none {color:var(--muted);}
+  .summary.none::before {background:var(--muted);}
+  .summary.active::before,.busy::before {background:#4794df;}
+  .content {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:20px;}
+  .overview {align-items:stretch;}
+  .overview .tile:only-child {grid-column:1/-1;width:100%;max-width:690px;}
+  .paper,.detail {background:var(--surface);border:1px solid var(--border);border-radius:17px;box-shadow:var(--shadow);}
+  .tile,.info,.line,.column {display:flex;flex-direction:column;}
+  .tile {overflow:hidden;}
+  .open {display:grid;grid-template-rows:auto 1fr;grid-template-columns:40% 1fr;gap:16px 21px;flex:1;padding:20px;align-items:center;}
+  .aceTag {position:absolute;left:5px;bottom:5px;font-weight:650;font-size:10px;padding:2px 6px;
+    background:var(--surface);color:var(--muted);border-radius:6px;border:1px solid var(--border);}
+  .frame {position:relative;display:grid;place-items:center;aspect-ratio:1.2;width:100%;border-radius:12px;
+    background:radial-gradient(circle,color-mix(in srgb,var(--muted) 18%,transparent) 1px,transparent 1.1px) 0 0/14px 14px,
+      linear-gradient(145deg,var(--well),color-mix(in srgb,var(--well),var(--wash) 45%));}
+  .frame svg,.frame img {width:90%;height:auto;max-height:210px;object-fit:contain;filter:drop-shadow(0 6px 4px #07172917);}
+  .info {align-items:flex-start;gap:9px;}
+  .name {display:flex;align-items:center;width:100%;justify-content:space-between;overflow-wrap:anywhere;
+    font-size:clamp(19px,2.4cqw,24px);font-weight:650;line-height:1.18;letter-spacing:-.6px;}
+  .name svg {color:var(--muted);}
+  .badge {padding:4px 10px;background:var(--wash);border-radius:12px;line-height:1.3;}
+  .offline .badge {color:var(--muted);background:var(--well);}
+  .offline .badge::before {background:var(--muted);}
+  .frame>svg:not(.machine) {width:64px;height:64px;color:var(--muted);}
+  .offline .frame {filter:grayscale(.85);opacity:.65;}
+  .paused::before {background:var(--amber);}
+  .temperatures {flex-wrap:wrap;gap:6px 18px;font-size:14px;font-weight:550;}
+  .temperatures span,.between>span {gap:5px;}
+  .temperatures svg,.line svg {width:17px;height:17px;color:var(--muted);}
+  .line {grid-column:1/-1;align-self:end;gap:7px;min-height:26px;justify-content:center;color:var(--muted);font-size:14px;}
+  .line .between {flex-wrap:wrap;gap:6px 12px;}
+  .job {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:78%;color:var(--ink);}
+  progress {width:100%;height:8px;border:0;border-radius:8px;overflow:hidden;accent-color:var(--jade);background:var(--well);}
+  progress::-webkit-progress-bar {background:var(--well);}
+  progress::-webkit-progress-value {background:var(--jade);border-radius:8px;}
+  .dot {display:inline-block;width:19px;height:19px;background:var(--border);border-radius:50%;
+    box-shadow:inset 0 0 0 1px #52667b44,0 0 0 2px var(--surface);flex:none;}
+  .colors .dot+.dot {margin-left:-7px;}
+  .quick {padding:5px;flex-wrap:wrap;}
+  .tile .quick {border-top:1px solid var(--border);}
+  .quick button {flex:1;gap:7px;color:var(--muted);font-size:14px;font-weight:550;}
+  .quick svg {width:18px;height:18px;}
+  .empty {grid-column:1/-1;text-align:center;padding:56px 18px;}
+  .empty svg {width:44px;height:44px;margin-bottom:12px;color:var(--accent);}
+  .column {gap:16px;}
+  .printer {grid-template-columns:1.15fr 1fr;}
+  .files,.reel {grid-template-columns:minmax(230px, .75fr) 2fr;}
+  aside .frame {aspect-ratio:1.65;border-radius:16px 16px 0 0;}
+  .fallback .frame {aspect-ratio:16/9;}
+  .side,.block {padding:20px;}
+  .slot {gap:10px;padding:12px 0;border-bottom:1px solid var(--border);font-size:14px;}
+  .slot:last-child {padding-bottom:0;border:0;}
+  .slot b {overflow-wrap:anywhere;}
+  .slot span:last-child {margin-left:auto;white-space:nowrap;}
+  .low {color:var(--red);font-weight:650;}
+  .stats {grid-template-columns:1fr 1.1fr;}
+  .refresh {width:44px;color:var(--accent);}
+  .outcome {gap:clamp(14px,2cqw,30px);margin:18px 0 24px;}
+  .ring,.core {display:grid;place-items:center;border-radius:50%;aspect-ratio:1;}
+  .ring {width:32%;max-width:132px;}
+  .core {width:78%;background:var(--surface);align-content:center;line-height:1.25;}
+  .core strong {font-size:clamp(15px,2cqw,22px);}
+  .legend {flex:1;}
+  .legendRow {gap:8px;margin:6px 0;font-size:14px;}
+  .legendRow b {margin-left:auto;}
+  .legendRow i {width:10px;height:10px;border-radius:3px;flex:none;}
+  .metrics {display:grid;grid-template-columns:repeat(3,1fr);gap:8px;}
+  .metrics div {background:var(--well);padding:12px;border-radius:10px;}
+  .metrics strong {display:block;overflow-wrap:anywhere;font-size:17px;margin-top:3px;}
+  .measures {margin:12px 0;gap:3px;}
+  .measures button {flex:1;min-height:38px;font-size:13px;font-weight:600;}
+  .bars {display:grid;grid-template-columns:repeat(6,1fr);gap:4px;align-items:end;min-height:142px;
+    background:repeating-linear-gradient(to top, transparent 0 32px,var(--border) 32px 33px);}
+  .bar {text-align:center;overflow-wrap:anywhere;}
+  .bar b {font-weight:500;font-size:12px;}
+  .bar div {background:linear-gradient(#23bba8,#068279);margin:5px auto;width:58%;border-radius:6px 6px 2px 2px;}
+  .bar small {font-size:12px;}
+  .range {display:block;margin-top:12px;}
+  .bill {padding:11px 0;border-top:1px solid var(--border);gap:12px;flex-wrap:wrap;font-size:14px;}
+  .bill span:first-child {margin-right:auto;}
+  .bill b {min-width:20%;text-align:right;}
+  .retry {color:var(--accent);font-weight:600;}
+  @media(hover:hover) {
+    .open:hover .name,.quick button:hover,.tab:hover,.refresh:hover {color:var(--accent);}
+    .quick button:hover,.tab:hover,.refresh:hover {background:var(--wash);}
+    .open:hover .frame svg {transform:translateY(-2px);}
+  }
+  @container(max-width:900px) {
+    .toolbar {padding-right:10px;}
+    .tab {gap:5px;font-size:13px;padding:0 8px;}
+    .open {gap:14px;padding:16px;}
+    .temperatures {gap:4px 10px;}
+    .stats,.printer,.overview {grid-template-columns:1fr;}
+    .overview .tile:only-child {max-width:none;}
+    .open {grid-template-columns:minmax(112px,32%) 1fr;}
+    .files,.reel {grid-template-columns:1fr;}
+    .files aside,.reel aside {display:none;}
+    .frame svg {max-height:176px;}
+  }
+  @container(max-width:745px) {
+    .toolbar {min-height:54px;padding-left:4px;}
+    .brand {font-size:18px;}
+    .brand svg {width:28px;height:28px;}
+    nav {position:absolute;bottom:0;inset-inline:0;z-index:3;gap:0;padding:3px 2px max(3px,env(safe-area-inset-bottom));
+      background:var(--surface);border-top:1px solid var(--border);}
+    .tab {flex:1;flex-direction:column;gap:3px;font-size:12px;min-height:54px;padding:4px 0;}
+    .scroller {margin-bottom:calc(60px + env(safe-area-inset-bottom));}
+    .top {margin-bottom:15px;}
+    .content {gap:14px;}
+    .quick button {font-size:13px;}
+    .side,.block {padding:15px;}
+    .summary {font-size:12px;}
+  }
+  @container(max-width:470px) {
+    .top {gap:10px;}
+    .selection:has(select) {width:100%;}
+    select {width:100%;}
+    .open {grid-template-columns:36% 1fr;gap:13px;padding:14px;}
+    .quick button {flex-direction:column;gap:3px;font-size:12px;}
+    .frame {aspect-ratio:1;}
+    .frame:has(.aceTag) {padding-bottom:13px;}
+    .aceTag {bottom:2px;left:3px;padding:1px 5px;font-size:9px;}
+    .info {gap:6px;}
+    .temperatures {font-size:12px;gap:4px 7px;}
+    .temperatures svg {width:15px;height:15px;}
+    .line,.legendRow {font-size:13px;}
+    .tab {font-size:11px;}
+    .metrics div {padding:8px;}
+    .metrics small,.core small {font-size:11px;}
+    .metrics strong {font-size:14px;}
+    .bars {gap:2px;}
+    .bar b,.bar small {font-size:11px;}
+    .badge {font-size:12px;}
+  }
+`;
+if(!customElements.get("anyprinthub-panel")) customElements.define("anyprinthub-panel",AnyPrintHubPanel);

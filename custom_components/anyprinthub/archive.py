@@ -2,6 +2,7 @@
 
 from base64 import b64encode
 from contextlib import closing, contextmanager
+from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
@@ -89,6 +90,42 @@ def file_preview(path, scope, name):
             AND json_extract(details,'$.name')=? ORDER BY stamp DESC,job DESC LIMIT 1""",
             (scope, name)).fetchone()
         return b64encode(row[0]).decode("ascii") if row else None
+
+
+def statistics(path, scope, zone):
+    """Summarize a printer's completed records without loading thumbnails or returning job names."""
+    results = dict(finished=0, failed=0, cancelled=0)
+    totals = dict(count=0, minutes=0, timed=0, grams=0, weighed=0, estimated=False)
+    months = {}
+    with _database(path) as db:
+        rows = db.execute("""SELECT stamp,result,details FROM prints
+            WHERE scope=? AND result IN ('finished','failed','cancelled')""", (scope,))
+        for stamp, result, raw in rows:
+            item = json.loads(raw)
+            results[result] += 1
+            targets = [totals]
+            if stamp:
+                date = datetime.fromisoformat(stamp).astimezone(zone)
+                month = date.year*12 + date.month-1
+                if month not in months:
+                    months[month] = dict(count=0, minutes=0, timed=0, grams=0, weighed=0, estimated=False)
+                targets.append(months[month])
+            for group in targets:
+                group["count"] += 1
+                if "minutes" in item:
+                    group["minutes"] += item["minutes"]
+                    group["timed"] += 1
+                if item.get("unit") in ("kg", "g") and "amount" in item:
+                    group["grams"] += item["amount"] * (1000 if item["unit"] == "kg" else 1)
+                    group["weighed"] += 1
+                    group["estimated"] |= bool(item.get("estimated"))
+    recent = []
+    if months:
+        last = max(months)
+        for key in range(last-5, last+1):
+            year, month = divmod(key, 12)
+            recent.append(dict(year=year, month=month+1, **months.get(key, {"count": 0})))
+    return dict(results=results, totals=totals, months=recent)
 
 
 def page(path, scope, number):

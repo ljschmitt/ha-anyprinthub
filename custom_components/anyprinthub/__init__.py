@@ -31,7 +31,7 @@ def cooldowns(hass: HomeAssistant) -> dict:
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     from homeassistant.exceptions import ConfigEntryError
 
-    from .frontend import register_card
+    from .frontend import register_card, register_panel, remove_panel
     from .runtime import Runtime
 
     if "account" not in entry.data:
@@ -41,16 +41,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     try:
         await runtime.setup()
         await register_card(hass)
+        await register_panel(hass, entry)
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
         runtime.start()
     except BaseException:
+        remove_panel(hass, entry)
         await runtime.shutdown()
         raise
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    from .frontend import remove_panel
+
     if await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        remove_panel(hass, entry)
         await entry.runtime_data.shutdown()
         return True
     return False

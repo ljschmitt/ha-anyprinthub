@@ -11,6 +11,33 @@ from custom_components.anyprinthub.connection import MqttSession, Phase
 from custom_components.anyprinthub.snapshot import Reading, project
 
 
+class StatisticsTests(unittest.TestCase):
+    def test_calendar_timezone_and_material_units(self):
+        from datetime import timedelta, timezone
+        from tempfile import TemporaryDirectory
+        from custom_components.anyprinthub import archive
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "statistics.sqlite3"
+            rows = [
+                ("a", "1", None, dict(result="finished", date="2024-12-31T23:10:00+00:00",
+                                      unit="kg", amount=0.1, minutes=60), None),
+                ("a", "2", None, dict(result="cancelled", date="2024-11-18T12:00:00+00:00",
+                                      unit="m", amount=120), None),
+                ("a", "3", None, dict(result="failed", amount=7, unit="g", estimated=True), None),
+                ("a", "4", None, dict(result="active", minutes=42), None),
+                ("b", "5", None, dict(result="finished", minutes=10), None),
+            ]
+            archive.save(path, rows, {})
+            summary = archive.statistics(path, "a", timezone(timedelta(hours=1)))
+            self.assertEqual(summary["results"], {"finished": 1, "failed": 1, "cancelled": 1})
+            self.assertEqual(summary["totals"], dict(count=3, timed=1, minutes=60, grams=107, weighed=2, estimated=True))
+            self.assertEqual([m["count"] for m in summary["months"]], [0, 0, 0, 1, 0, 1])
+            self.assertEqual(summary["months"][-1]["year"], 2025)
+            self.assertEqual(summary["months"][-1]["grams"], 100)
+            self.assertEqual(archive.statistics(path, "empty", timezone.utc)["months"], [])
+
+
 class LifecycleTests(unittest.TestCase):
     def test_disconnect_reconnect_and_stale_callbacks(self):
         session = MqttSession()
