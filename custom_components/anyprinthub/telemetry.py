@@ -4,6 +4,8 @@ import re
 from datetime import UTC, datetime, timedelta
 from math import isfinite
 
+from .capabilities import PERIPHERALS, RESIN
+from .models import ACE_2_PRO, KOBRA_X, S1_MAX
 from .snapshot import Drying, Reading
 from .spools import SpoolValue, cloud_spools, mqtt_spools
 
@@ -106,11 +108,11 @@ def readings(row: dict, model: str, *, partial=False, allow_drying=True) -> dict
         add(prefix + "ace_current_temperature", box.get("temp"), "°C")
         if allow_drying and (dry := _drying(box.get("drying_status"))) is not None:
             result[prefix + "dry_status"] = dry
-        if str(box.get("model_id")) == "40002":
+        if str(box.get("model_id")) == ACE_2_PRO:
             humidity = _number(box.get("humidity"))
             if humidity is not None and 0 <= humidity <= 100:
                 add(prefix + "ace_humidity", humidity, "%")
-    if model == "20030":
+    if model == KOBRA_X:
         hardware = _mapping(row.get("hardware_settings"))
         plate = _mapping(row.get("hotbed_settings"))
         if p := PLATES.get(_number(plate.get("material"))):
@@ -156,6 +158,13 @@ def job_readings(data: dict, model: str, state=None, *, busy=False) -> dict[str,
     for key in ("target_hotbed_temp", "target_nozzle_temp"):
         if (target := _number(settings.get(key, data.get(key)))) is not None:
             values[key] = Reading(str(target), "°C")
+    inner = _mapping(settings.get("settings"))
+    for key, (source, unit) in RESIN.items():
+        value = _number(data.get(source, settings.get(source, inner.get(source))))
+        if value is not None and 0 <= value < 10**7:
+            if key in ("job_anti_alias_count", "job_bottom_layers") and not value.is_integer():
+                continue
+            values[key] = Reading(str(value), unit)
     name = data.get("gcode_name") or data.get("display_filename") or data.get("filename")
     if isinstance(name, str) and "://" not in name:
         name = re.split(r"[/\\]", name)[-1].strip()
@@ -175,13 +184,13 @@ def job_readings(data: dict, model: str, state=None, *, busy=False) -> dict[str,
         if source == "remain_time" and value > 0:
             eta = datetime.now(UTC) + timedelta(minutes=value)
             values["job_eta"] = Reading(eta.isoformat(timespec="seconds"))
-        if source == "print_time" and model == "20029":
+        if source == "print_time" and model == S1_MAX:
             value /= 60
         values[target] = Reading(str(value), "min" if source.endswith("time") else None)
     if state is None:
         code = _number(data.get("print_status"))
         state = PRINT_STATES.get(code)
-        if model == "20030" and busy:
+        if model == KOBRA_X and busy:
             if code in (19, 27, 29, 30) and progress == 0:
                 state = "preheating"
             elif code in (19, 26) and progress is not None and 0 < progress < 100:
@@ -204,6 +213,12 @@ def report(payload: dict, model: str) -> dict[str, Reading | Drying | SpoolValue
     if action == "onlineReport" and state in ("online", "offline"):
         return {"printer_online": Reading("on" if state == "online" else "off")}
     data = _mapping(payload.get("data"))
+    if payload.get("type") == "peripherie":
+        if action != "query" or state != "done":
+            return {}
+        return {"peripheral_" + key: Reading("on" if data[source] in (True, 1, "1") else "off")
+                for source, key in PERIPHERALS.items()
+                if type(data.get(source)) in (bool, int, str) and data[source] in (0, 1, "0", "1")}
     drying_report = (payload.get("type") == "multiColorBox" and state == "success"
                      and action in ("getInfo", "autoUpdateDryStatus", "setDry"))
     values = readings(data, model, partial=True, allow_drying=drying_report)

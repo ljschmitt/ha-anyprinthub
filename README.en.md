@@ -64,6 +64,16 @@ The card shows the reported phase above the progress bar, even at 0%. MQTT repor
 
 HA checks the printer list again after 60 seconds per account, or 30 seconds during preparation and printing. Idle and paused printers normally need details once a minute. Offline printers skip the detail request. A print start, finish, cancellation or transition between idle and busy schedules a shared follow-up after about 5 seconds. MQTT reports update the card immediately. Connection diagnostics show the regular account interval and the next check. Automatic checks read cloud data without sending printer commands.
 
+### Device information
+
+The icon next to the name shows the printer type. A cube indicates an uncertain identification. In the accessory overview a check mark means detected, a dash means disconnected and a question mark means no conclusive report yet. All icons load locally with the card.
+
+Expand **Device information** to see the model, model number, technology and firmware. Detection uses the manufacturer’s model label and technical number independently of the printer nickname. Home Assistant shows the known model and firmware on the device page. The status sensor and integration diagnostics include the filtered `device_profile`.
+
+**Printer-reported features** lists capabilities advertised by the manufacturer. The presence of a camera, ACE or USB drive is evaluated separately. **Unknown** means no reliable current report was received. Detection sends no printer commands and opens no camera. An advertised feature does not enable a control.
+
+V2 distinguishes the Kobra variants, Photon Mono M5s and M7 Pro. Resin printers get individual sensors for reported exposure and layer parameters. The Kobra X rack is counted separately. Unknown models retain general job monitoring. Optional entities appear on the first relevant reading. Firmware changes trigger reevaluation. Missing accessories keep their existing registry entries.
+
 ### Print monitoring and automations
 
 The compact idle view includes key readings and the last confirmed outcome. During a job the card adds the file name, layers, elapsed and remaining time, and estimated finish in the HA time zone. The estimate is hidden while paused. Speed, mode, part and auxiliary fan percentages, and chamber fan level appear when reported. The integration reads project details via HTTPS. Unknown modes retain their numeric codes.
@@ -84,7 +94,7 @@ The card groups spools by holder and ACE. Each spool shows its slot number, repo
 
 Other models without ACE can report a single external holder as slot 1. The fill ring shows an estimate only for occupied, automatically recognized ACE 2 Pro spools reporting a valid percentage. Missing values stay hidden. The display reads regular cloud and MQTT reports without sending printer commands.
 
-The three sensors `material_rack_spools`, `ace_spools` and `secondary_ace_spools` report `active` for a present source, `inactive` when unreported and `unavailable` for an offline printer. For automations, `spool_info` lists each bay with `local_slot`, `display_slot`, `spool_loaded`, `fed`, `material_type`, `color` (RGB) and `consumables_percent`. The display number is empty when `reserved_by_ace` is true. The raw `loaded_slot` index starts at 0, with -1 indicating no fed bay. Check the HA device page for the actual entity names.
+The three sensors `material_rack_spools`, `ace_spools` and `secondary_ace_spools` are created per detected source and report `active`. Registered sensors report `unavailable` when their source is missing or the printer is offline. This replaces the previous `inactive` state for missing sources. Check automations that depend on this state. For automations, `spool_info` lists each bay with `local_slot`, `display_slot`, `spool_loaded`, `fed`, `material_type`, `color` (RGB) and `consumables_percent`. The display number is empty when `reserved_by_ace` is true. The raw `loaded_slot` index starts at 0, with -1 indicating no fed bay. Check the HA device page for the actual entity names.
 
 ### Alpha print controls
 

@@ -271,6 +271,36 @@
       },
       "secondary_dry_status_remaining_time": {
         "name": "ACE 2 Trocknung Restzeit"
+      },
+      "job_z_thick": {
+        "name": "Schichtdicke"
+      },
+      "job_model_height": {
+        "name": "Modellhöhe"
+      },
+      "job_anti_alias_count": {
+        "name": "Kantenglättung"
+      },
+      "job_on_time": {
+        "name": "Belichtungszeit"
+      },
+      "job_off_time": {
+        "name": "Belichtungspause"
+      },
+      "job_bottom_time": {
+        "name": "Bodenbelichtung"
+      },
+      "job_bottom_layers": {
+        "name": "Bodenschichten"
+      },
+      "job_z_up_height": {
+        "name": "Hubhöhe"
+      },
+      "job_z_up_speed": {
+        "name": "Hubgeschwindigkeit"
+      },
+      "job_z_down_speed": {
+        "name": "Absenkgeschwindigkeit"
       }
     },
     "button": {

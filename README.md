@@ -66,6 +66,16 @@ Die Card zeigt die gemeldete Druckphase über dem Fortschritt, auch bei 0 %. Üb
 
 HA ruft die Druckerliste pro Konto nach 60 Sekunden erneut ab. Während Vorbereitung oder Druck verkürzt sich die Wartezeit auf 30 Sekunden. Pausierte und untätige Drucker benötigen regulär nur einmal pro Minute Details, für Offline-Geräte entfällt der Detailabruf. Bei Start, Ende, Abbruch oder einem Wechsel zwischen Leerlauf und Beschäftigung folgt nach etwa 5 Sekunden eine gemeinsame Kontrollabfrage. MQTT-Berichte erscheinen sofort. Die Verbindungsdiagnose zeigt das reguläre Konto-Intervall und den nächsten Abruf. Alle automatischen Abfragen lesen Cloud-Daten und lösen keine Druckerbefehle aus.
 
+### Geräteinformationen
+
+Das Symbol neben dem Namen zeigt die Druckerbauart. Ein Würfel steht für eine noch unklare Zuordnung. In der Zubehörübersicht bedeutet ein Häkchen „erkannt“, ein Strich „nicht angeschlossen“ und ein Fragezeichen „noch keine eindeutige Meldung“. Alle Symbole werden lokal mit der Card geladen.
+
+Unter **Geräteinformationen** zeigt die Card Modell, Modellnummer, Druckverfahren und Firmware. Herstellerbezeichnung und technische Nummer stammen aus den Cloud-Daten. Ein selbst vergebener Druckername bestimmt das Modell nicht. Auf der HA-Geräteseite stehen die bekannten Modell- und Firmwaredaten. Der Statussensor und die Integrationsdiagnose enthalten das gefilterte Attribut `device_profile`.
+
+Der Abschnitt **Vom Drucker gemeldete Funktionen** beschreibt die Herstellerangaben. Ob eine Kamera, eine ACE oder ein USB-Speicher angeschlossen ist, wird separat erfasst. **Unbekannt** bedeutet, dass dafür kein eindeutiger aktueller Bericht vorliegt. Die Erkennung sendet keine Druckerbefehle und öffnet keine Kamera. Die Anzeige einer Funktion schaltet keine Steuerung frei.
+
+V2 unterscheidet die Kobra-Varianten, Photon Mono M5s und M7 Pro. Ein Resin-Drucker bekommt eigene Sensoren für gemeldete Belichtungs- und Schichtparameter. Beim Kobra X zählt die interne Halterung separat. Bei unbekannten Modellen bleiben allgemeine Auftragsdaten nutzbar. Neue optionale Sensoren entstehen beim ersten passenden Messwert. Bei einem Firmwarewechsel werden die Eigenschaften erneut ausgewertet. Fehlende Quellen werden nicht aus der HA-Registrierung gelöscht.
+
 ### Drucküberwachung und Automationen
 
 Die kompakte Ansicht zeigt im Leerlauf Messwerte und das letzte bestätigte Ergebnis. Bei einem Druck zeigt die Card zusätzlich Auftragsname, Schichten, Laufzeit, Restzeit und voraussichtliches Ende in der HA-Zeitzone. Während einer Pause entfällt die Prognose. Geschwindigkeit, Geschwindigkeitsmodus, Bauteil- und Zusatzlüfter sowie Gehäuselüfterstufe erscheinen bei vorhandenen Daten. Die Integration liest dazu Projektdetails über HTTPS. Bei unbekannten Modi bleibt die Nummer sichtbar.
@@ -86,7 +96,7 @@ Die Card gruppiert Spulen nach Halter und ACE. Jede Spule zeigt Slotnummer, geme
 
 Ein gemeldeter externer Einzelhalter erscheint bei anderen Modellen ohne ACE als Slot 1. Der Füllstandsring zeigt eine Schätzung nur für automatisch erkannte, belegte Spulen der ACE 2 Pro mit gültiger Prozentangabe. Fehlende Werte bleiben ausgeblendet. Die Anzeige liest die regulären Cloud- und MQTT-Berichte und sendet keine Druckerbefehle.
 
-Die drei Sensoren `material_rack_spools`, `ace_spools` und `secondary_ace_spools` melden je Gerät `active` bei vorhandener Quelle, `inactive` ohne gemeldete Quelle und `unavailable` bei einem Offline-Drucker. Für Automationen enthält `spool_info` die Fächer mit `local_slot`, `display_slot`, `spool_loaded`, `fed`, `material_type`, `color` (RGB) und `consumables_percent`. Bei `reserved_by_ace` ist die Anzeigenummer leer. `loaded_slot` ist der lokale Index ab 0, bei -1 ist kein Fach eingezogen. Die tatsächlichen Entitätsnamen stehen auf der HA-Geräteseite.
+Die drei Sensoren `material_rack_spools`, `ace_spools` und `secondary_ace_spools` entstehen je erkannter Quelle und melden `active`. Bereits registrierte Sensoren melden `unavailable`, wenn die Quelle fehlt oder der Drucker offline ist. Das ersetzt den früheren Zustand `inactive` bei fehlender Quelle. Bestehende Automationen gegebenenfalls anpassen. Für Automationen enthält `spool_info` die Fächer mit `local_slot`, `display_slot`, `spool_loaded`, `fed`, `material_type`, `color` (RGB) und `consumables_percent`. Bei `reserved_by_ace` ist die Anzeigenummer leer. `loaded_slot` ist der lokale Index ab 0, bei -1 ist kein Fach eingezogen. Die tatsächlichen Entitätsnamen stehen auf der HA-Geräteseite.
 
 ### Drucksteuerung in der Alpha
 

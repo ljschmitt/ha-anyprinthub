@@ -18,11 +18,14 @@ from homeassistant.exceptions import (
     HomeAssistantError,
 )
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import async_call_later
 
 from . import DOMAIN, cooldowns, spools, storage
 from .ca_store import CACHE_FILENAME, CONSENT_VERSION, valid_cache
+from .capabilities import Profile, detect
+from .models import KOBRA_X, model_number
 from .cloud import Application, Cloud, CloudError
 from .mqtt import MESSAGE_KINDS, Broker
 from .snapshot import DRYING_KEYS, Reading, project
@@ -81,7 +84,7 @@ class Runtime:
         self.listeners = set()
         self.names = {}
         self.available_printers = {}
-        self.models = {}
+        self.profiles = {}
         self.values = {}
         self._updates = {}
         self._recent = {}
@@ -152,9 +155,27 @@ class Runtime:
         self._mqtt_ca = pem
         self._prepare_broker()
 
+    def profile(self, pid):
+        return self.profiles.get(pid, Profile())
+
     def device_info(self, pid):
+        model = self.profile(pid).model
         return DeviceInfo(identifiers={(DOMAIN, f"{self.entry.entry_id}_{pid}")},
-                          name=self.names[pid], manufacturer="Anycubic", model=self.models.get(pid) or None)
+                          name=self.names[pid], manufacturer="Anycubic",
+                          model=model.label or model.number or None, model_id=model.number or None,
+                          sw_version=model.firmware)
+
+    def _set_profiles(self, profiles):
+        previous, self.profiles = self.profiles, profiles
+        for pid, profile in profiles.items():
+            if pid not in previous or profile.model == previous[pid].model:
+                continue
+            registry = dr.async_get(self.hass)
+            info = self.device_info(pid)
+            device = registry.async_get_device_by_identifier(next(iter(info["identifiers"])), self.entry.entry_id)
+            if device:
+                registry.async_update_device(device.id, model=info["model"], model_id=info["model_id"],
+                                             sw_version=info["sw_version"])
 
     def _mqtt_wanted(self):
         if not self.entry.options.get("print_only") or self._busy or self.manual_mqtt:
@@ -289,6 +310,7 @@ class Runtime:
             pid: str(row.get("name") or row.get("model") or "Printer") for pid, row in rows.items()
         }
         fresh = {}
+        profiles = self.profiles.copy()
         routes = {}
         partial = False
         busy = {pid for pid in self.entry.data["printers"] if pid in rows
@@ -323,9 +345,15 @@ class Runtime:
                 self._forget_job(pid)
                 fresh[pid] = {}
                 continue
-            self.models[pid] = model = str(row.get("machine_type", ""))
-            routes[pid] = {"machine_type": model, "key": row.get("key")}
-            changed = self._routes.get(pid) != routes[pid]
+            number = model_number(row.get("machine_type"))
+            route = self._routes.get(pid, {})
+            changed = route.get("key") != row.get("key") or route.get("machine_type") != number
+            prior = None if changed else profiles.get(pid)
+            profile = detect(row, previous=prior)
+            model = profile.model.codec
+            if prior and prior.model != profile.model:
+                self._hardware.pop(pid, None)
+                self._details.pop(pid, None)
             if changed:
                 self._forget_job(pid)
                 if pid in closing:
@@ -333,8 +361,6 @@ class Runtime:
                 self._hardware.pop(pid, None)
                 self._details.pop(pid, None)
             values = readings(row, model)
-            if str(row.get("is_printing")) in ("1", "2"):
-                values["work_state"] = Reading("busy" if pid in busy else "free")
             if str(row.get("device_status")) == "1":
                 try:
                     # The list is shared. Only fetch idle/paused details once a minute
@@ -345,7 +371,14 @@ class Runtime:
                     if (printing or pid in checking or started - stamp >= IDLE_INTERVAL
                             or (pid in busy) != (pid in self._busy)
                             or job.get("id") != self.jobs.get(pid, {}).get("id")):
-                        detail = readings(await self.api.info(pid), model)
+                        raw_detail = await self.api.info(pid)
+                        profile = detect(row, raw_detail, prior)
+                        if prior and profile.model != prior.model:
+                            self._hardware.pop(pid, None)
+                        if model != profile.model.codec:
+                            model = profile.model.codec
+                            values = readings(row, model)
+                        detail = readings(raw_detail, model)
                         self._details[pid] = (started, detail)
                         spools.merge_cloud(values, detail)
                     else:
@@ -361,7 +394,7 @@ class Runtime:
                             else:
                                 newer = self._recent.get(pid, {}).get(key)
                                 values.setdefault(key, newer[1] if newer and newer[0] >= stamp else item)
-                    if model == "20030" and "build_plate_type" not in values:
+                    if number == model == KOBRA_X and "build_plate_type" not in values:
                         stamp, hardware = self._hardware.get(pid, (float("-inf"), {}))
                         if started - stamp >= 300:
                             hardware = readings(await self.api.hardware(pid), model)
@@ -381,6 +414,10 @@ class Runtime:
                         values.update(job_values)
             else:
                 self._details.pop(pid, None)
+            if str(row.get("is_printing")) in ("1", "2"):
+                values["work_state"] = Reading("busy" if pid in busy else "free")
+            profiles[pid] = profile
+            routes[pid] = {"machine_type": number, "key": row.get("key"), "codec": model}
             fresh[pid] = values
         if self._closed:
             return
@@ -398,6 +435,23 @@ class Runtime:
                 if _value(values, "printer_online") == "off":
                     fresh[pid] = {"printer_online": values["printer_online"]}
                 continue
+            profile = profiles[pid]
+            previous = self.profile(pid)
+            if profile.model != previous.model:
+                self._recent.pop(pid, None)
+                self._updates.pop(pid, None)
+            if profile.complete:
+                boxes = dict(profile.boxes)
+                recent = self._recent.get(pid, {})
+                for index, old_type in previous.boxes:
+                    if index < 0 or (index in boxes and (not old_type or not boxes[index] or boxes[index] == old_type)):
+                        continue
+                    prefix = "secondary_" if index else ""
+                    for key in list(recent):
+                        if (recent[key][0] < started and key.startswith((
+                            prefix + "ace_", prefix + "dry_status", f"spool:{index}:",
+                        ))):
+                            del recent[key]
             old_id = self._tracked.get(pid)
             new_id = str(jobs[pid]["id"]) if jobs.get(pid, {}).get("id") else None
             if self._last_poll is not None and pid not in checking and (
@@ -421,6 +475,7 @@ class Runtime:
             if pid in self._last_result and state:
                 final = Reading(self._last_result[pid])
                 values.update(job_state=final, job_phase=final)
+        self._set_profiles(profiles)
         self._snapshots.clear()
         self._routes = routes
         self._busy = busy
@@ -467,10 +522,15 @@ class Runtime:
                         del recent[key]
                         continue
                 values[key] = item
+            elif key.startswith("peripheral_"):
+                if age < 180:
+                    values[key] = item
+                else:
+                    del recent[key]
             elif key in DRYING_KEYS:
                 # An empty cloud status can persist for an entire Kobra X run.
                 # Protect explicit stops from stale active snapshots as well.
-                countdown = self.models.get(pid) == "20030" and item.active and item.remaining
+                countdown = self.profile(pid).model.codec == KOBRA_X and item.active and item.remaining
                 lifetime = item.remaining * 60 if countdown else ACE_MQTT_TTL
                 if age >= lifetime:
                     del recent[key]
@@ -513,6 +573,7 @@ class Runtime:
             and str(job.get("pause")) == ("1" if state.value == "paused" else "0")
             and str(job.get("id")).isascii() and str(job.get("id")).isdigit()
             and 0 < len(str(job["id"])) <= 20 and int(job["id"]) > 0
+            and not self.profile(pid).model.conflict
             and self._routes.get(pid, {}).get("key")
             and time.monotonic() >= self._pending_commands.get(pid, 0)
         )
@@ -738,8 +799,10 @@ class Runtime:
     def snapshot(self, pid):
         """One filtered data set per device and notification for all HA entities."""
         if pid not in self._snapshots:
-            current = self.current(pid)
+            profile = self.profile(pid)
+            current = profile.filter_values(self.current(pid))
             status, attrs = project(current)
+            attrs["device_profile"] = profile.describe(current, attrs, status == "online")
             if status == "online":
                 state = attrs.get("job_state")
                 if pid in self._last_result:
@@ -758,7 +821,7 @@ class Runtime:
         if self.cloud_status not in {"connected", "partial"} and time.monotonic() - self._updates.get(pid, -1000) > 180:
             return {}
         values = self.values.get(pid, {})
-        if self.models.get(pid) != "20030":
+        if self.profile(pid).model.codec != KOBRA_X:
             return values
         result = values.copy()
         for key in DRYING_KEYS:
@@ -773,7 +836,7 @@ class Runtime:
         now = time.monotonic()
         due = None
         for pid, recent in self._recent.items():
-            if self.models.get(pid) != "20030" or _value(self.values.get(pid, {}), "printer_online") != "on":
+            if self.profile(pid).model.codec != KOBRA_X or _value(self.values.get(pid, {}), "printer_online") != "on":
                 continue
             for key in DRYING_KEYS:
                 if key not in recent:

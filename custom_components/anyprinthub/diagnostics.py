@@ -54,7 +54,8 @@ async def async_get_config_entry_diagnostics(hass, entry):
         if type(code) is int and low <= code <= high:
             result[key] = code
     result["printers"] = [
-        runtime.printer_traffic(pid, breakdown=True)
+        {**runtime.printer_traffic(pid, breakdown=True),
+         "device_profile": runtime.snapshot(pid)[1]["device_profile"]}
         for pid in entry.data["printers"]
     ]
     return result

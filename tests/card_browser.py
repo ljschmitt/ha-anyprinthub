@@ -182,6 +182,43 @@ def main():
         page.locator("select").select_option("sensor.test")
         assert page.evaluate("window.pick") == "sensor.test"
         assert page.evaluate("customCards.length") == 1
+        page.evaluate("""() => {
+          window.profile = {model:"Kobra X",model_id:"20030",firmware:"1.2.3",technology:"fdm",
+            holder:"internal",units:{"0":"ace_2_pro"},slots:7,online:true,camera:false,
+            functions:["multi_color_box","auto_leveler","video_light","vibration_compensation","unknown"]};
+          display("de","online",{device_profile:profile});
+        }""")
+        panel = page.locator("details.profile")
+        assert not panel.evaluate("el=>el.open")
+        assert card.locator("header svg.gantry").count() == 1
+        panel.locator("summary").focus()
+        page.keyboard.press("Enter")
+        assert panel.locator("summary").bounding_box()["height"] >= 44
+        assert panel.locator(".equipment dd svg.no").count() == 1
+        assert panel.locator(".equipment dd svg.unknown").count() == 1
+        assert panel.locator(".equipment dd svg.yes").count() == 1
+        assert panel.locator("li svg[aria-hidden=true]").count() == 4
+        text = panel.inner_text()
+        assert all(t in text for t in ("Geräteinformationen", "Kobra X", "20030", "1.2.3", "ACE 2 Pro",
+                                       "Kameralicht", "Automatische Nivellierung", "Nicht angeschlossen", "Unbekannt"))
+        assert panel.locator("li").count() == 4
+        assert page.evaluate("document.documentElement.scrollWidth <= 320")
+        page.evaluate("""display("en","online",{device_profile:{...profile,model:"Photon Mono M5s",
+            online:true,technology:"resin",holder:null,slots:null,units:{},functions:["exposure_test"]},
+            job_state:"printing",job_on_time:2.5,job_on_time_unit:"s",job_bottom_layers:0})""")
+        assert panel.evaluate("el=>el.open")
+        assert panel.locator("summary").evaluate("el=>el.matches(':focus')")
+        assert card.locator("header svg.vat").count() == 1
+        assert "Device information" in panel.inner_text() and "Exposure test" in panel.inner_text()
+        assert "2.5 s" in card.inner_text() and "Bottom layers" in card.inner_text() and "ACE" not in card.inner_text()
+        page.evaluate('display("de","offline",{device_profile:profile})')
+        assert "Kobra X" in panel.inner_text() and "Materialplätze" not in panel.inner_text()
+        assert panel.locator(".equipment").count() == 0
+        page.evaluate('display("de","online",{device_profile:{...profile,model:"Kobra S1 Max"}})')
+        assert card.locator("header svg.enclosure").count() == 1
+        assert page.evaluate("document.documentElement.scrollWidth <= 320")
+        page.keyboard.press("Space")
+        assert not panel.evaluate("el=>el.open")
         assert not errors, errors
         browser.close()
         print("Card render, updates, offline, editor, duplicate load and narrow viewport passed")

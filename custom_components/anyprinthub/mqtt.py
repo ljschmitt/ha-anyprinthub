@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from . import ca_store
 from .connection import MqttSession, Phase
+from .models import model_number
 from .telemetry import report
 
 ROOT = "anycubic/anycubicCloud/v1"
@@ -79,7 +80,7 @@ def make_client(email: str, token: str, pem: bytes, profile="slicer"):
 def routes(printers):
     result = {}
     for pid, row in printers.items():
-        kind, key = str(row.get("machine_type", "")), row.get("key")
+        kind, key = model_number(row.get("machine_type")), row.get("key")
         if not (kind.isascii() and kind.isdigit() and isinstance(key, str)
                 and re.fullmatch(r"[a-zA-Z0-9._:-]{1,256}", key)):
             continue
@@ -92,6 +93,7 @@ def routes(printers):
 class Broker:
     def __init__(self, printers, email, token, pem, emit, *, account=None, profile="slicer"):
         self.routes = routes(printers)
+        self._codecs = {pid: row.get("codec", str(row.get("machine_type", ""))) for pid, row in printers.items()}
         if account is not None and not (account.isascii() and account.isdigit()):
             raise ValueError("Invalid MQTT account")
         self._account_topics = tuple(
@@ -142,7 +144,7 @@ class Broker:
         try:
             body = json.loads(message.payload)
             kind = _message_kind(body) if isinstance(body, dict) else "invalid"
-            values = report(body, parts[5]) if isinstance(body, dict) else None
+            values = report(body, self._codecs[pid]) if isinstance(body, dict) else None
         except (ValueError, TypeError, RecursionError, OverflowError):
             kind, values = "invalid", None
         self._emit("report" if values else "message", pid, values or None, kind)

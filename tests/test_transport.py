@@ -66,6 +66,22 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
             make_client("fixture", "test", b"", profile="web")
         self.http.request.assert_not_called()
 
+    async def test_resin_cloud_fields_are_allowlisted(self):
+        self.api.token = "session"
+        row = {"id": 8, "printer_id": 5, "print_status": 1,
+               "settings": {"model_hight": 20, "anti_count": 4,
+                            "settings": {"bottom_layers": 0, "on_time": 2.5, "private": "excluded"}}}
+        self.http.request.side_effect = [
+            response({"code": 1, "data": [row]}), response({"code": 1, "data": {"id": 8, "z_thick": 0.05}}),
+        ]
+        data = (await self.api.projects({"5"}, details_for={"5"}))["5"]
+        self.assertNotIn("excluded", str(data))
+        readings_ = job_readings(data, "")
+        self.assertEqual(readings_["job_bottom_layers"].value, "0.0")
+        self.assertEqual(readings_["job_z_thick"].value, "0.05")
+        self.assertEqual(readings_["job_on_time"].unit, "s")
+        self.assertTrue(all(call.args[0] == "GET" for call in self.http.request.call_args_list))
+
     async def test_filtered_project_details_and_mismatched_response(self):
         self.api.token = "session"
         row = {"id": 8, "printer_id": 5, "gcode_name": "demo/cube.gcode", "print_status": 1,
@@ -246,6 +262,9 @@ class BrokerTests(unittest.TestCase):
 
     def test_hash_and_wildcard_key_rejected(self):
         self.assertFalse(routes({"1": {"machine_type": 1, "key": "#"}}))
+        self.assertFalse(routes({"1": {"model": "Anycubic Kobra X", "codec": "20030", "key": "fixture"}}))
+        self.assertEqual(routes({"1": {"machine_type": "29999", "codec": "20030", "key": "fixture"}}),
+                         {("29999", "fixture"): "1"})
         self.assertFalse(routes({"1": {"machine_type": 1, "key": "a/+"}}))
 
     def test_passive_work_reports_and_safe_message_categories(self):

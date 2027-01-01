@@ -15,6 +15,8 @@ from uuid import uuid4
 
 import aiohttp
 
+from .capabilities import RESIN
+
 ROOT = "https://cloud-universe.anycubic.com/p/p/workbench/api"
 LOGIN = "/v3/public/loginWithAccessToken"
 PROFILE = "/user/profile/userInfo"
@@ -272,6 +274,12 @@ class Cloud:
                                 "print_speed_pct", "fan_speed_pct", "aux_fan_speed_pct", "box_fan_level"):
                         if job.get(key) is None and key in settings:
                             job[key] = settings[key]
+                    inner = settings.get("settings")
+                    for source, _ in RESIN.values():
+                        for layer in (inner, settings):
+                            if isinstance(layer, dict) and source in layer:
+                                job[source] = layer[source]
+                                break
         for pid, job in result.items():
             project = str(job.get("id"))
             if (pid not in details_for or str(job.get("print_status")) in ("2", "3")
@@ -287,7 +295,7 @@ class Cloud:
                     or str(extra.get("printer_id", pid)) != pid):
                 continue
             for key in ("print_speed_mode", "print_speed_pct", "fan_speed_pct", "aux_fan_speed_pct",
-                        "box_fan_level", "print_speed_model_des"):
+                        "box_fan_level", "print_speed_model_des", "z_thick"):
                 if extra.get(key) is not None:
                     job[key] = extra[key]
         return result

@@ -3,6 +3,8 @@
 import re
 from dataclasses import dataclass
 
+from .models import ACE_2_PRO, KOBRA_X
+
 RACK = "material_rack_spools"
 PRIMARY = "ace_spools"
 SECONDARY = "secondary_ace_spools"
@@ -77,7 +79,7 @@ def _boxes(raw, model, *, partial):
     boxes = [raw] if isinstance(raw, dict) else raw
     if not isinstance(boxes, list):
         return {}
-    is_x = model == "20030"
+    is_x = model == KOBRA_X
     indexed = _indexed(boxes, "id", (-1, 0, 1) if is_x else (0, 1))
     result = {}
     if not partial and (not boxes or any("slots" in box or "loaded_slot" in box for box in indexed.values())):
@@ -94,7 +96,7 @@ def _boxes(raw, model, *, partial):
                 if "status" in slot:
                     result[prefix + str(index)] = _slot(slot)
         if "model_id" in box and (isinstance(slots, list) or "loaded_slot" in box):
-            result[prefix + "pro"] = _integer(box["model_id"]) == 40002
+            result[prefix + "pro"] = _integer(box["model_id"]) == int(ACE_2_PRO)
         loaded = _integer(box.get("loaded_slot"))
         if loaded in range(-1, 4):
             result[prefix + "loaded"] = loaded
@@ -105,7 +107,7 @@ def _boxes(raw, model, *, partial):
 
 def cloud_spools(row, model):
     result = _boxes(row.get("multi_color_box"), model, partial=False)
-    if model != "20030":
+    if model != KOBRA_X:
         result.update(_external(row.get("external_shelves"), partial=False))
         if "external_shelves" in row and "spool:external:present" not in result:
             result["spool:external:present"] = False
@@ -113,7 +115,7 @@ def cloud_spools(row, model):
 
 
 def mqtt_spools(kind, action, state, data, model):
-    if kind == "extfilbox" and action == "reportInfo" and state == "success" and model != "20030":
+    if kind == "extfilbox" and action == "reportInfo" and state == "success" and model != KOBRA_X:
         return _external(data, partial=True)
     if kind != "multiColorBox":
         return {}

@@ -6,6 +6,53 @@ const sources = hass => Object.values(hass?.states ?? {}).filter(
 const german = hass => (hass?.language || "en").startsWith("de");
 const label = (hass, de, en) => german(hass) ? de : en;
 
+// Static, local line art. The adjacent text also labels each symbol for assistive technology.
+const artwork = {
+  gantry: "M3 19V3h18v16M3 7h6m6 0h6M9 5h6v4l-3 2-3-2ZM6 17h12M2 21h20",
+  enclosure: "M2 2h20v20H2zM5 6h14v13H5zM9 6v3l3 2 3-2V6M15 4h3",
+  vat: "M4 17V5l2-3h12l2 3v12M3 17h18v5H3zM10 19.5h4M8 7h8M12 7v4M8 11h8",
+  cube: "M12 2 3 7v10l9 5 9-5V7ZM3 7l9 5 9-5M12 12v10",
+  nozzle: "M6 3h12v5H6zM8 8v4h8V8M5 12h14v4l-5 3v2h-4v-2l-5-3z",
+  bed: "m3 14 9 4 9-4M3 18l9 4 9-4M7 11c-4-4 3-4 0-8m5 8c-4-4 3-4 0-8m5 8c-4-4 3-4 0-8",
+  humidity: "M12 2C10 6 5 11 5 15a7 7 0 0 0 14 0C19 11 14 6 12 2ZM8 15q0 3 3 3",
+  temperature: "M9 14V5a3 3 0 1 1 6 0v9a5 5 0 1 1-6 0ZM12 10v8M18 5h2m-2 4h2",
+  clock: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM12 6v6l4 2",
+  reel: "M21 11a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM15 11a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM12 20h10",
+  ace: "M2 8l2-4h16l2 4v11H2ZM2 9h20M6 12v4m4-4v4m4-4v4m4-4v4",
+  camera: "M3 6h12v12H3zM15 10l6-3v10l-6-3",
+  usb: "M8 9V2h8v7M6 9h12v9l-3 4H9l-3-4ZM11 5v1m2-1v1",
+  cloud: "M7 18a5 5 0 1 1 0-10 6 6 0 0 1 11 2 4 4 0 0 1 0 8Z",
+  signal: "M2 8q10-9 20 0M5 12q7-6 14 0m-11 4q4-3 8 0M12 20h.1",
+  info: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM11 11h1v6m-2 0h4M12 7v.2",
+  pulse: "M2 12h5l3-9 4 18 3-9h5",
+  arrow: "m6 9 6 6 6-6",
+  yes: "m4 12 5 5L20 6",
+  no: "M5 12h14",
+  unknown: "M8 8a4 4 0 1 1 6 3.5q-2 1-2 3M12 19v.2",
+  light: "M9 17c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9ZM10 21h4",
+  level: "M3 19h18M3 5v9h18V5M7 9h10M12 5v4",
+  files: "M2 5h8l2 3h10v12H2Z",
+  color: "M12 10a4 4 0 1 1 0-8 4 4 0 0 1 0 8ZM10 16a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM22 16a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"
+};
+function icon(key) {
+  const create = tag => document.createElementNS("http://www.w3.org/2000/svg", tag);
+  const svg = create("svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  svg.classList.add(key);
+  const line = create("path");
+  line.setAttribute("d", artwork[key]);
+  svg.append(line);
+  if (["gantry","enclosure","vat"].includes(key)) {
+    const fill = create("path");
+    fill.setAttribute("d", key === "vat" ? "M6 13h12v3H6Z" : "M8 16v-2l4-2 4 2v2Z");
+    fill.setAttribute("fill", "currentColor");
+    svg.append(fill);
+  }
+  return svg;
+}
+
 class AnyPrintHubEditor extends HTMLElement {
   setConfig(config) { this.config = config; this.draw(); }
   set hass(value) { this.source = value; this.draw(); }
@@ -43,7 +90,9 @@ class AnyPrintHubCard extends HTMLElement {
   static getStubConfig(hass) { return { entity: sources(hass)[0]?.entity_id ?? "" }; }
   getCardSize() { return Math.max(4, Math.ceil((this.shadowRoot?.querySelector("ha-card")?.offsetHeight || 0) / 50)); }
   setConfig(config) {
-    if (this.config?.entity !== config.entity) this.shadowRoot?.querySelector("details")?.removeAttribute("open");
+    if (this.config?.entity !== config.entity) {
+      this.shadowRoot?.querySelectorAll("details").forEach(box => box.open = false);
+    }
     this.config = config;
     this.last = null;
     this.draw();
@@ -127,11 +176,50 @@ class AnyPrintHubCard extends HTMLElement {
       @media (forced-colors:active) { .slot.fed { outline:2px solid Highlight; } }
       footer { border-top:1px solid var(--divider-color); padding-top:12px; margin-top:16px; }
       details { margin-top:10px; font-size:.88rem; }
-      summary { cursor:pointer; padding:6px 0; color:var(--primary-color); }
+      .profile { border-bottom:1px solid var(--divider-color,#8883); padding-bottom:6px; }
+      .profile[open] { padding-bottom:14px; }
+      .profile dl { grid-template-columns:repeat(auto-fit,minmax(min(120px,100%),1fr)); gap:12px; }
+      .profile dt { overflow-wrap:anywhere; }
+      .profile h4 { margin:14px 0 6px; font-size:.86rem; font-weight:600; }
+      .profile ul { display:flex; flex-wrap:wrap; gap:6px; list-style:none; margin:0; padding:0; }
+      .profile li { border-radius:8px; padding:4px 8px; font-size:.81rem; overflow-wrap:anywhere;
+        background:color-mix(in srgb,var(--primary-color,#1688ab) 10%,transparent); }
+      .profile .note { margin-top:8px; font-size:.83rem; color:var(--secondary-text-color); }
+      svg { width:18px; height:18px; flex:none; stroke:currentColor; stroke-width:1.75;
+        stroke-linecap:round; stroke-linejoin:round; fill:none; vertical-align:middle; }
+      .identity { flex-wrap:nowrap; gap:10px; }
+      .identity strong { min-width:0; }
+      .identity .status { flex:none; max-width:42%; overflow-wrap:anywhere; }
+      .identity svg { width:36px; height:36px; padding:6px; border-radius:14px; stroke-width:1.25;
+        background:color-mix(in srgb,var(--primary-color,#1688ab) 12%,transparent); }
+      .identity svg path + path, .metrics svg, summary svg:first-child, .profile li svg {
+        color:var(--primary-color,#1688ab); }
+      .metrics dt, .profile dt, footer span, .profile li, summary { display:flex; align-items:center;
+        gap:6px; overflow-wrap:anywhere; }
+      .metrics dd { font-size:1.06rem; font-weight:600; }
+      footer span { min-width:0; }
+      footer .connected svg, .profile .yes { color:var(--success-color,#279565); }
+      .profile .equipment { padding:12px; border-radius:12px; gap:14px 10px;
+        grid-template-columns:repeat(auto-fit,minmax(min(114px,100%),1fr));
+        background:color-mix(in srgb,var(--primary-color,#1688ab) 6%,transparent); }
+      .equipment dd { font-size:.86rem; }
+      .equipment dt { font-size:.81rem; gap:4px; }
+      .equipment dt svg { width:16px; height:16px; }
+      .equipment dd svg { width:16px; height:16px; margin-right:3px; border-radius:50%;
+        background:color-mix(in srgb,currentColor 12%,transparent); stroke-width:2.4; }
+      .equipment dd .unknown, .equipment dd .no { color:var(--secondary-text-color); }
+      .profile li svg { width:16px; height:16px; }
+      summary { cursor:pointer; min-height:44px; list-style:none; gap:10px; font-size:.94rem; font-weight:500; }
+      summary::-webkit-details-marker { display:none; }
+      summary:focus-visible { outline:2px solid var(--primary-color,#1688ab); outline-offset:2px; border-radius:4px; }
+      summary .arrow { margin-left:auto; }
+      details[open] summary .arrow { transform:rotate(180deg); }
       details dl { margin-top:8px; grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr)); }
     `;
     const card = document.createElement("ha-card");
-    const expanded = root.querySelector("details")?.open === true;
+    const expanded = root.querySelector("details.connection")?.open === true;
+    const profileOpen = root.querySelector("details.profile")?.open === true;
+    const focused = root.activeElement?.closest("details")?.className;
     root.replaceChildren(style, card);
     const add = (parent, element, text = "") => {
       const node = document.createElement(element);
@@ -146,6 +234,12 @@ class AnyPrintHubCard extends HTMLElement {
     const a = state.attributes;
     const on = state.state === "online";
     const head = add(card, "header");
+    head.className = "identity";
+    const device = a.device_profile;
+    const shape = device?.conflict ? "cube" : device?.technology === "resin" ? "vat" :
+      device?.technology !== "fdm" ? "cube" : ["Kobra S1","Kobra S1 Max"].includes(device.model)
+        ? "enclosure" : "gantry";
+    head.append(icon(shape));
     add(head, "strong", (a.friendly_name || "AnyPrintHub").replace(/^AnyPrintHub /, ""));
     const status = on ? "Online" : state.state === "offline" ? "Offline" : tr("Nicht verfügbar", "Unavailable");
     add(head, "span", status).className = on ? "status online" : "status";
@@ -237,6 +331,17 @@ class AnyPrintHubCard extends HTMLElement {
         if (valid(a[key])) motion.push([tr(de,en), key === "box_fan_level"
           ? tr("Stufe ", "Level ") + number.format(a[key]) : number.format(a[key]) + " %"]);
       }
+      if (a.device_profile?.technology === "resin") {
+        for (const [key, de, en] of [
+          ["job_model_height","Modellhöhe","Model height"], ["job_z_thick","Schichtdicke","Layer thickness"],
+          ["job_on_time","Belichtung","Exposure"], ["job_off_time","Belichtungspause","Light-off time"],
+          ["job_bottom_time","Bodenbelichtung","Bottom exposure"], ["job_bottom_layers","Bodenschichten","Bottom layers"],
+          ["job_anti_alias_count","Kantenglättung","Anti-aliasing"], ["job_z_up_height","Hubhöhe","Lift height"],
+          ["job_z_up_speed","Hubgeschwindigkeit","Lift speed"], ["job_z_down_speed","Absenkgeschwindigkeit","Retract speed"]
+        ]) {
+          if (valid(a[key])) motion.push([tr(de,en), [number.format(a[key]),a[key+"_unit"]].filter(Boolean).join(" ")]);
+        }
+      }
       show(motion, "motion");
     } else if (on) {
       const last = terminal ? a.job_state : a.last_job_result;
@@ -263,9 +368,13 @@ class AnyPrintHubCard extends HTMLElement {
         && !(key.startsWith("secondary_ace_") && groups?.secondary_ace_spools));
       if (metrics.length) {
         const grid = add(card, "dl");
+        grid.className = "metrics";
+        const symbols = {nozzle_temperature:"nozzle",bed_temperature:"bed",print_count:"cube",
+          total_print_time:"clock",total_material_used:"reel",nozzle_diameter:"nozzle"};
         for (const [key, de, en] of metrics) {
           const metric = add(grid, "div");
-          add(metric, "dt", tr(de, en));
+          add(metric, "dt", tr(de, en)).prepend(icon(symbols[key] ||
+            (key.endsWith("humidity") ? "humidity" : "temperature")));
           const hours = key === "total_print_time" && a[key + "_unit"] === "s";
           const value = hours ? a[key] / 3600 : a[key];
           const unit = hours ? "h" : a[key + "_unit"] || "";
@@ -396,12 +505,111 @@ class AnyPrintHubCard extends HTMLElement {
       disconnected: tr("getrennt", "disconnected")
     };
     const missing = tr("getrennt", "disconnected");
-    add(footer, "span", "Cloud · " + (a.cloud_status === "connected" ? connected : issues[a.cloud_status] || missing));
-    add(footer, "span", "MQTT · " + (a.mqtt_ready === true && a.mqtt_status === "ready"
-      ? connected : issues[a.mqtt_status] || missing));
+    const connection = (name, symbol, ready, status) => {
+      const row = add(footer, "span", name + " · " + (ready ? connected : issues[status] || missing));
+      row.prepend(icon(symbol));
+      if (ready) row.className = "connected";
+    };
+    connection("Cloud", "cloud", a.cloud_status === "connected", a.cloud_status);
+    connection("MQTT", "signal", a.mqtt_ready === true && a.mqtt_status === "ready", a.mqtt_status);
+    const disclosure = (panel, symbol, title) => {
+      const summary = add(panel, "summary", title);
+      summary.prepend(icon(symbol));
+      summary.append(icon("arrow"));
+    };
+    const profile = a.device_profile;
+    if (profile) {
+      const panel = add(card, "details");
+      panel.className = "profile";
+      panel.open = profileOpen;
+      disclosure(panel, "info", tr("Geräteinformationen", "Device information"));
+      const facts = add(panel, "dl");
+      const unknown = tr("Unbekannt", "Unknown");
+      let equipment;
+      const fact = (name, value, symbol, state) => {
+        if (symbol && !equipment) {
+          equipment = add(panel, "dl");
+          equipment.className = "equipment";
+        }
+        const cell = add(symbol ? equipment : facts, "div");
+        const title = add(cell, "dt", name);
+        if (symbol) title.prepend(icon(symbol));
+        const result = add(cell, "dd", value ?? unknown);
+        if (state) result.prepend(icon(state));
+      };
+      fact(tr("Modell", "Model"), profile.model);
+      fact(tr("Modellnummer", "Model number"), profile.model_id);
+      fact(tr("Druckverfahren", "Technology"), profile.technology === "fdm" ? "FDM" :
+        profile.technology === "resin" ? "Resin / LCD" : unknown);
+      fact("Firmware", profile.firmware);
+      if (profile.conflict) {
+        add(panel,"div",tr("Widersprüchliche Gerätedaten", "Conflicting device data")).className = "note";
+      }
+      if (on && profile.online) {
+        const accessory = (title, symbol, value) => {
+          const state = value === true ? "yes" : value === false ? "no" : "unknown";
+          fact(title, {yes:tr("Erkannt","Detected"), no:tr("Nicht angeschlossen","Disconnected"), unknown}[state],
+            symbol, state);
+        };
+        const plate = {textured_pei_plate:tr("Strukturierte PEI-Platte","Textured PEI plate"),
+          smooth_transfer_plate:tr("Glatte Transferplatte","Smooth transfer plate"),
+          low_temperature_plate:tr("Niedrigtemperaturplatte","Low temperature plate")};
+        if (Object.hasOwn(plate,a.build_plate_type)) fact(tr("Druckplatte","Build plate"),plate[a.build_plate_type],"bed");
+        if (a.nozzle_material === "brass" || a.nozzle_material === "hardened_steel")
+          fact(tr("Düsenmaterial","Nozzle material"),a.nozzle_material === "brass"
+            ? tr("Messing","Brass") : tr("Gehärteter Stahl","Hardened steel"),"nozzle");
+        if (Number.isInteger(profile.slots)) fact(tr("Materialplätze","Material slots"), profile.slots,"reel");
+        if (profile.holder) fact(tr("Halterung","Holder"), profile.holder === "internal" ?
+          tr("Intern","Internal") : tr("Extern","External"),"reel");
+        if (profile.technology !== "resin" && !profile.conflict) {
+          const units = profile.units || {};
+          if (!Object.keys(units).length && (profile.ace !== undefined || profile.functions?.includes("multi_color_box")))
+            accessory("ACE","ace",profile.ace);
+          for (const index of ["0","1"]) {
+            const type = units[index];
+            if (type) fact("ACE " + (Number(index)+1), type === "ace_2_pro" ? "ACE 2 Pro" :
+              type === "ace_1_pro" ? "ACE 1 Pro" : tr("Erkannt","Detected"),"ace","yes");
+          }
+        }
+        accessory(tr("Kamera","Camera"),"camera",profile.camera);
+        accessory(tr("USB-Speicher","USB storage"),"usb",profile.usb);
+      }
+      const features = {
+        axle_movement:tr("Achsenbewegung","Axis motion"), file_manager:tr("Dateiverwaltung","File management"),
+        exposure_test:tr("Belichtungstest","Exposure test"), lcd_peer_video:tr("LCD-Kamera","LCD camera"),
+        fdm_axis_move:tr("FDM-Achsenbewegung","FDM axis motion"), fdm_peer_video:tr("FDM-Kamera","FDM camera"),
+        device_startup_self_test:tr("Geräteselbsttest","Device self-test"),
+        print_startup_self_test:tr("Selbsttest vor Druck","Pre-print self-test"),
+        automatic_operation:tr("Automatikbetrieb","Automatic operation"),
+        residue_clean:tr("Rückstandsreinigung","Residue cleaning"), novice_guide:tr("Einrichtungsassistent","Setup guide"),
+        release_film:tr("Trennfolie","Release film"), task_mode:tr("Auftragsmodus","Task mode"),
+        lcd_intelligent_materials_box:tr("Intelligenter Resinbehälter","Smart resin container"),
+        lcd_auto_out_in_materials:tr("Automatische Resinzufuhr und Entnahme","Automatic resin feed and removal"),
+        m7pro_automatic_operation:tr("M7 Pro Automatik","M7 Pro automation"),
+        ai_detection:tr("KI-Erkennung","AI detection"), auto_leveler:tr("Automatische Nivellierung","Auto leveling"),
+        vibration_compensation:tr("Vibrationskompensation","Vibration compensation"),
+        time_lapse:tr("Zeitraffer","Time lapse"), video_light:tr("Kameralicht","Camera light"),
+        box_light:tr("Gehäusebeleuchtung","Chamber light"), multi_color_box:tr("Mehrfarbdruck","Multicolor printing")
+      };
+      add(panel,"h4",tr("Vom Drucker gemeldete Funktionen","Printer-reported features"));
+      const symbols = {auto_leveler:"level",video_light:"light",box_light:"light",file_manager:"files",
+        time_lapse:"clock",lcd_peer_video:"camera",fdm_peer_video:"camera",multi_color_box:"color",
+        exposure_test:"light",vibration_compensation:"pulse",lcd_intelligent_materials_box:"vat"};
+      const list = add(panel,"ul");
+      for (const key of profile.functions || []) {
+        if (Object.hasOwn(features,key)) add(list,"li",features[key]).prepend(icon(symbols[key] || "yes"));
+      }
+      if (!list.childElementCount) add(panel,"div",tr("Keine Angaben","No details reported")).className = "note";
+      if (profile.unknown_functions) add(panel,"div",tr("Weitere Kennungen · ","Other codes · ") +
+        profile.unknown_functions).className = "note";
+    }
     const details = add(card, "details");
+    details.className = "connection";
     details.open = expanded;
-    add(details, "summary", tr("Verbindungsdiagnose", "Connection diagnostics"));
+    disclosure(details, "pulse", tr("Verbindungsdiagnose", "Connection diagnostics"));
+    if (focused === "profile" || focused === "connection") {
+      root.querySelector("details." + focused + " summary")?.focus({preventScroll:true});
+    }
     const grid = add(details, "dl");
     const field = (name, value) => {
       const row = add(grid, "div");

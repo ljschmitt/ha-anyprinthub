@@ -17,8 +17,10 @@ def discover(hass, entry, add, factory, keys, optional):
         for pid, candidates in pending.items():
             _, attrs = runtime.snapshot(pid)
             for key, source in list(candidates.items()):
-                if key in optional and source not in attrs and f"{entry.entry_id}_{pid}_{key}" not in known:
-                    continue
+                observed = source in attrs or key in attrs.get("filament", {})
+                if f"{entry.entry_id}_{pid}_{key}" not in known:
+                    if not runtime.profile(pid).permits(key, observed) or (key in optional and not observed):
+                        continue
                 entities.append(factory(entry, pid, key))
                 del candidates[key]
         if entities:

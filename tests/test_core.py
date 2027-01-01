@@ -4,6 +4,9 @@ import json
 import unittest
 from pathlib import Path
 
+from custom_components.anyprinthub.capabilities import FUNCTIONS, RESIN, detect
+from custom_components.anyprinthub.models import PRODUCTS, identify
+from custom_components.anyprinthub.telemetry import job_readings, readings, report
 from custom_components.anyprinthub.connection import MqttSession, Phase
 from custom_components.anyprinthub.snapshot import Reading, project
 
@@ -113,3 +116,117 @@ class PackageTests(unittest.TestCase):
         self.assertFalse(any(
             path.suffix in {".key", ".pem", ".crt", ".pfx"} for path in package.rglob("*")
         ))
+
+
+class ModelTests(unittest.TestCase):
+    def test_all_reference_models_and_families(self):
+        names = ("Kobra 2", "Kobra 2 Pro", "Kobra 2 Max", "Kobra 3", "Kobra 3 Combo",
+                 "Kobra 3 Combo V2", "Kobra 3 Max", "Kobra S1", "Kobra S1 Max", "Kobra X",
+                 "Photon Mono M5s", "Photon Mono M7 Pro")
+        self.assertEqual(set(PRODUCTS), set(names))
+        for name in names:
+            with self.subTest(model=name):
+                profile = detect({"model": "Anycubic " + name, "name": "untrusted"})
+                resin = name.startswith("Photon")
+                self.assertEqual(profile.model.label, name)
+                self.assertEqual(profile.model.technology, "resin" if resin else "fdm")
+                self.assertTrue(profile.permits("job_progress"))
+                self.assertEqual(profile.permits("curr_nozzle_temp", True), not resin)
+                self.assertEqual(profile.permits("ace_spools", True), not resin)
+                self.assertTrue(all(profile.permits(k) == resin for k in RESIN))
+                self.assertFalse(profile.model.number)
+        self.assertEqual(identify({"model": "Anycubic M7 Pro"}).label, "Photon Mono M7 Pro")
+        self.assertEqual(identify({"model": "ANYCUBIC  Kobra 3 V2 Combo"}).label, "Kobra 3 Combo V2")
+        self.assertEqual(identify({"machine_type": 20023}).label, "Kobra 2 Max")
+        self.assertEqual(identify({"machine_type": "20030"}).label, "Kobra X")
+        self.assertEqual(identify({"machine_type": 20029}).label, "Kobra S1 Max")
+
+    def test_name_fallback_decodes_only_and_user_name_cannot_select_a_model(self):
+        self.assertFalse(identify({"name": "Anycubic Kobra X"}).codec)
+        model = identify({"model": "Anycubic Kobra X"})
+        self.assertFalse(model.number)
+        row = {"device_status": 1, "multi_color_box": [{"id": -1, "slots": []}],
+               "hardware_settings": {"diameter": 0.4}}
+        _, attrs = project(readings(row, model.codec))
+        self.assertEqual(attrs["nozzle_diameter"], 0.4)
+        self.assertIn("material_rack_spools", attrs["filament"])
+        s1 = identify({"model": "Kobra S1 Max"})
+        self.assertEqual(job_readings({"print_time": 90}, s1.codec)["job_time_elapsed"].value, "1.5")
+
+    def test_unknown_conflicting_and_malformed_device_evidence(self):
+        for raw in (False, [], -42, 0, "test", {}, None):
+            self.assertFalse(identify({"machine_type": raw}).number)
+        future = detect({"model": "unverified", "machine_type": 29999})
+        self.assertIsNone(future.model.label)
+        self.assertTrue(future.permits("job_progress"))
+        self.assertFalse(future.permits("curr_hotbed_temp"))
+        self.assertTrue(future.permits("curr_hotbed_temp", True))
+        self.assertEqual(detect({}, {"base": {"material_type": "Resin"}}).model.technology, "resin")
+        mismatch = detect({"model": "Photon Mono M5s", "machine_type": 20030})
+        self.assertTrue(mismatch.model.conflict)
+        self.assertFalse(mismatch.model.codec)
+        self.assertFalse(mismatch.permits("curr_nozzle_temp", True))
+        self.assertTrue(identify({"machine_type": 20030}, {"machine_type": 20023}).conflict)
+
+    def test_function_catalogue_firmware_and_private_fields(self):
+        self.assertEqual(len(FUNCTIONS), 23)
+        flags = list(FUNCTIONS) + [True, "2006", "bogus", 8888, "8888", None, [], {}, 22.1]
+        row = {"model": "Kobra 3", "type_function_ids": flags, "version": {"firmware_version": "1.2.3"},
+               "name": "private", "key": "private", "machine_mac": "private"}
+        profile = detect(row)
+        data = profile.describe({}, {}, True)
+        self.assertEqual(data["functions"], list(FUNCTIONS.values()))
+        self.assertEqual(data["unknown_functions"], 1)
+        self.assertNotIn("private", json.dumps(data))
+        self.assertNotIn("camera", data)
+        self.assertNotIn("ace", data)
+        self.assertEqual(detect({"model": "Kobra 3"}, previous=profile).functions, profile.functions)
+        changed = detect({"model": "Kobra 3", "version": "1.2.4"}, previous=profile)
+        self.assertIsNone(changed.functions)
+        self.assertEqual(changed.model.firmware, "1.2.4")
+        self.assertIsNone(identify({"version": {"firmware_version": "private"}}).firmware)
+        self.assertEqual(detect({"type_function_ids": []}).functions, frozenset())
+        self.assertEqual(detect({}, {"type_function_ids": ["22", "36"]}).functions, {22, 36})
+
+    def test_reported_peripherals_and_offline(self):
+        event = {"type": "peripherie", "action": "query", "state": "done",
+                 "data": {"udisk": "0", "multiColorBox": 1, "camera": True, "usb_path": "private"}}
+        values = report(event, "20030")
+        profile = detect({"machine_type": 20030})
+        details = profile.describe(values, {}, True)
+        self.assertTrue(details["camera"] and details["ace"])
+        self.assertFalse(details["usb"])
+        self.assertNotIn("private", json.dumps(details))
+        self.assertNotIn("usb", profile.describe(values, {}, False))
+        self.assertFalse(report(dict(event, state="failed"), "20030"))
+        self.assertFalse(report(dict(event, data={"camera": "unknown", "udisk": []}), "20030"))
+
+    def test_kobra_x_material_layout_and_box_reports(self):
+        rack = {"id": -1, "slots": []}
+        first = {"id": 0, "slots": [], "model": "ACE Pro"}
+        second = {"id": 1, "slots": [], "model_id": 40002}
+        for boxes, count in (([rack], 4), ([first, rack], 7), ([second, rack, first], 11)):
+            row = {"machine_type": 20030, "device_status": 1, "multi_color_box": boxes}
+            detail = {"multi_color_box": rack}
+            profile = detect(row, detail)
+            values = readings(row, profile.model.codec)
+            info = profile.describe(values, project(values)[1], True)
+            self.assertEqual(info["slots"], count)
+            self.assertEqual(len(info["units"]), len(boxes) - 1)
+            self.assertEqual(info["holder"], "internal")
+        self.assertEqual(info["units"], {"0": "ace_1_pro", "1": "ace_2_pro"})
+        self.assertEqual(detect({"multi_color_box": [second]}).boxes, ((1, "40002"),))
+
+    def test_resin_excludes_placeholder_filament_and_keeps_real_zero(self):
+        profile = detect({"material_type": "Resin"})
+        values = readings({"device_status": 1, "parameter": {"curr_nozzle_temp": 0},
+                           "multi_color_box": [{"id": 0, "slots": []}]}, "")
+        values.update(job_readings({"settings": {"settings": {"off_time": 0, "on_time": 2.5},
+                                                "model_hight": 45}}, ""))
+        attrs = project(profile.filter_values(values))[1]
+        self.assertNotIn("nozzle_temperature", attrs)
+        self.assertNotIn("filament", attrs)
+        self.assertEqual(attrs["job_off_time"], 0)
+        self.assertEqual(attrs["job_on_time"], 2.5)
+        self.assertEqual(attrs["job_model_height_unit"], "mm")
+        self.assertNotIn("job_on_time", detect({"material_type": "Filament"}).filter_values(values))

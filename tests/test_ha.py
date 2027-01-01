@@ -12,7 +12,7 @@ from homeassistant.components import frontend
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.anyprinthub import DOMAIN, cloud, config_flow, runtime
@@ -123,7 +123,7 @@ async def test_failed_then_valid_login_and_cloud_only(hass, app):
         sensors = [row for row in entities if row.domain == "sensor"]
         buttons = [row for row in entities if row.domain == "button"]
         assert len(buttons) == 6 and all(row.disabled for row in buttons)
-        assert len([r for r in sensors if r.unique_id.endswith("_spools")]) == 6
+        assert not any(r.unique_id.endswith("_spools") for r in sensors)
         sensors = [row for row in sensors if row.unique_id.endswith("_printer_status")]
         assert len(sensors) == 2
         states = {hass.states.get(row.entity_id).state: hass.states.get(row.entity_id) for row in sensors}
@@ -533,11 +533,11 @@ async def test_spool_sensors_follow_box_slot_and_printer(hass, app):
         def state(key, printer=pid):
             return hass.states.get(entity(key, printer).entity_id)
 
-        assert len([uid for uid in entities if uid.endswith("_spools")]) == 6
+        assert len([uid for uid in entities if uid.endswith("_spools")]) == 3
         for key in ("material_rack_spools", "ace_spools", "secondary_ace_spools"):
             assert entity(key).device_id == entity("printer_status").device_id
             assert state(key).state == "active"
-            assert state(key, other).state == "unavailable"
+            assert f"{entry.entry_id}_{other}_{key}" not in entities
             assert state(key).attributes["spool_info"] == state("printer_status").attributes["filament"][key]["spool_info"]
         assert state("material_rack_spools").attributes["spool_info"][3]["reserved_by_ace"]
 
@@ -563,7 +563,7 @@ async def test_spool_sensors_follow_box_slot_and_printer(hass, app):
         boxes[:] = [rack]
         clock.monotonic.return_value = 280
         await active._tick(None)
-        assert state("secondary_ace_spools").state == state("ace_spools").state == "inactive"
+        assert state("secondary_ace_spools").state == state("ace_spools").state == "unavailable"
         assert state("material_rack_spools").attributes["spool_info"][3]["ams_index"] == 3
         active._mqtt_event("report", pid, {"printer_online": Reading("off")}, "onlineReport")
         assert state("material_rack_spools").state == "unavailable"
@@ -1252,3 +1252,83 @@ async def test_job_sensors_and_confirmed_outcome_without_final_mqtt(hass, app):
         assert await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
         assert not active.listeners
+
+
+async def test_device_profiles_resin_firmware_and_reappearing_accessories(hass, app):
+    entry = fixture_entry(hass)
+    pid, other = entry.data["printers"]
+    row = {"device_status": 1, "key": "fixture", "model": "Anycubic Kobra X", "machine_type": 20030,
+           "version": {"firmware_version": "1.0.0"}, "type_function_ids": [22, 2006]}
+    rack = {"id": -1, "slots": []}
+    ace = {"id": 0, "temp": 28, "slots": [], "model_id": 40002, "humidity": 0}
+    row["multi_color_box"] = [rack]
+    resin = {"device_status": 1, "is_printing": 2, "model": "Anycubic M7 Pro", "type_function_ids": [3, 35],
+             "curr_nozzle_temp": 0, "multi_color_box": [{"id": 0, "slots": []}]}
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value={pid: row, other: resin}),
+        patch.object(Cloud, "projects", return_value={other: {"id": 5, "print_status": 1, "on_time": 2.5}}),
+        patch.object(Cloud, "info", side_effect=lambda key: {"multi_color_box": rack} if key == pid else
+                     {"base": {"material_type": "Resin"}}),
+        patch.object(Cloud, "hardware", return_value={}) as hardware,
+        patch.object(Cloud, "control", new_callable=AsyncMock) as send,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        active = entry.runtime_data
+        registry = er.async_get(hass)
+
+        def entity(key, printer=pid):
+            return next((e for e in er.async_entries_for_config_entry(registry, entry.entry_id)
+                         if e.unique_id == f"{entry.entry_id}_{printer}_{key}"), None)
+
+        def val(key, printer=pid):
+            return hass.states.get(entity(key, printer).entity_id).state
+
+        def device():
+            return dr.async_get(hass).async_get(entity("printer_status").device_id)
+
+        async def poll():
+            active._details.clear()
+            await active._sync_account()
+            active._notify()
+            await hass.async_block_till_done()
+
+        assert device().model == "Kobra X" and device().model_id == "20030" and device().sw_version == "1.0.0"
+        assert val("material_rack_spools") == "active" and not entity("ace_spools")
+        assert not entity("job_on_time") and val("job_on_time", other) == "2.5"
+        assert all(entity(k, other) is None for k in ("curr_nozzle_temp", "fan_speed_pct", "material_rack_spools",
+                                                        "ace_spools", "target_hotbed_temp", "print_speed_pct"))
+        assert "nozzle_temperature" not in active.snapshot(other)[1]
+        assert "filament" not in active.snapshot(other)[1]
+        assert active.snapshot(pid)[1]["device_profile"]["slots"] == 4
+        row["multi_color_box"] = [rack, ace]
+        await poll()
+        assert val("ace_humidity") == "0" and val("ace_spools") == "active"
+        eid = entity("ace_spools").entity_id
+        active._mqtt_event("ready")
+        active._mqtt_event("report", pid, report({"type": "peripherie", "action": "query", "state": "done",
+                           "data": {"camera": "1", "udisk": False, "usb_path": "private"}}, "20030"))
+        active._mqtt_event("report", pid, {"ace_current_temperature": Reading("32", "°C")})
+        assert active.snapshot(pid)[1]["device_profile"]["camera"] is True
+        assert active.snapshot(pid)[1]["device_profile"]["slots"] == 7
+        assert "private" not in json.dumps(await async_get_config_entry_diagnostics(hass, entry))
+        row["multi_color_box"] = [rack]
+        await poll()
+        assert val("ace_spools") == val("ace_current_temperature") == "unavailable"
+        assert "ace_temperature" not in active.snapshot(pid)[1]
+        row.update(version={"firmware_version": "1.0.1"}, type_function_ids=[37], multi_color_box=[ace, rack])
+        await poll()
+        assert device().sw_version == "1.0.1"
+        assert hardware.await_count == 2
+        assert active.snapshot(pid)[1]["device_profile"]["functions"] == ["auto_leveler"]
+        assert "camera" not in active.snapshot(pid)[1]["device_profile"]
+        assert val("ace_spools") == "active" and entity("ace_spools").entity_id == eid
+        row["device_status"] = 2
+        await poll()
+        assert val("ace_spools") == "unavailable"
+        assert "units" not in active.snapshot(pid)[1]["device_profile"]
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert entity("ace_spools").entity_id == eid and val("ace_spools") == "unavailable"
+        send.assert_not_awaited()
+        assert await hass.config_entries.async_unload(entry.entry_id)

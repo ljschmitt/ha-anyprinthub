@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from math import isfinite
 
+from .capabilities import RESIN
 from .spools import SpoolValue, inventory
 
 
@@ -35,6 +36,7 @@ DRYING_KEYS = ("dry_status", "secondary_dry_status")
 
 # Map semantic keys to fixed output keys, independent of user-defined entity names.
 METRICS = {
+    **{key: key for key in RESIN},
     "curr_nozzle_temp": "nozzle_temperature",
     "curr_hotbed_temp": "bed_temperature",
     "ace_current_temperature": "ace_temperature",

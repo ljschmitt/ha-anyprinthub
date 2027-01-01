@@ -5,18 +5,19 @@ from datetime import datetime
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.core import callback
 
+from .capabilities import RESIN
 from .monitor import Monitor, discover
 from .snapshot import METRICS
 from .telemetry import ACTIVE, PREPARATION, TERMINAL
-from .spools import SOURCES, inventory
+from .spools import SOURCES
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
     entities = []
     for pid in entry.data["printers"]:
         entities.append(PrinterStatus(entry, pid))
-        entities.extend(SpoolSensor(entry, pid, key) for key in SOURCES)
     async_add_entities(entities)
+    discover(hass, entry, async_add_entities, SpoolSensor, {key: key for key in SOURCES}, SOURCES)
     discover(hass, entry, async_add_entities, Measurement, SOURCES_BY_KEY, OPTIONAL)
 
 
@@ -50,10 +51,9 @@ class SpoolSensor(PrinterEntity):
     _attr_icon = "mdi:printer-3d-nozzle-outline"
 
     def _refresh(self):
-        readings = self._runtime.current(self._pid)
-        online = readings.get("printer_online")
-        self._attr_available = bool(online and online.value == "on")
-        group = inventory(readings).get(self._attr_translation_key) if self._attr_available else None
+        status, attrs = self._runtime.snapshot(self._pid)
+        group = attrs.get("filament", {}).get(self._attr_translation_key)
+        self._attr_available = status == "online" and bool(group)
         self._attr_native_value = "active" if group else "inactive"
         self._attr_extra_state_attributes = {
             "anyprinthub_spool": self._attr_translation_key,
@@ -63,7 +63,7 @@ class SpoolSensor(PrinterEntity):
 
 class PrinterStatus(PrinterEntity):
     _attr_options = ["online", "offline"]
-    _unrecorded_attributes = frozenset({"filament", "job_name"})
+    _unrecorded_attributes = frozenset({"filament", "job_name", "device_profile"})
 
     def __init__(self, entry, pid):
         super().__init__(entry, pid, "printer_status")
@@ -96,6 +96,7 @@ OPTIONAL = DRY | {"ace_current_temperature", "secondary_ace_current_temperature"
                   "box_fan_level", "aux_fan_speed_pct"}
 OPTIONS = {"job_state": STATES, "job_phase": PHASES, "last_job_result": TERMINAL}
 UNITS = {
+    **{key: unit for key, (_, unit) in RESIN.items() if unit},
     "job_time_elapsed": "min", "job_time_remaining": "min", "total_print_time": "s",
     "total_material_used": "kg", "nozzle_diameter": "mm", "job_progress": "%",
     "print_speed_pct": "%", "fan_speed_pct": "%", "aux_fan_speed_pct": "%",
@@ -135,6 +136,8 @@ class Measurement(Monitor, SensorEntity):
         self._attr_available = status == "online"
         key = self._key
         value = attrs.get(SOURCES_BY_KEY[key])
+        self._attr_available = (self._attr_available and self._runtime.profile(self._pid).permits(key, value is not None)
+                                and (key not in OPTIONAL or value is not None))
         if key in ("job_state", "job_phase") and not value and attrs.get("work_state") == "free":
             value = "idle"
         if key == "job_eta" and value:

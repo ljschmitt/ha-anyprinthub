@@ -37,6 +37,7 @@ class Indicator(Monitor, BinarySensorEntity):
             value = status == "online"
         elif key in DRY:
             value = attrs.get(key)
+            self._attr_available = self._attr_available and value is not None
         elif key in ("is_busy", "is_available"):
             if active or work == "busy":
                 value = key == "is_busy"

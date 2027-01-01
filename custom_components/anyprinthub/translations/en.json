@@ -271,6 +271,36 @@
       },
       "secondary_dry_status_remaining_time": {
         "name": "ACE 2 drying remaining time"
+      },
+      "job_z_thick": {
+        "name": "Layer thickness"
+      },
+      "job_model_height": {
+        "name": "Model height"
+      },
+      "job_anti_alias_count": {
+        "name": "Anti-aliasing count"
+      },
+      "job_on_time": {
+        "name": "Exposure time"
+      },
+      "job_off_time": {
+        "name": "Light-off time"
+      },
+      "job_bottom_time": {
+        "name": "Bottom exposure"
+      },
+      "job_bottom_layers": {
+        "name": "Bottom layers"
+      },
+      "job_z_up_height": {
+        "name": "Lift height"
+      },
+      "job_z_up_speed": {
+        "name": "Lift speed"
+      },
+      "job_z_down_speed": {
+        "name": "Retract speed"
       }
     },
     "button": {
