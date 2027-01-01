@@ -13,7 +13,8 @@ NOZZLES = {
 }
 PLATE_CODES = {name: code for code, name in PLATES.items()}
 PROFILES = {"nozzle_selection": NOZZLES, "build_plate_selection": PLATE_CODES}
-LIGHTS = ("camera_light", "box_light")
+LIGHT_TYPES = {"camera_light": 3, "box_light": 2, "printhead_light": 1}
+LIGHTS = tuple(LIGHT_TYPES)
 TEMPS = {"target_nozzle_temp": "nozzle_temp_limit", "target_hotbed_temp": "hotbed_temp_limit"}
 FANS = ("fan_speed_pct", "aux_fan_speed_pct", "box_fan_level")
 SPEED = "print_speed_mode"
@@ -60,15 +61,13 @@ def channels(raw):
 
 
 def lights(profile, values):
-    """Use a dedicated type for X. Never present one lamp as two controls."""
+    """Explicit Slicer light lists take precedence over model capability flags."""
     flags = profile.functions or ()
-    result = {}
-    if profile.model.number == KOBRA_X:
-        result["camera_light"] = 3
-    else:
-        if 40 in flags or "light_1" in values:
-            result["camera_light"] = 1
-        if 41 in flags or "light_2" in values:
+    result = {key: kind for key, kind in LIGHT_TYPES.items() if f"light_{kind}" in values}
+    if "light_list" not in values:
+        if profile.model.number == KOBRA_X or 40 in flags:
+            result["camera_light"] = 3
+        if 41 in flags:
             result["box_light"] = 2
     return result
 
@@ -138,8 +137,7 @@ def order(pid, action, value, *, project=None, count=None, light=None):
             data["hotbed_settings"] = {"material": PLATE_CODES[value]}
         return {**base, "order_id": 1253, "data": data}
     if action in LIGHTS:
-        types = (1, 3) if action == "camera_light" else (2,)
-        if type(light) is not int or light not in types or type(value) is not bool:
+        if type(light) is not int or light != LIGHT_TYPES[action] or type(value) is not bool:
             raise ValueError("Invalid light")
         return {**base, "order_id": 1233, "project_id": 0,
                 "data": {"type": light, "status": int(value), "brightness": 100 if value else 0}}

@@ -31,6 +31,8 @@ class Browser:
     page: int = 0
     more: bool = True
     space: dict = field(default_factory=dict)
+    retain_upload: bool = False
+    strict: bool = False
     deletion: tuple | None = None
     selected: tuple | None = None
     review: tuple | None = None
@@ -51,6 +53,7 @@ class FileManager:
         self.rt = runtime
         self.browsers = {}
         self.pending = {}
+        self.active_actions = set()
         self.deletions = {}
         self.transfer = None
         self.cooldown = {}
@@ -132,7 +135,7 @@ class FileManager:
                     if not response or not self.ready(pid, True) or rt._routes.get(pid) != browser.route:
                         raise ValueError
                     msgid, items = response
-                    if msgid is None or str(msgid) == expected:
+                    if (not browser.strict and msgid is None) or (msgid is not None and str(msgid) == expected):
                         browser.add(items)
                         browser.more = False
                         return
@@ -210,7 +213,7 @@ class FileManager:
                 await rt.api.remove_file(item["_id"])
                 return
             # Explicit confirmation covers re-listing this folder and one delete request.
-            check = Browser(browser.source, browser.route, browser.path)
+            check = Browser(browser.source, browser.route, browser.path, strict=browser.strict)
             await self.directory(pid, check, valid, internal=True)
             if (not valid() or not self.ready(pid) or not self.ready(pid, True)
                     or list(check.items.values()).count(item) != 1):
@@ -377,7 +380,8 @@ class FileManager:
                 if (not tx or tx.owner != identity or tx.key not in b.items or not valid()
                         or self.view(pid, item) != view):
                     raise ValueError
-                payload["data"]["file_id"] = await tx.send(True)
+                payload["data"]["file_id"] = await tx.send(not b.retain_upload)
+                payload["data"]["is_delete_file"] = int(not b.retain_upload)
                 expiry = time.monotonic() + 60
             async with rt._lock:
                 if not self.ready(pid) or expiry < time.monotonic():
@@ -394,6 +398,13 @@ class FileManager:
                 rt._confirm(pid)
                 await rt._sync_account()
                 rt._notify()
+                if b.strict and b.source in ("local", "usb"):
+                    if not valid() or not self.ready(pid) or expiry < time.monotonic():
+                        raise ValueError
+                    check = Browser(b.source, b.route, b.path, strict=True)
+                    await self.directory(pid, check, valid, internal=True)
+                    if list(check.items.values()).count(item) != 1:
+                        raise ValueError
                 if (b.source == "usb" and getattr(rt.current(pid).get("peripheral_usb"), "value", None) == "off"):
                     raise ValueError
                 if (not valid() or not stock_ok() or expiry < time.monotonic() or self.view(pid, item) != view
@@ -442,7 +453,10 @@ class FileManager:
             slots = [{k: v for k, v in s.items() if k != "wire"} for s in view["slots"]]
             for slot in slots:
                 slot.update(self.rt.rolls.level(pid, slot["slot"]))
-            return dict(public(item), **{**view, "slots": slots})
+            detail = dict(public(item), **{**view, "slots": slots})
+            if b.source == "cloud":
+                detail["file_id"] = item["_id"]
+            return detail
         if action != "review" or b.selected != (key, self.view(pid, item)):
             raise ValueError
         view = b.selected[1]

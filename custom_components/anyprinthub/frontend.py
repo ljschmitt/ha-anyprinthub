@@ -115,6 +115,10 @@ async def websocket_camera(hass, connection, msg):
     if not target:
         return
     _, runtime, pid, authorize = target
+    if runtime.camera_busy(pid):
+        # No camera request was sent. Only this error permits a short client-side wait.
+        connection.send_error(msg["id"], "camera_busy", "Cloud request in progress")
+        return
     try:
         session = await runtime.open_camera(
             pid, msg["revision"], msg["legacy"], lambda: connection.user.is_admin and authorize()

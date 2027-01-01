@@ -1,4 +1,9 @@
 // Imported only after the user starts a session. No camera or microphone capture.
+export async function prepareViewer(legacy) {
+  if (typeof RTCPeerConnection !== "function") throw Error();
+  if (!legacy) await import("./agora-4.24.4.js");
+}
+
 export async function connect(session, video, signal, fail, reconnecting) {
   if (signal.aborted) return;
   if (session.transport === "kinesis") return kinesis(session, video, signal, fail, reconnecting);
@@ -8,7 +13,7 @@ export async function connect(session, video, signal, fail, reconnecting) {
   sdk.setLogLevel(4);
   sdk.disableLogUpload();
   const client = sdk.createClient({mode:"live", codec:"h264", role:"host"});
-  let remote, pending = false;
+  let remote, publisher, pending = false;
   const leave = () => { void client.leave().catch(() => {}); };
   signal.addEventListener("abort", () => {
     client.removeAllListeners();
@@ -19,6 +24,7 @@ export async function connect(session, video, signal, fail, reconnecting) {
   async function subscribe(user, media) {
     if (signal.aborted || pending || remote || media !== "video" || !matches(user)) return;
     pending = true;
+    publisher = String(user.uid);
     try {
       const track = await client.subscribe(user, "video");
       if (signal.aborted) { track.stop(); return; }
@@ -30,10 +36,12 @@ export async function connect(session, video, signal, fail, reconnecting) {
     finally { pending = false; }
   }
   client.on("user-published", subscribe);
+  // Ignore unrelated viewers leaving while the actual publisher is still starting.
+  const publishing = user => publisher != null && String(user.uid) === publisher;
   client.on("user-unpublished", (user, media) => {
-    if (media === "video" && matches(user)) fail();
+    if (media === "video" && publishing(user)) fail();
   });
-  client.on("user-left", user => { if (matches(user)) fail(); });
+  client.on("user-left", user => { if (publishing(user)) fail(); });
   client.on("connection-state-change", state => {
     if (state === "DISCONNECTED") fail();
     if (state === "RECONNECTING" || state === "CONNECTED") reconnecting(state === "RECONNECTING");

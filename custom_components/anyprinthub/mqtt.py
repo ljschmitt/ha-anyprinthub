@@ -151,6 +151,9 @@ class Broker:
                 if listing := files.directory_report(body):
                     self._emit("files", pid, listing, kind)
                     return
+            if kind == "light" and getattr(message, "retain", False):
+                self._emit("message", pid, None, kind)
+                return
             values = report(body, self._codecs[pid]) if isinstance(body, dict) else None
         except (ValueError, TypeError, RecursionError, OverflowError):
             kind, values = "invalid", None

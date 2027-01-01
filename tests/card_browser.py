@@ -6,19 +6,19 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 
-def native_camera(browser, script):
+def native_camera(browser, script, origin="https://example.test/"):
     """Run the actual viewer with synthetic video and isolated signaling peers."""
     page = browser.new_page(viewport={"width": 320, "height": 660})
     page.set_default_timeout(4500)
     errors = []
     page.on("pageerror", lambda e: errors.append(e.name))
     page.route("**/*", lambda route: route.abort())
-    page.route("https://example.test/", lambda route: route.fulfill(content_type="text/html", body="<body></body>"))
-    page.goto("https://example.test/")
+    page.route(origin, lambda route: route.fulfill(content_type="text/html", body="<body></body>"))
+    page.goto(origin)
     base = Path("custom_components/anyprinthub")
     page.route("**/viewer.js", lambda route: route.fulfill(content_type="text/javascript", path=base / "viewer.js"))
     page.route("**/agora-4.24.4.js", lambda route: route.fulfill(
-        content_type="text/javascript", body="export default window.sdk;"))
+        content_type="text/javascript", body="window.sdkLoaded=true;export default window.sdk;"))
     page.add_script_tag(content=script, type="module")
     page.wait_for_function("() => !!customElements.get('anyprinthub-card')")
     page.evaluate("""() => {
@@ -70,6 +70,9 @@ def native_camera(browser, script):
           callWS:async msg=>{
             calls.push(msg);
             if(next==="delayed")return new Promise(resolve=>window.finish=resolve);
+            if(!window.sdkLoaded) throw Error("Camera opened before SDK loaded");
+            if(next==="busy"){next="agora";throw {code:"camera_busy"};}
+            if(next==="failed")throw {code:"camera_unavailable"};
             return {transport:next,printer_uid:5,encryption_mode:"AES_128_GCM2",encryption_kdf_salt:btoa("x".repeat(32))};
           }};
       };
@@ -80,6 +83,46 @@ def native_camera(browser, script):
     button = page.locator("button.camera")
     modal = page.locator("dialog")
     play = modal.locator("button.play")
+    if origin.startswith("http:"):
+        assert not page.evaluate("window.isSecureContext")
+        page.evaluate('show(true,"Kobra 3","first");next="busy"')
+        button.click()
+        assert page.evaluate("!window.sdkLoaded && !calls.length")
+        page.evaluate("window.rtc=window.RTCPeerConnection;window.RTCPeerConnection=undefined")
+        play.click()
+        modal.get_by_text("Video module unavailable", exact=False).wait_for()
+        assert page.evaluate("!window.sdkLoaded && !calls.length")
+        page.evaluate("() => {window.RTCPeerConnection=window.rtc;}")
+        play.click()
+        modal.get_by_text("Waiting for the cloud …").wait_for()
+        modal.locator("[data-state=live]").wait_for()
+        assert page.evaluate("calls.length===2 && calls.every(c=>c.revision==='first')")
+        page.evaluate('show(true,"Kobra X","second")')
+        button.click()
+        play.click()
+        modal.locator("[data-state=live]").wait_for()
+        page.evaluate('show(true,"Kobra 3","third")')
+        button.click()
+        play.click()
+        modal.locator("[data-state=live]").wait_for()
+        assert page.evaluate("calls.length===4 && leaves===2")
+        page.evaluate('client["user-left"]({uid:7})')
+        assert modal.locator("[data-state=live]").count() == 1
+        page.evaluate('client["user-left"]({uid:5});next="failed"')
+        modal.get_by_text("Reconnect").wait_for()
+        play.click()
+        modal.get_by_text("Reconnect").wait_for()
+        page.wait_for_timeout(650)
+        assert page.evaluate("calls.length===5")
+        page.evaluate('next="busy"')
+        play.click()
+        modal.get_by_text("Waiting for the cloud …").wait_for()
+        modal.locator("button.close").click()
+        page.wait_for_timeout(650)
+        assert page.evaluate("calls.length===6")
+        assert not errors, errors
+        page.close()
+        return
     page.evaluate("""() => {
       const current = card.source.states["sensor.test"];
       window.ordinary = card.source;
@@ -158,7 +201,7 @@ def dashboard(browser):
     page.on("pageerror", lambda exc: errors.append(exc.name))
     page.route("**/*", lambda route: route.abort())
     page.route("https://example.test/", lambda r: r.fulfill(
-        content_type="text/html", body="<style>html,body{margin:0;height:100%}</style>"))
+        content_type="text/html", body="<!doctype html><style>html,body{margin:0;height:100%;overflow:hidden}</style>"))
     for name in ("panel.js", "anyprinthub-card.js"):
         page.route("**/"+name, lambda route: route.fulfill(content_type="text/javascript",
                    path=Path("custom_components/anyprinthub") / route.request.url.split("/")[-1]))
@@ -204,7 +247,11 @@ def dashboard(browser):
         }};
       window.panel=document.createElement("anyprinthub-panel");
       panel.hass=source;
-      document.body.append(panel);
+      // The HA host is a block without an explicit height.
+      const host=document.createElement("ha-panel-custom");
+      host.style.display="block";
+      document.body.append(host);
+      host.append(panel);
     }""")
     nav = page.locator("nav")
 
@@ -225,6 +272,16 @@ def dashboard(browser):
     page.locator(".tile .open").last.click()
     page.locator(".screen .poster").wait_for()
     assert "Kobra X" in page.locator(".detail ha-card").inner_text()
+    page.set_viewport_size({"width": 1200, "height": 510})
+    scroller = page.locator(".scroller")
+    assert scroller.evaluate("s=>s.scrollHeight>s.clientHeight && s.getBoundingClientRect().bottom<=innerHeight+1")
+    for x in (290, 930):
+        page.mouse.move(x, 290)
+        page.mouse.wheel(0, 170)
+        page.wait_for_function("panel.scroller.scrollTop > 0")
+        page.mouse.wheel(0, -500)
+        page.wait_for_function("panel.scroller.scrollTop === 0")
+    page.set_viewport_size({"width": 1200, "height": 780})
     assert page.evaluate("calls.length===0")
     fit()
     page.locator("select").first.select_option("sensor.one")
@@ -425,6 +482,7 @@ def main():
           window.showHardware = (revision,language="de",busy=false) => {
             const items={
               camera_light:{current:null,type:3},box_light:{current:true,type:2},
+              printhead_light:{current:null,type:1,last:false,reported_at:"2025-01-01T10:00:00Z"},
               nozzle_selection:{current:"steel_04",options:["steel_04","steel_06","steel_08","brass_02","brass_025","brass_04","brass_06","brass_08"]},
               build_plate_selection:{current:"low_temperature_plate",options:["textured_pei_plate","smooth_transfer_plate","low_temperature_plate"]}
             };
@@ -441,7 +499,8 @@ def main():
           showHardware("one");
         }""")
         controls = card.locator(".hardware")
-        assert controls.locator("button").count() == 4 and "Status unbekannt" in controls.inner_text()
+        assert controls.locator("button").count() == 5 and "Status unbekannt" in controls.inner_text()
+        assert "Zuletzt Aus" in controls.locator('[data-control="printhead_light"]').inner_text()
         controls.locator('[data-control="nozzle_selection"]').click()
         assert modal.locator(".part.steel").count() == 3 and modal.locator(".part.brass").count() == 5
         assert modal.locator('[aria-current="true"]').is_disabled()
@@ -699,7 +758,7 @@ def main():
               space:{used_bytes:160000000,total_bytes:500000000}};
             if(m.action==="directory") return {items:[],path:"/"};
             if(m.action==="preview") return {};
-            if(m.action==="detail") return {...item,model:"Kobra X",mapped:true,seconds:5490,grams:26.3,
+            if(m.action==="detail") return {...item,file_id:12,model:"Kobra X",mapped:true,seconds:5490,grams:26.3,
               dimensions:[58,58,27],material:"PLA",paints:[{material:"PLA",color:[25,178,180],grams:26.3}],
               slots:[slot(1,[25,178,180]),slot(2,[239,171,56]),slot(4,[90,122,244]),slot(5,[215,87,120])],
               options:["auto_leveling","flow_calibration","vibration_compensation","camera_timelapse"]};
@@ -724,6 +783,7 @@ def main():
         modal.locator(".fileTabs button").first.click()
         modal.locator(".fileRow").first.click()
         modal.locator(".spoolChoice button").first.wait_for()
+        assert "Cloud-Datei-ID 12" in modal.inner_text()
         assert modal.locator("button.primary").is_disabled()
         modal.locator(".spoolChoice button").first.click()
         modal.locator("button.primary").click()
@@ -876,6 +936,7 @@ def main():
             assert page.evaluate("document.documentElement.scrollWidth <= 320")
         assert not errors, errors
         native_camera(browser, script)
+        native_camera(browser, script, "http://example.test/")
         dashboard(browser)
         browser.close()
         print("Card render, updates, offline, editor, duplicate load and narrow viewport passed")

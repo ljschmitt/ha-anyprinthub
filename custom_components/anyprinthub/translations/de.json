@@ -285,6 +285,247 @@
           "description": "Wähle Fach 1 bis 4 der ausgewählten Box. Die Slotnummer in der Gesamtansicht kann abweichen."
         }
       }
+    },
+    "request_file_list_local": {
+      "name": "Druckerspeicher durchsuchen",
+      "description": "Fordert per Druckerbefehl einen Ordner an. Für die Dateiliste eine Antwortvariable angeben.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "path": {
+          "name": "Ordner",
+          "description": "/ für das Hauptverzeichnis, z. B. /Modelle für einen Unterordner."
+        }
+      }
+    },
+    "request_file_list_udisk": {
+      "name": "USB-Ordner auflisten",
+      "description": "Fordert per Druckerbefehl einen Ordner an. Für die Dateiliste eine Antwortvariable angeben.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "path": {
+          "name": "Ordner",
+          "description": "/ für das Hauptverzeichnis, z. B. /Modelle für einen Unterordner."
+        }
+      }
+    },
+    "print_file_local": {
+      "name": "Aus Druckerspeicher drucken",
+      "description": "Prüft den Ordner per MQTT und startet die ausgewählte Datei. Prüfe das Druckerprofil vor Ort.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "path": {
+          "name": "Ordner",
+          "description": "/ für das Hauptverzeichnis, z. B. /Modelle für einen Unterordner."
+        },
+        "filename": {
+          "name": "Dateiname",
+          "description": "Exakter Name mit Endung, ohne Ordner."
+        },
+        "slot_number": {
+          "name": "Slotfolge",
+          "description": "Sichtbare Slotnummern in Slicer-Reihenfolge, z. B. 4, 1. Bei Einzelhalter leer lassen."
+        },
+        "auto_leveling": {
+          "name": "Automatisch nivellieren"
+        },
+        "flow_calibration": {
+          "name": "Fluss kalibrieren"
+        },
+        "vibration_compensation": {
+          "name": "Vibrationen ausgleichen"
+        },
+        "ai_detect": {
+          "name": "KI-Erkennung"
+        },
+        "camera_timelapse": {
+          "name": "Zeitraffer"
+        },
+        "confirmed": {
+          "name": "Druckstart freigeben",
+          "description": "Nur mit freiem Druckbett, geprüftem Material und unter Aufsicht. Start ohne weiteren Dialog."
+        }
+      }
+    },
+    "print_file_udisk": {
+      "name": "Von USB drucken",
+      "description": "Prüft den Ordner per MQTT und startet die ausgewählte Datei. Prüfe das Druckerprofil vor Ort.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "path": {
+          "name": "Ordner",
+          "description": "/ für das Hauptverzeichnis, z. B. /Modelle für einen Unterordner."
+        },
+        "filename": {
+          "name": "Dateiname",
+          "description": "Exakter Name mit Endung, ohne Ordner."
+        },
+        "slot_number": {
+          "name": "Slotfolge",
+          "description": "Sichtbare Slotnummern in Slicer-Reihenfolge, z. B. 4, 1. Bei Einzelhalter leer lassen."
+        },
+        "auto_leveling": {
+          "name": "Automatisch nivellieren"
+        },
+        "flow_calibration": {
+          "name": "Fluss kalibrieren"
+        },
+        "vibration_compensation": {
+          "name": "Vibrationen ausgleichen"
+        },
+        "ai_detect": {
+          "name": "KI-Erkennung"
+        },
+        "camera_timelapse": {
+          "name": "Zeitraffer"
+        },
+        "confirmed": {
+          "name": "Druckstart freigeben",
+          "description": "Nur mit freiem Druckbett, geprüftem Material und unter Aufsicht. Start ohne weiteren Dialog."
+        }
+      }
+    },
+    "print_and_upload_save_in_cloud": {
+      "name": "In der Cloud speichern und drucken",
+      "description": "Speichert die Datei dauerhaft im Anycubic-Konto und fordert den Druck an.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "uploaded_gcode_file": {
+          "name": "Druckdatei",
+          "description": "G-Code oder G-Code.gz bis 100 MiB. Pro Ausführung eine neue Datei wählen."
+        },
+        "slot_number": {
+          "name": "Slotfolge",
+          "description": "Sichtbare Slotnummern in Slicer-Reihenfolge, z. B. 4, 1. Bei Einzelhalter leer lassen."
+        },
+        "auto_leveling": {
+          "name": "Automatisch nivellieren"
+        },
+        "flow_calibration": {
+          "name": "Fluss kalibrieren"
+        },
+        "vibration_compensation": {
+          "name": "Vibrationen ausgleichen"
+        },
+        "ai_detect": {
+          "name": "KI-Erkennung"
+        },
+        "camera_timelapse": {
+          "name": "Zeitraffer"
+        },
+        "confirmed": {
+          "name": "Druckstart freigeben",
+          "description": "Nur mit freiem Druckbett, geprüftem Material und unter Aufsicht. Start ohne weiteren Dialog."
+        }
+      }
+    },
+    "print_and_upload_no_cloud_save": {
+      "name": "Temporär hochladen und drucken",
+      "description": "Überträgt die Datei an Anycubic und fordert beim Druckstart die automatische Löschung an.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "uploaded_gcode_file": {
+          "name": "Druckdatei",
+          "description": "G-Code oder G-Code.gz bis 100 MiB. Pro Ausführung eine neue Datei wählen."
+        },
+        "slot_number": {
+          "name": "Slotfolge",
+          "description": "Sichtbare Slotnummern in Slicer-Reihenfolge, z. B. 4, 1. Bei Einzelhalter leer lassen."
+        },
+        "auto_leveling": {
+          "name": "Automatisch nivellieren"
+        },
+        "flow_calibration": {
+          "name": "Fluss kalibrieren"
+        },
+        "vibration_compensation": {
+          "name": "Vibrationen ausgleichen"
+        },
+        "ai_detect": {
+          "name": "KI-Erkennung"
+        },
+        "camera_timelapse": {
+          "name": "Zeitraffer"
+        },
+        "confirmed": {
+          "name": "Druckstart freigeben",
+          "description": "Nur mit freiem Druckbett, geprüftem Material und unter Aufsicht. Start ohne weiteren Dialog."
+        }
+      }
+    },
+    "delete_file_local": {
+      "name": "Datei vom Drucker löschen",
+      "description": "Prüft den Ordner erneut und löscht genau eine Datei. Erfordert MQTT.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "path": {
+          "name": "Ordner",
+          "description": "/ für das Hauptverzeichnis, z. B. /Modelle für einen Unterordner."
+        },
+        "filename": {
+          "name": "Dateiname",
+          "description": "Exakter Name mit Endung, ohne Ordner."
+        },
+        "confirmed": {
+          "name": "Endgültig löschen",
+          "description": "Bei jeder Ausführung ohne weiteren Dialog löschen."
+        }
+      }
+    },
+    "delete_file_udisk": {
+      "name": "Datei vom USB-Laufwerk löschen",
+      "description": "Prüft den Ordner erneut und löscht genau eine Datei. Erfordert MQTT.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "path": {
+          "name": "Ordner",
+          "description": "/ für das Hauptverzeichnis, z. B. /Modelle für einen Unterordner."
+        },
+        "filename": {
+          "name": "Dateiname",
+          "description": "Exakter Name mit Endung, ohne Ordner."
+        },
+        "confirmed": {
+          "name": "Endgültig löschen",
+          "description": "Bei jeder Ausführung ohne weiteren Dialog löschen."
+        }
+      }
+    },
+    "delete_file_cloud": {
+      "name": "Cloud-Datei löschen",
+      "description": "Löscht die Datei für das gesamte Anycubic-Konto. Name und ID müssen übereinstimmen.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "file_id": {
+          "name": "Cloud-Datei-ID",
+          "description": "In der Dateiansicht der Card unter dem Namen zu finden."
+        },
+        "filename": {
+          "name": "Dateiname",
+          "description": "Exakter Name mit Endung, ohne Ordner."
+        },
+        "confirmed": {
+          "name": "Endgültig löschen",
+          "description": "Bei jeder Ausführung ohne weiteren Dialog löschen."
+        }
+      }
     }
   },
   "exceptions": {
@@ -326,6 +567,27 @@
     },
     "ace_changed": {
       "message": "Die ACE-Meldungen stimmen nicht überein. Prüfe die Spule am Drucker. Es wurde nichts gesendet."
+    },
+    "file_confirm": {
+      "message": "Bestätige die Aktion erst nach Prüfung von Drucker, Datei und Ziel. Es wurde nichts gesendet."
+    },
+    "file_target": {
+      "message": "Datei nicht eindeutig gefunden. Prüfe Ordner, genaue Schreibweise und bei Cloud-Dateien die ID."
+    },
+    "file_busy": {
+      "message": "Aktion derzeit gesperrt. Prüfe Verbindung, Druckerstatus und laufende Übertragungen."
+    },
+    "file_settings": {
+      "message": "Prüfe Dateiformat, Druckermodell, unterstützte Optionen und die Reihenfolge der belegten Slots."
+    },
+    "file_shortage": {
+      "message": "Der Bestand reicht für diesen Druck nicht. Prüfe die Ersatzrollen in der Card."
+    },
+    "file_space": {
+      "message": "Kein ausreichender Cloud-Speicher bestätigt. Prüfe den freien Speicher."
+    },
+    "file_unconfirmed": {
+      "message": "Vorgang nicht bestätigt. Prüfe Datei, Cloud und Drucker vor einem erneuten Versuch. Keine automatische Wiederholung."
     }
   },
   "config": {
@@ -354,7 +616,8 @@
         "data": {
           "download_package": "CA bei Bedarf aus dem Slicer-Paket laden",
           "consent": "MQTT für Live-Daten aktivieren",
-          "print_only": "MQTT beim Druck verbinden (15 Minuten Nachlauf)"
+          "print_only": "MQTT beim Druck verbinden (15 Minuten Nachlauf)",
+          "query_lights": "Lichtstatus beim Verbinden abfragen (sendet Druckerbefehl 1232, schaltet kein Licht)"
         }
       }
     },
@@ -377,7 +640,7 @@
       "password_token_incompatible": "Der Zugangstoken passt nicht zur Anwendung.",
       "password_code_rejected": "Anmeldecode abgelehnt.",
       "package_failed": "CA konnte nicht aus dem Slicer-Paket geladen oder geprüft werden. Prüfe Internetzugang und freien Speicher. Ohne Auswahl kannst du mit der Cloud fortfahren.",
-      "mqtt_consent_required": "Für den Druckmodus auch MQTT aktivieren.",
+      "mqtt_consent_required": "Für Druckmodus oder Lichtabfrage auch MQTT aktivieren.",
       "session_only": "Nutze deinen eigenen Sitzungstoken und deaktiviere die automatische Erneuerung.",
       "device_id_required": "Gib die zur Sitzung gehörende Android-Gerätekennung ein."
     },
@@ -403,7 +666,8 @@
         "data": {
           "download_package": "CA bei Bedarf aus dem Slicer-Paket laden",
           "consent": "MQTT für Live-Daten aktivieren",
-          "print_only": "MQTT beim Druck verbinden (15 Minuten Nachlauf)"
+          "print_only": "MQTT beim Druck verbinden (15 Minuten Nachlauf)",
+          "query_lights": "Lichtstatus beim Verbinden abfragen (sendet Druckerbefehl 1232, schaltet kein Licht)"
         }
       }
     },
@@ -413,7 +677,7 @@
       "mqtt_unreachable": "Keine Verbindung zum MQTT-Broker. Prüfe den Netzwerkzugang oder fahre ohne MQTT fort.",
       "ca_failed": "CA, Serverzertifikat oder Hostname konnte nicht bestätigt werden. Du kannst ohne MQTT fortfahren.",
       "package_failed": "CA konnte nicht aus dem Slicer-Paket geladen oder geprüft werden. Prüfe Internetzugang und freien Speicher. Ohne Auswahl kannst du mit der Cloud fortfahren.",
-      "mqtt_consent_required": "Für den Druckmodus auch MQTT aktivieren."
+      "mqtt_consent_required": "Für Druckmodus oder Lichtabfrage auch MQTT aktivieren."
     },
     "progress": {
       "mqtt_ca_download": "CA vorbereiten und bei ausgewähltem MQTT die TLS-Verbindung prüfen …"
@@ -686,6 +950,9 @@
       },
       "box_light": {
         "name": "Gehäuselicht"
+      },
+      "printhead_light": {
+        "name": "Druckkopflicht"
       }
     },
     "select": {

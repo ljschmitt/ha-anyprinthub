@@ -203,6 +203,33 @@ def job_readings(data: dict, model: str, state=None, *, busy=False) -> dict[str,
     return values
 
 
+def _light_report(data, model):
+    """Slicer lists replace the previous set. A control reply updates just one lamp."""
+    full = "lights" in data
+    rows = data.get("lights", [data])
+    if rows is None:
+        rows = []
+    if not isinstance(rows, list) or len(rows) > 16:
+        return {}
+    values = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            return {}
+        kind = row.get("type") if full else row.get("type", 3 if model == KOBRA_X else "auto")
+        if type(kind) not in (int, str) or str(kind) not in ("1", "2", "3", "auto"):
+            continue
+        if full and kind == "auto":
+            continue
+        key = f"light_{kind}"
+        status = str(row.get("status", row.get("light"))).lower()
+        if key in values or status not in ("1", "on", "true", "0", "off", "false"):
+            return {}
+        values[key] = Reading("on" if status in ("1", "on", "true") else "off")
+    if full and (not rows or values):
+        values["light_list"] = Reading("complete")
+    return values
+
+
 def report(payload: dict, model: str) -> dict[str, Reading | Drying | SpoolValue]:
     if payload.get("code", 200) not in (200, 1):
         return {}
@@ -214,17 +241,11 @@ def report(payload: dict, model: str) -> dict[str, Reading | Drying | SpoolValue
         return {"printer_online": Reading("on" if state == "online" else "off")}
     data = _mapping(payload.get("data"))
     if payload.get("type") == "light":
-        if action not in ("query", "control") or state != "done" or data.get("ret_code", 0) not in (0, "0"):
+        if action not in ("query", "control") or data.get("ret_code", 0) not in (0, "0"):
             return {}
-        light = data.get("type", 3 if model == KOBRA_X else "auto")
-        status = data.get("status", data.get("light"))
-        if type(light) not in (int, str) or str(light) not in ("1", "2", "3", "auto"):
+        if state != "done" and not (state is None and "lights" in data and payload.get("code") == 200):
             return {}
-        if str(status).lower() in ("1", "on", "true"):
-            return {f"light_{light}": Reading("on")}
-        if str(status).lower() in ("0", "off", "false"):
-            return {f"light_{light}": Reading("off")}
-        return {}
+        return _light_report(data, model)
     if payload.get("type") in ("fan", "tempature") and state == "failed":
         return {}
     if payload.get("type") == "properties":

@@ -36,6 +36,7 @@ Setup and options let you choose CA retrieval and MQTT separately. HA only reuse
 | Slicer package only | Retrieve and verify the CA if needed. MQTT stays off or is turned off. |
 | Slicer package and MQTT | Retrieve the CA from the Slicer package if needed. Test TLS before enabling MQTT. |
 | Connect while printing | Requires MQTT. After the TLS check, connect when the cloud reports an active print on any selected printer. Disconnect on the first poll after 15 idle minutes. |
+| Query light status on connection | Off by default. With MQTT, HA sends status query 1232 once per supported online printer after subscription confirmation. Reconnecting or a printer coming back online can trigger another query. This never switches lights. |
 | MQTT only | Test TLS with the cached CA. If missing, HA requests it from the broker on port 8883 and verifies the chain and hostname on a second TLS connection. |
 
 In print mode the manual switch holds the connection open until turned off or reloaded. The reconnect button allows one attempt every five minutes and does not renew the cloud session. For account slicing reports, diagnostics include only the last reception time.
@@ -71,7 +72,7 @@ The status sensor exposes `dry_status_is_drying` as a boolean, `dry_status_targe
 
 The card shows the reported phase above the progress bar, even at 0%. MQTT reports can distinguish bed and nozzle heating, automatic leveling and Z offset calibration. When a heating target is available, the card shows current → target temperature. The `job_phase` attribute identifies the step while `job_state` keeps the broader state for automations. Without a matching report, brief phases between cloud checks may go unseen.
 
-HA checks the printer list again after 60 seconds per account, or 30 seconds during preparation and printing. Idle and paused printers normally need details once a minute. Offline printers skip the detail request. A print start, finish, cancellation or transition between idle and busy schedules a shared follow-up after about 5 seconds. MQTT reports update the card immediately. Connection diagnostics show the regular account interval and the next check. Automatic checks read cloud data without sending printer commands.
+HA checks the printer list again after 60 seconds per account, or 30 seconds during preparation and printing. Idle and paused printers normally need details once a minute. Offline printers skip the detail request. A print start, finish, cancellation or transition between idle and busy schedules a shared follow-up after about 5 seconds. MQTT reports update the card immediately. Connection diagnostics show the regular account interval and the next check. Regular cloud polling sends no printer commands. The optional light query runs separately.
 
 ### Printer view, print preview and history
 
@@ -81,7 +82,7 @@ HA checks the printer list again after 60 seconds per account, or 30 seconds dur
 - **Printer camera** opens a preview for administrators with a recognized model, a video capability or detected camera and a connected cloud session. An explicitly absent camera stays hidden. A video capability alone does not confirm camera presence.
 - While idle the preview shows the printer. For direct prints from a local G-code file it shows extrusion paths once the job matches. Drag to rotate, use the mouse wheel to zoom or use arrow keys and +/−. Double-click or press Home to reset. The file manager also previews local files before printing. The simplified view may include support material.
 - For a print started elsewhere, choose **3D from local file** when the current job is known. Select the actual matching .gcode or .gcode.gz file. A matching name cannot verify identical contents. HA processes the file locally and keeps the preview in memory. A missing preview falls back to the print image or an icon. No files are requested from the printer.
-- Only **Start live view** sends a camera command via Anycubic. The browser receives video over Agora or, on the Kobra 2 Max, also Kinesis. The bundled Agora module loads on demand. **Start legacy mode** and **Reconnect** each issue a new camera command. Check HTTPS and browser WebRTC support if the stream fails. Use the top-right button to expand the view. Closing the view, switching printers or hiding the tab stops playback. The card requests no microphone or webcam access.
+- Only **Start live view** sends a camera command via Anycubic. The browser receives video over Agora or, on the Kobra 2 Max, also Kinesis. For the Kobra 3 and Kobra X, the card loads the video module before requesting the camera. If the cloud is busy, the card waits up to five seconds for it to become available. It never automatically repeats a camera order that has already been sent. **Start legacy mode** and **Reconnect** each issue a new camera command. Check HTTPS and browser WebRTC support if the stream fails. Use the top-right button to expand the view. Closing the view, switching printers or hiding the tab stops playback. The card requests no microphone or webcam access.
 - Optionally select an existing HA camera in the card editor under **Camera for live view**. **HA camera** or **Live view** opens it independently of the printer camera. Changing printers in the editor clears this assignment.
 
 ### Local print history
@@ -141,7 +142,7 @@ Back up the local `anyprinthub/history.sqlite3` database with your print history
 **Hardware** shows controls supported by the printer. The images illustrate the options. Use the material, diameter and plate type to identify a part. Tap an item, choose a value, then review the printer and both values before confirming.
 
 - On the **Kobra X**, reported nozzle and plate profiles can be selected when idle. This changes the printer configuration. Check it matches the parts actually installed.
-- **Camera light** and **Enclosure light** depend on reported capabilities. Without a recent report the state remains unknown. Opening the card never sends a light query to the printer. On and off are separate actions.
+- **Camera light**, **Printhead light** and **Enclosure light** depend on the printer. In **Options**, you can enable **Query light status on connection** together with MQTT. After three minutes the card shows the last confirmed state with its time. The current HA light state remains unknown until another report arrives. Disconnecting clears the last reading. Opening the card sends no query. On and off are separate actions.
 - **Adjust print** appears during a confirmed FDM print. Nozzle and bed targets require valid limits for that job. Speed options use the reported modes. Part, auxiliary and chamber fans appear individually when readings are available. Pausing, preparation and switching jobs lock print adjustments.
 
 The card distinguishes pending and confirmed values. If feedback is missing, check the device first. Additional HA lights and selectors are disabled by default. Once enabled they can send commands without card confirmation. All writes have only been tested with simulated devices.
@@ -219,6 +220,23 @@ Open **Files → Cloud** and select or drop a print-ready `.gcode` or `.gcode.gz
 - Progress distinguishes the HA transfer from the cloud upload. **Cancel** is available during transfer. Completed actions cannot be undone. If cancelled or unconfirmed, check cloud storage and printer status before trying again.
 - **Material needed** shows a swatch, approximate color name, material and projected remainder for each slot. Multiple colors using one spool are combined. Known shortages block the start. Verify unknown balances manually. Filament costs use €/kg when every selected spool has weight and pricing.
 - **Delete file** acts on one file. Confirm its name and location. For printer storage and USB this authorizes a fresh listing and one delete order if the file still matches. Without the matching MQTT acknowledgment the result stays unconfirmed. Cloud deletion affects the whole account.
+
+### File actions in Home Assistant
+
+Under **Add action → AnyPrintHub**, select one printer. File actions are for HA administrators and trusted automations without a user context. **Saved confirmations apply on every run.** Supervise starts and check the profile, material and clear bed first. Deletions are permanent.
+
+| Purpose | Action under `anyprinthub` |
+| --- | --- |
+| List a folder | `request_file_list_local`, `request_file_list_udisk` |
+| Print from printer or USB | `print_file_local`, `print_file_udisk` |
+| Upload and print | `print_and_upload_save_in_cloud`, `print_and_upload_no_cloud_save` |
+| Delete | `delete_file_local`, `delete_file_udisk`, `delete_file_cloud` |
+
+- **Folder** starts at the storage root, e.g. `/` or `/Models`. Every listing sends a printer command and requires MQTT. A response variable receives `source`, `path`, `count` and `items` with name, folder flag, size and date. File names may appear in HA traces.
+- **Printing and deletion** require `confirmed: true`. Enter the exact file name with extension separately from the folder. Local and USB actions check the listing again and abort without a matching message ID. Matching metadata cannot guarantee identical content. Cloud deletion matches the name and file ID in the card’s detail view and affects the entire account.
+- **Upload** uses HA’s file picker for one `.gcode` or `.gcode.gz` file up to 100 MiB. Each run requires a fresh upload. The first variant retains the file. The temporary variant requests deletion from Anycubic with the print order. An interrupted operation may leave a file in the account.
+- **Slot order** follows slicer colors. Enter e.g. `4, 1` or use `slot_number: [4, 1]` in YAML. Leave empty for a single holder. Only enable supported options. Known shortages block printing. Check material manually for local and USB files when weights are missing.
+- Optional responses report `accepted` for a print request or `deleted` after deletion confirmation. Verify actual printing at the device. Uncertain results are never retried automatically.
 
 ### Alpha print controls
 

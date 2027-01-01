@@ -401,7 +401,10 @@ class AnyPrintHubPanel extends HTMLElement {
   }
 }
 const styles=`
-  :host {display:block; height:100%; min-height:0; color-scheme:light; --bg:#f2f5f8; --surface:#fff;
+  /* HA can mount the panel in an auto-height wrapper. Bound the scroll area to the viewport. */
+  :host {display:block; height:100vh;
+    height:calc(100dvh - var(--safe-area-inset-top,0px) - var(--safe-area-inset-bottom,0px));
+    max-height:100%; min-height:0; color-scheme:light; --bg:#f2f5f8; --surface:#fff;
     --ink:#192b40; --muted:#52677b; --border:#dce4ec; --accent:#006e68; --wash:#def5f0;
     --well:#ecf2f7; --jade:#099987; --amber:#e4a247; --red:#ce5265;
     --shadow:0 2px 4px #172a4110; font-family:var(--ha-font-family-body,Roboto,Arial,sans-serif);

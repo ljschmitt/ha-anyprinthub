@@ -214,8 +214,8 @@ class Cloud:
                 and str(body.get("msg", "")).strip().casefold() != "request error"
             )
             raise CloudError("invalid_auth" if denied else "cannot_connect", status, code)
-        if path == ORDER and isinstance(payload, dict) and payload.get("order_id") == 1253:
-            return None  # This operation only acknowledges code 1. Read the actual properties back.
+        if path == ORDER and isinstance(payload, dict) and payload.get("order_id") in (1232, 1253):
+            return None  # Code 1 acknowledges receipt. Read actual values via MQTT or properties.
         if "data" not in body:
             raise CloudError("cannot_connect", status, code)
         return body["data"]
@@ -408,6 +408,12 @@ class Cloud:
         finally:
             await self._request(UNLOCK, payload={"id": reservation, "is_delete_cos": int(not claimed)})
         return claimed
+
+    async def query_lights(self, printer):
+        """Slicer HTTP query. Only an MQTT response can confirm the actual state."""
+        if self.profile not in ("android", "slicer"):
+            raise CloudError("unsupported_profile")
+        await self._request(ORDER, payload={"printer_id": int(printer), "order_id": 1232})
 
     async def camera_order(self, printer, legacy=False):
         if self.profile not in ("android", "slicer"):

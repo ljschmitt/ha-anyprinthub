@@ -8,7 +8,7 @@ from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import ServiceValidationError, Unauthorized
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
-from . import DOMAIN, ace, hardware, spools
+from . import DOMAIN, ace, file_actions, hardware, spools
 
 # Keep the V1 action and value names. Only HA's single-device picker selects a target.
 ACTIONS = {
@@ -111,6 +111,10 @@ def register(hass):
             if user is None:
                 raise Unauthorized(context=call.context)
         runtime, pid, authorized = _target(hass, call.data["device_id"], user)
+        if call.service in file_actions.ACTIONS:
+            if user is not None and not user.is_admin:
+                raise Unauthorized(context=call.context)
+            return await file_actions.execute(call, runtime, pid, lambda: authorized() and (user is None or user.is_admin))
         if call.service not in ACTIONS:
             return await _ace_action(call, runtime, pid, authorized)
         action, field, maximum = ACTIONS[call.service]
@@ -148,6 +152,10 @@ def register(hass):
         return None
 
     device = {vol.Required("device_id"): vol.All(str, vol.Length(min=1))}
+    for name in file_actions.ACTIONS:
+        hass.services.async_register(DOMAIN, name, handle, schema=file_actions.schema(name, device),
+                                     supports_response=SupportsResponse.OPTIONAL)
+
     common = {**device, vol.Required("box_id"): vol.Any(int, float, str),
               vol.Required("slot_number"): vol.Any(int, float, str)}
     for name in (*MATERIAL_ACTIONS, FEED, RETRACT):

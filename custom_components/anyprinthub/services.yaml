@@ -127,3 +127,77 @@ multi_color_box_filament_retract:
     device_id: *printer
     box_id: *ace_box
     slot_number: *ace_slot
+
+request_file_list_local: &list_folder
+  fields:
+    device_id: *printer
+    path: &folder_path
+      default: "/"
+      selector:
+        text:
+
+request_file_list_udisk: *list_folder
+
+print_file_local: &print_stored
+  fields:
+    device_id: *printer
+    path: *folder_path
+    filename: &filename
+      required: true
+      selector:
+        text:
+    slot_number: &slots
+      example: "4, 1"
+      selector:
+        text:
+    auto_leveling: &print_option
+      selector:
+        boolean:
+    flow_calibration: *print_option
+    vibration_compensation: *print_option
+    ai_detect: *print_option
+    camera_timelapse: *print_option
+    confirmed: &confirmation
+      required: true
+      default: false
+      selector:
+        boolean:
+
+print_file_udisk: *print_stored
+
+print_and_upload_save_in_cloud: &print_upload
+  fields:
+    device_id: *printer
+    uploaded_gcode_file:
+      required: true
+      selector:
+        file:
+          accept: ".gcode,.gcode.gz"
+    slot_number: *slots
+    auto_leveling: *print_option
+    flow_calibration: *print_option
+    vibration_compensation: *print_option
+    ai_detect: *print_option
+    camera_timelapse: *print_option
+    confirmed: *confirmation
+
+print_and_upload_no_cloud_save: *print_upload
+
+delete_file_local: &delete_stored
+  fields:
+    device_id: *printer
+    path: *folder_path
+    filename: *filename
+    confirmed: *confirmation
+
+delete_file_udisk: *delete_stored
+
+delete_file_cloud:
+  fields:
+    device_id: *printer
+    file_id:
+      required: true
+      selector:
+        text:
+    filename: *filename
+    confirmed: *confirmation

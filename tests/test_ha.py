@@ -177,7 +177,11 @@ async def test_package_progress_retry_and_separate_mqtt_choice(hass, app):
         fid = (await start(hass))["flow_id"]
         await flow.async_configure(fid, {"access_token": "fixture"})
         form = await flow.async_configure(fid, {"printers": ["1"]})
-        assert form["data_schema"]({}) == {"download_package": False, "consent": False, "print_only": False}
+        assert form["data_schema"]({}) == {
+            "download_package": False, "consent": False, "print_only": False, "query_lights": False,
+        }
+        denied = await flow.async_configure(fid, {"query_lights": True})
+        assert denied["errors"] == {"base": "mqtt_consent_required"}
         denied = await flow.async_configure(fid, {"print_only": True})
         assert denied["errors"] == {"base": "mqtt_consent_required"}
         fetch.assert_not_called()
@@ -258,8 +262,9 @@ async def test_consent_error_and_cached_mqtt(hass, app):
         prepare.assert_not_called()
         error = await submit({"consent": True})
         assert error["errors"]["base"] == "ca_failed"
-        result = await submit({"consent": True})
+        result = await submit({"consent": True, "query_lights": True})
         entry = result["result"]
+        assert entry.options["query_lights"] is True
         await hass.async_block_till_done()
         assert entry.options["mqtt_consent"] == CONSENT_VERSION
         broker.return_value.start.assert_called_once()
@@ -1099,6 +1104,84 @@ async def test_single_session_exchange_replaces_mqtt_only_for_same_account(hass,
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_slicer_light_queries_and_mqtt_lifetime(hass, app, enabled):
+    entry = fixture_entry(hass)
+    pid, other = entry.data["printers"]
+    options = {"mqtt_consent": CONSENT_VERSION}
+    if enabled:
+        options["query_lights"] = True
+    hass.config_entries.async_update_entry(entry, options=options)
+    row = {"device_status": 1, "machine_type": 20030, "key": "fixture", "is_printing": 1}
+    twin = dict(row, machine_type=29999, model="Kobra 3", key="twin", type_function_ids=[40])
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value={pid: row, other: twin}),
+        patch.object(Cloud, "info", return_value={}),
+        patch.object(Cloud, "hardware", return_value={}),
+        patch.object(Cloud, "project_page", return_value=[]),
+        patch.object(Cloud, "projects", return_value={}),
+        patch.object(Cloud, "query_lights", new_callable=AsyncMock) as query,
+        patch.object(Cloud, "adjust", new_callable=AsyncMock) as switch,
+        patch.object(runtime, "valid_cache", return_value=b"synthetic"),
+        patch.object(runtime, "Broker") as broker,
+    ):
+        broker.return_value.routes = {("20030", "fixture"): pid, ("29999", "twin"): other}
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        active = entry.runtime_data
+        active._mqtt_event("subscribing")
+        await hass.async_block_till_done()
+        query.assert_not_awaited()
+        active._mqtt_event("ready")
+        active._mqtt_event("ready")
+        await hass.async_block_till_done()
+        assert [c.args[0] for c in query.await_args_list] == ([pid, other] if enabled else [])
+
+        def lights(target):
+            return active.hardware_view(target)["items"]
+
+        def reply(target, rows):
+            packet = {"type": "light", "action": "query", "state": "done", "data": {"lights": rows}}
+            active._mqtt_event("report", target, report(packet, active.profile(target).model.codec), "light")
+
+        assert lights(other)["camera_light"] == {"type": 3, "current": None}
+        reply(other, [{"type": 1, "status": 1}, {"type": "3", "status": "0"}])
+        assert lights(other)["camera_light"]["current"] is False
+        assert lights(other)["printhead_light"]["current"] is True
+        assert lights(pid)["camera_light"]["current"] is None
+        reply(pid, [{"type": 3, "status": 1}])
+        stamp, reading = active._recent[pid]["light_3"]
+        active._recent[pid]["light_3"] = stamp - 181, reading
+        await active._sync_account()
+        old = lights(pid)["camera_light"]
+        assert old["current"] is None and old["last"] is True and old["reported_at"]
+        reply(other, [{"type": 2, "status": 0}])
+        assert set(lights(other)) == {"box_light"}
+        reply(other, [])
+        assert not active.hardware_view(other)
+        active._mqtt_event("disconnected")
+        assert lights(pid)["camera_light"]["current"] is None
+        assert "last" not in lights(pid)["camera_light"]
+        active._mqtt_event("ready")
+        await hass.async_block_till_done()
+        assert query.await_count == (2 if enabled else 0)
+        # Reappearing devices get one read after the reconnect delay. The other
+        # printer stays offline and unsolicited late light data cannot revive it.
+        active._mqtt_event("report", pid, {"printer_online": Reading("off")}, "onlineReport")
+        active._mqtt_event("report", other, {"printer_online": Reading("off")}, "onlineReport")
+        active._light_retry_after.clear()
+        reply(pid, [{"type": 3, "status": 1}])
+        assert not active.hardware_view(pid)
+        active._mqtt_event("report", pid, {"printer_online": Reading("on")}, "onlineReport")
+        await hass.async_block_till_done()
+        assert lights(pid)["camera_light"]["current"] is None
+        assert query.await_count == (3 if enabled else 0)
+        if enabled:
+            query.assert_awaited_with(pid)
+        switch.assert_not_awaited()
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_mqtt_print_only_follows_selected_cloud_printers(hass, app):
     entry = fixture_entry(hass)
     hass.config_entries.async_update_entry(entry, options={"mqtt_consent": CONSENT_VERSION, "print_only": True})
@@ -1718,7 +1801,10 @@ async def test_camera_requires_explicit_current_printer_and_keeps_secrets_out_of
         assert not (await request(legacy=True))["success"]
         assert not (await request(revision=active.camera_view(other)["revision"]))["success"]
         async with active._lock:
-            assert not (await request())["success"]
+            assert (await request())["error"]["code"] == "camera_busy"
+        active._opening.add(pid)
+        assert (await request())["error"]["code"] == "camera_unavailable"
+        active._opening.clear()
         send.assert_not_awaited()
         result = await request()
         assert result["success"]
@@ -2104,6 +2190,161 @@ async def test_hardware_controls_recheck_identity_idle_and_feedback(hass, app, h
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 
+async def test_native_file_actions(hass, app, hass_admin_user, hass_read_only_user, tmp_path):
+    """Cover all nine actions with HA file ingestion, fake storage and simulated replies."""
+    from homeassistant.components.file_upload import FileUploadData
+    from homeassistant.core import Context
+    from homeassistant.exceptions import Unauthorized
+    from homeassistant.helpers.service import _load_services_file
+    from homeassistant.loader import async_get_integration
+    from custom_components.anyprinthub import file_actions
+
+    entry = fixture_entry(hass)
+    pid, other = entry.data["printers"]
+    row = {"machine_type": 20028, "model": "Kobra S1", "key": "fixture",
+           "device_status": 1, "is_printing": 1, "type_function_ids": [2, 37, 39]}
+    cloud_file = {"id": 13, "old_filename": "Gear.gcode", "machine_type": 20028,
+                  "gcode_id": 8, "size": 32768, "thumbnail": "hidden"}
+    item = dict(name="Gear.gcode", size=32768, date=100, folder=False, paints=[], reason=None)
+    orders = []
+    content = b"; printer_model = Anycubic Kobra S1\n; filament_type = PLA\nG1 X12 Y12 E0.5\nG1 X13 E1\nG1 Y10 E2\n"
+
+    async def simulate_upload(transfer, temporary):
+        assert b"".join([data async for data in transfer.chunks()]) == content
+        return 12
+
+    async def respond(order):
+        orders.append(order)
+        number = order["order_id"]
+        source = "usb" if number in (101, 102) else "local"
+        if number in (101, 103):
+            path = order["data"]["path"]
+            rt._mqtt_event("files", pid, (source, "/other", "ack", []))
+            rt._mqtt_event("files", pid, (source, path, "stale", []))
+            rt._mqtt_event("files", pid, (source, path, "ack", [item.copy()]))
+        if number in (102, 104):
+            rt._mqtt_event("deleted", pid, (source, "ack"))
+        return "ack"
+
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value={pid: row, other: {"device_status": 2}}),
+        patch.object(Cloud, "info", return_value={}),
+        patch.object(Cloud, "projects", return_value={}),
+        patch.object(Cloud, "project_page", return_value=[]),
+        patch.object(Cloud, "file_page", return_value=[cloud_file]),
+        patch.object(Cloud, "space", return_value={"used_bytes": 100, "total_bytes": 200}),
+        patch.object(Cloud, "file_order", side_effect=respond) as send,
+        patch.object(Cloud, "upload", side_effect=simulate_upload) as upload,
+        patch.object(Cloud, "remove_file", new_callable=AsyncMock) as delete,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        rt = entry.runtime_data
+        registry = er.async_get(hass)
+        status = registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_{pid}_printer_status")
+        target = registry.async_get(status).device_id
+        integration = await async_get_integration(hass, DOMAIN)
+        descriptions = await hass.async_add_executor_job(_load_services_file, integration)
+        assert len(file_actions.ACTIONS) == 9
+        assert file_actions.slot_order("4, 1, 4") == [4, 1, 4]
+        assert file_actions.slot_order([4, 1]) == [4, 1]
+        assert file_actions.slot_order(4) == [4]
+        for invalid_slots in ("4,", "0", "1.5", "1, 1, -3", False):
+            with pytest.raises(HomeAssistantError):
+                file_actions.slot_order(invalid_slots)
+        for name, (action, source) in file_actions.ACTIONS.items():
+            assert hass.services.has_service(DOMAIN, name)
+            fields = descriptions[name]["fields"]
+            assert fields["device_id"]["selector"]["device"]["filter"][0]["integration"] == DOMAIN
+            if action != "list":
+                assert fields["confirmed"]["default"] is False
+            if source == "upload":
+                assert ".gcode" in fields["uploaded_gcode_file"]["selector"]["file"]["accept"]
+
+        async def call(name, user=None, response=True, **data):
+            return await hass.services.async_call(DOMAIN, name, {"device_id": target, **data},
+                                                  blocking=True, return_response=response, context=Context(user_id=user))
+
+        with pytest.raises(Unauthorized):
+            await call("request_file_list_local", user=hass_read_only_user.id)
+        with pytest.raises(HomeAssistantError):
+            await call("request_file_list_local")
+        rt.mqtt_status = "ready"
+        for name in ("delete_file_local", "print_file_udisk"):
+            with pytest.raises(HomeAssistantError):
+                await call(name, filename=item["name"])
+            with pytest.raises(HomeAssistantError):
+                await call(name, filename="../Gear.gcode", confirmed=True)
+        for settings in (dict(path="/../folder"), dict(slot_number=[True]), dict(ai_detect=True)):
+            with pytest.raises(HomeAssistantError):
+                await call("print_file_local", filename=item["name"], confirmed=True, **settings)
+        send.assert_not_awaited()
+
+        for suffix, listing, removal in (("local", 103, 104), ("udisk", 101, 102)):
+            result = await call("request_file_list_" + suffix, path="/parts", user=hass_admin_user.id)
+            assert result["count"] == 1 and result["path"] == "/parts"
+            assert result["items"] == [dict(name="Gear.gcode", folder=False, size=32768, date=100)]
+            assert (await call("delete_file_" + suffix, path="/parts", filename=item["name"],
+                               confirmed=True))["status"] == "deleted"
+            assert [o["order_id"] for o in orders[-3:]] == [listing, listing, removal]
+            assert (await call("print_file_" + suffix, path="/parts", filename=item["name"],
+                               auto_leveling=True, confirmed=True))["status"] == "accepted"
+            assert [o["order_id"] for o in orders[-3:]] == [listing, listing, 1]
+            assert orders[-1]["data"]["filepath"] == "/parts"
+            assert orders[-1]["data"]["task_settings"]["auto_leveling"] == 1
+            with pytest.raises(HomeAssistantError):
+                await call("print_file_" + suffix, filename=item["name"], confirmed=True)
+            rt.files.cooldown.clear()
+
+        async def changed():
+            item["size"] += 1
+
+        with patch.object(rt, "_sync_account", side_effect=changed):
+            for name in ("print_file_local", "delete_file_udisk"):
+                with pytest.raises(HomeAssistantError):
+                    await call(name, filename=item["name"], confirmed=True)
+                assert orders[-1]["order_id"] in (101, 103)
+        for params in ({"file_id": 14, "filename": item["name"]}, {"file_id": 13, "filename": "other.gcode"}):
+            with pytest.raises(HomeAssistantError):
+                await call("delete_file_cloud", confirmed=True, **params)
+        delete.assert_not_awaited()
+        assert await call("delete_file_cloud", file_id="13", filename=item["name"], confirmed=True,
+                          response=False) is None
+        delete.assert_awaited_once_with(13)
+
+        store = FileUploadData(tmp_path, {})
+        hass.data["file_upload"] = store
+
+        def stage(index, body):
+            uid = f"{index:032x}"
+            store.files[uid] = "Example.gcode"
+            store.file_dir(uid).mkdir()
+            store.file_path(uid).write_bytes(body)
+            return uid
+
+        invalid = await hass.async_add_executor_job(stage, 1, b"not gcode")
+        with pytest.raises(HomeAssistantError):
+            await call(file_actions.SAVE, uploaded_gcode_file=invalid, confirmed=True)
+        wrong = await hass.async_add_executor_job(stage, 4, content.replace(b"Kobra S1", b"Kobra X"))
+        with pytest.raises(HomeAssistantError):
+            await call(file_actions.SAVE, uploaded_gcode_file=wrong, confirmed=True)
+        upload.assert_not_awaited()
+        for i, name in enumerate((file_actions.SAVE, "print_and_upload_no_cloud_save"), 2):
+            uid = await hass.async_add_executor_job(stage, i, content)
+            result = await call(name, uploaded_gcode_file=uid, confirmed=True)
+            assert result["saved_in_cloud"] is (i == 2)
+            assert upload.await_args.args[1] is (i == 3)
+            assert orders[-1]["data"]["file_id"] == 12 and orders[-1]["data"]["is_delete_file"] == i - 2
+            rt.files.cooldown.clear()
+            with pytest.raises(HomeAssistantError):
+                await call(name, uploaded_gcode_file=uid, confirmed=True)
+        assert not store.files and upload.await_count == 2
+        assert not rt.files.browsers and not rt.files.active_actions and not hass.data[DOMAIN]["transfers"]
+        assert item["name"] not in str(hass.states.get(status).attributes)
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_file_browser_explicit_orders_and_single_use_review(hass, app, hass_ws_client):
     entry = fixture_entry(hass)
     pid, other = entry.data["printers"]
@@ -2142,6 +2383,7 @@ async def test_file_browser_explicit_orders_and_single_use_review(hass, app, has
         key = listing["items"][0]["key"]
         await request("detail", False, key="invalid")
         view = await request("detail", key=key)
+        assert view["file_id"] == 13
         assert not view["reason"] and "auto_leveling" in view["options"]
         await request("review", False, key=key, slots=[], options={"ai_detect": True})
 

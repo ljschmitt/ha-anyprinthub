@@ -285,6 +285,247 @@
           "description": "Choose bay 1–4 on this unit. The overall slot number may differ."
         }
       }
+    },
+    "request_file_list_local": {
+      "name": "List printer files",
+      "description": "Sends a printer command for one folder. Use a response variable to receive the list.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "path": {
+          "name": "Folder",
+          "description": "Use / for the root or /Models for a subfolder."
+        }
+      }
+    },
+    "request_file_list_udisk": {
+      "name": "List USB files",
+      "description": "Sends a printer command for one folder. Use a response variable to receive the list.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "path": {
+          "name": "Folder",
+          "description": "Use / for the root or /Models for a subfolder."
+        }
+      }
+    },
+    "print_file_local": {
+      "name": "Print from printer storage",
+      "description": "Checks the folder via MQTT and starts the selected file. Verify printer compatibility at the device.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "path": {
+          "name": "Folder",
+          "description": "Use / for the root or /Models for a subfolder."
+        },
+        "filename": {
+          "name": "File name",
+          "description": "Exact name including extension, without the folder."
+        },
+        "slot_number": {
+          "name": "Slot order",
+          "description": "Visible slot numbers in slicer order, e.g. 4, 1. Leave empty for a single holder."
+        },
+        "auto_leveling": {
+          "name": "Auto-level"
+        },
+        "flow_calibration": {
+          "name": "Calibrate flow"
+        },
+        "vibration_compensation": {
+          "name": "Compensate vibration"
+        },
+        "ai_detect": {
+          "name": "AI detection"
+        },
+        "camera_timelapse": {
+          "name": "Time lapse"
+        },
+        "confirmed": {
+          "name": "Allow printing",
+          "description": "Only under supervision with a clear bed and checked material. Starts without another prompt."
+        }
+      }
+    },
+    "print_file_udisk": {
+      "name": "Print from USB",
+      "description": "Checks the folder via MQTT and starts the selected file. Verify printer compatibility at the device.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "path": {
+          "name": "Folder",
+          "description": "Use / for the root or /Models for a subfolder."
+        },
+        "filename": {
+          "name": "File name",
+          "description": "Exact name including extension, without the folder."
+        },
+        "slot_number": {
+          "name": "Slot order",
+          "description": "Visible slot numbers in slicer order, e.g. 4, 1. Leave empty for a single holder."
+        },
+        "auto_leveling": {
+          "name": "Auto-level"
+        },
+        "flow_calibration": {
+          "name": "Calibrate flow"
+        },
+        "vibration_compensation": {
+          "name": "Compensate vibration"
+        },
+        "ai_detect": {
+          "name": "AI detection"
+        },
+        "camera_timelapse": {
+          "name": "Time lapse"
+        },
+        "confirmed": {
+          "name": "Allow printing",
+          "description": "Only under supervision with a clear bed and checked material. Starts without another prompt."
+        }
+      }
+    },
+    "print_and_upload_save_in_cloud": {
+      "name": "Save to cloud and print",
+      "description": "Keeps the file in the Anycubic account and requests printing.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "uploaded_gcode_file": {
+          "name": "Print file",
+          "description": "G-code or G-code.gz up to 100 MiB. Select a fresh file for each run."
+        },
+        "slot_number": {
+          "name": "Slot order",
+          "description": "Visible slot numbers in slicer order, e.g. 4, 1. Leave empty for a single holder."
+        },
+        "auto_leveling": {
+          "name": "Auto-level"
+        },
+        "flow_calibration": {
+          "name": "Calibrate flow"
+        },
+        "vibration_compensation": {
+          "name": "Compensate vibration"
+        },
+        "ai_detect": {
+          "name": "AI detection"
+        },
+        "camera_timelapse": {
+          "name": "Time lapse"
+        },
+        "confirmed": {
+          "name": "Allow printing",
+          "description": "Only under supervision with a clear bed and checked material. Starts without another prompt."
+        }
+      }
+    },
+    "print_and_upload_no_cloud_save": {
+      "name": "Upload temporarily and print",
+      "description": "Uploads to Anycubic and requests automatic removal with the print order.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "uploaded_gcode_file": {
+          "name": "Print file",
+          "description": "G-code or G-code.gz up to 100 MiB. Select a fresh file for each run."
+        },
+        "slot_number": {
+          "name": "Slot order",
+          "description": "Visible slot numbers in slicer order, e.g. 4, 1. Leave empty for a single holder."
+        },
+        "auto_leveling": {
+          "name": "Auto-level"
+        },
+        "flow_calibration": {
+          "name": "Calibrate flow"
+        },
+        "vibration_compensation": {
+          "name": "Compensate vibration"
+        },
+        "ai_detect": {
+          "name": "AI detection"
+        },
+        "camera_timelapse": {
+          "name": "Time lapse"
+        },
+        "confirmed": {
+          "name": "Allow printing",
+          "description": "Only under supervision with a clear bed and checked material. Starts without another prompt."
+        }
+      }
+    },
+    "delete_file_local": {
+      "name": "Delete file from printer",
+      "description": "Checks the folder again and deletes a single file. Requires MQTT.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "path": {
+          "name": "Folder",
+          "description": "Use / for the root or /Models for a subfolder."
+        },
+        "filename": {
+          "name": "File name",
+          "description": "Exact name including extension, without the folder."
+        },
+        "confirmed": {
+          "name": "Permanently delete",
+          "description": "Delete on every run without another prompt."
+        }
+      }
+    },
+    "delete_file_udisk": {
+      "name": "Delete file from USB",
+      "description": "Checks the folder again and deletes a single file. Requires MQTT.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "path": {
+          "name": "Folder",
+          "description": "Use / for the root or /Models for a subfolder."
+        },
+        "filename": {
+          "name": "File name",
+          "description": "Exact name including extension, without the folder."
+        },
+        "confirmed": {
+          "name": "Permanently delete",
+          "description": "Delete on every run without another prompt."
+        }
+      }
+    },
+    "delete_file_cloud": {
+      "name": "Delete cloud file",
+      "description": "Deletes the file for the entire Anycubic account. The name and ID must match.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "file_id": {
+          "name": "Cloud file ID",
+          "description": "Shown below the name in the card’s file details."
+        },
+        "filename": {
+          "name": "File name",
+          "description": "Exact name including extension, without the folder."
+        },
+        "confirmed": {
+          "name": "Permanently delete",
+          "description": "Delete on every run without another prompt."
+        }
+      }
     }
   },
   "exceptions": {
@@ -326,6 +567,27 @@
     },
     "ace_changed": {
       "message": "ACE reports disagree. Check the spool at the printer. Nothing was sent."
+    },
+    "file_confirm": {
+      "message": "Confirm only after checking the printer, file and destination. Nothing was sent."
+    },
+    "file_target": {
+      "message": "File not uniquely identified. Check folder, exact spelling and cloud file ID if applicable."
+    },
+    "file_busy": {
+      "message": "Action unavailable. Check the connection, printer state and active transfers."
+    },
+    "file_settings": {
+      "message": "Check file format, printer model, supported options and the order of occupied slots."
+    },
+    "file_shortage": {
+      "message": "Insufficient material for this print. Review alternative spools on the card."
+    },
+    "file_space": {
+      "message": "Insufficient confirmed cloud space. Check the available storage."
+    },
+    "file_unconfirmed": {
+      "message": "Operation not confirmed. Check the file, cloud and printer before trying again. There is no automatic retry."
     }
   },
   "config": {
@@ -354,7 +616,8 @@
         "data": {
           "download_package": "Download the CA from the Slicer package if needed",
           "consent": "Enable MQTT for live data",
-          "print_only": "Connect MQTT while printing (15 minutes extra after printing)"
+          "print_only": "Connect MQTT while printing (15 minutes extra after printing)",
+          "query_lights": "Query light status on connection (printer order 1232, no switching)"
         }
       }
     },
@@ -377,7 +640,7 @@
       "password_token_incompatible": "Access token does not match the application.",
       "password_code_rejected": "Authorization code rejected.",
       "package_failed": "Could not retrieve or verify the CA from the Slicer package. Check internet access and free space. Clear all boxes to continue with cloud polling.",
-      "mqtt_consent_required": "Enable MQTT to connect while printing.",
+      "mqtt_consent_required": "Enable MQTT for print mode or light queries.",
       "session_only": "Use your own session token and turn off automatic renewal.",
       "device_id_required": "Enter the Android device ID for this session."
     },
@@ -403,7 +666,8 @@
         "data": {
           "download_package": "Download the CA from the Slicer package if needed",
           "consent": "Enable MQTT for live data",
-          "print_only": "Connect MQTT while printing (15 minutes extra after printing)"
+          "print_only": "Connect MQTT while printing (15 minutes extra after printing)",
+          "query_lights": "Query light status on connection (printer order 1232, no switching)"
         }
       }
     },
@@ -413,7 +677,7 @@
       "mqtt_unreachable": "Cannot reach the MQTT broker. Check the network connection or continue without MQTT.",
       "ca_failed": "Could not verify the CA, server certificate or hostname. You can continue without MQTT.",
       "package_failed": "Could not retrieve or verify the CA from the Slicer package. Check internet access and free space. Clear all boxes to continue with cloud polling.",
-      "mqtt_consent_required": "Enable MQTT to connect while printing."
+      "mqtt_consent_required": "Enable MQTT for print mode or light queries."
     },
     "progress": {
       "mqtt_ca_download": "Preparing the CA and testing TLS if MQTT is selected …"
@@ -686,6 +950,9 @@
       },
       "box_light": {
         "name": "Enclosure light"
+      },
+      "printhead_light": {
+        "name": "Printhead light"
       }
     },
     "select": {

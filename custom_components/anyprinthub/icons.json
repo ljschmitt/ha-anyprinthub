@@ -50,6 +50,33 @@
     },
     "multi_color_box_filament_retract": {
       "service": "mdi:arrow-up-bold-circle-outline"
+    },
+    "request_file_list_local": {
+      "service": "mdi:folder-open-outline"
+    },
+    "request_file_list_udisk": {
+      "service": "mdi:usb-flash-drive-outline"
+    },
+    "print_file_local": {
+      "service": "mdi:printer-3d"
+    },
+    "print_file_udisk": {
+      "service": "mdi:usb-flash-drive"
+    },
+    "print_and_upload_save_in_cloud": {
+      "service": "mdi:cloud-upload-outline"
+    },
+    "print_and_upload_no_cloud_save": {
+      "service": "mdi:cloud-clock-outline"
+    },
+    "delete_file_local": {
+      "service": "mdi:file-remove-outline"
+    },
+    "delete_file_udisk": {
+      "service": "mdi:delete-outline"
+    },
+    "delete_file_cloud": {
+      "service": "mdi:cloud-remove-outline"
     }
   }
 }

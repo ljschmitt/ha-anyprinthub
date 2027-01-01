@@ -515,6 +515,26 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
             await self.api.ace_control("5", "stop", 0, {})
         self.assertEqual(self.http.request.call_count, 8)
 
+    async def test_slicer_light_query_and_typed_list(self):
+        self.api.token = "session"
+        self.http.request.side_effect = [response({"code": 1, "data": {"msgid": "test"}})]
+        await self.api.query_lights("5")
+        self.assertEqual(self.http.request.call_args.kwargs["json"], {"order_id": 1232, "printer_id": 5})
+        self.api.profile = "web"
+        with self.assertRaises(CloudError):
+            await self.api.query_lights("5")
+        self.http.request.assert_called_once()
+        packet = {"type": "light", "action": "query", "code": 200}
+        rows = [{"type": "3", "status": 0}, {"type": 1, "status": "1"}, {"type": 2, "status": "off"}]
+        parsed = report(dict(packet, data={"lights": rows}), "20030")
+        self.assertEqual({k: v.value for k, v in parsed.items()},
+                         {"light_list": "complete", "light_1": "on", "light_2": "off", "light_3": "off"})
+        for malformed in (True, [None], [rows[0], rows[0]], [{"type": True, "status": 1}],
+                          [{"type": 3, "status": "bad"}], [{"type": 4, "status": 1}]):
+            self.assertFalse(report(dict(packet, data={"lights": malformed}), "20030"))
+        self.assertFalse(report(dict(packet, state="failed", data={"lights": rows}), "20030"))
+        self.assertEqual(set(report(dict(packet, data={"lights": None}), "20030")), {"light_list"})
+
     async def test_hardware_wire_formats_and_project_bounds(self):
         self.api.token = "session"
         self.http.request.side_effect = [
@@ -541,13 +561,14 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
         for action, value, context in [
             ("nozzle_selection", "steel_025", {"count": 4}), ("build_plate_selection", "x", {"count": 4}),
             ("nozzle_selection", "steel_04", {"count": True}), ("camera_light", True, {"light": 2}),
+            ("camera_light", True, {"light": 1}), ("printhead_light", True, {"light": 3}),
             ("box_light", 1, {"light": 2}), ("fan_speed_pct", 101, {"project": "9"}),
             ("target_nozzle_temp", 999, {"project": "9"}), ("print_speed_mode", 1, {"project": "0"}),
         ]:
             with self.assertRaises(ValueError):
                 await self.api.adjust("5", action, value, **context)
         with self.assertRaises(CloudError):
-            await self.api.adjust("5", "camera_light", False, light=1)
+            await self.api.adjust("5", "camera_light", False, light=3)
         self.assertEqual(self.http.request.call_count, 11)
         self.api.profile = "web"
         with self.assertRaises(CloudError):
@@ -731,16 +752,19 @@ class BrokerTests(unittest.TestCase):
         broker.session.acknowledged(generation, 1, accepted=True)
         client = Mock()
 
-        def receive(payload, prefix="printer/app"):
+        def receive(payload, prefix="printer/app", retain=False):
             self.emit.reset_mock()
             message = SimpleNamespace(
-                topic=f"anycubic/anycubicCloud/v1/{prefix}/20030/fixture/report",
+                topic=f"anycubic/anycubicCloud/v1/{prefix}/20030/fixture/report", retain=retain,
                 payload=payload if isinstance(payload, bytes) else json.dumps(payload).encode(),
             )
             broker.message(client, None, message)
             self.emit.assert_called_once()
             return self.emit.call_args.args
 
+        lamp = {"type": "light", "action": "query", "state": "done", "data": {"lights": [{"type": 3, "status": 1}]}}
+        self.assertEqual(receive(lamp, retain=True)[0], "message")
+        self.assertEqual(receive(lamp)[0], "report")
         for state, prefix in (("free", "printer/app"), ("busy", "printer/public")):
             packet = {"type": "status", "action": "workReport", "state": state, "code": 200, "data": None}
             event, pid, values, kind = receive(packet, prefix)

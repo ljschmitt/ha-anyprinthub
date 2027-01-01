@@ -38,6 +38,7 @@ Bei der Einrichtung und in den Optionen kannst du den CA-Abruf und MQTT getrennt
 | Nur Slicer-Paket | CA bei Bedarf herunterladen und prüfen. MQTT bleibt aus oder wird ausgeschaltet. |
 | Slicer-Paket und MQTT | CA bei Bedarf aus dem Slicer-Paket laden. Vor dem Aktivieren von MQTT die TLS-Verbindung testen. |
 | MQTT beim Druck | Nach dem TLS-Test startet der Empfang, wenn die Cloud für einen ausgewählten Drucker einen aktiven Druck meldet. Bei der ersten Abfrage nach 15 Minuten Leerlauf endet die Verbindung. |
+| Lichtstatus beim Verbinden abfragen | Standardmäßig aus. Mit MQTT sendet HA nach bestätigten Abonnements pro unterstütztem Online-Drucker einmal die Statusabfrage 1232. Auch beim Wiederverbinden oder wenn ein Drucker wieder online geht, kann eine neue Abfrage folgen. Sie schaltet kein Licht. |
 | Nur MQTT | TLS mit der gespeicherten CA testen. Fehlt sie, fragt HA sie direkt beim Broker auf Port 8883 ab und prüft Kette und Hostnamen über eine zweite TLS-Verbindung. |
 
 Im Druckmodus kannst du die Verbindung per Schalter bis zum Ausschalten oder Neuladen offen halten. Die Taste zum erneuten Verbinden ist auf einen Versuch je fünf Minuten begrenzt und erneuert keine Cloud-Anmeldung. Der Diagnoseexport enthält für Slicing-Berichte des Kontos nur den letzten Empfangszeitpunkt.
@@ -73,7 +74,7 @@ Der Statussensor liefert `dry_status_is_drying` als Wahrheitswert, `dry_status_t
 
 Die Card zeigt die gemeldete Druckphase über dem Fortschritt, auch bei 0 %. Über MQTT kann sie beispielsweise zwischen dem Aufheizen von Bett und Düse, der automatischen Nivellierung und der Z-Offset-Kalibrierung unterscheiden. Bei verfügbarem Heizsollwert erscheint die Temperatur als Ist → Soll. Das Attribut `job_phase` enthält den einzelnen Schritt. `job_state` bleibt der übergeordnete Zustand für Automationen. Ohne passende Meldung sind kurze Phasen zwischen zwei Cloud-Abrufen möglicherweise nicht sichtbar.
 
-HA ruft die Druckerliste pro Konto nach 60 Sekunden erneut ab. Während Vorbereitung oder Druck verkürzt sich die Wartezeit auf 30 Sekunden. Pausierte und untätige Drucker benötigen regulär nur einmal pro Minute Details, für Offline-Geräte entfällt der Detailabruf. Bei Start, Ende, Abbruch oder einem Wechsel zwischen Leerlauf und Beschäftigung folgt nach etwa 5 Sekunden eine gemeinsame Kontrollabfrage. MQTT-Berichte erscheinen sofort. Die Verbindungsdiagnose zeigt das reguläre Konto-Intervall und den nächsten Abruf. Alle automatischen Abfragen lesen Cloud-Daten und lösen keine Druckerbefehle aus.
+HA ruft die Druckerliste pro Konto nach 60 Sekunden erneut ab. Während Vorbereitung oder Druck verkürzt sich die Wartezeit auf 30 Sekunden. Pausierte und untätige Drucker benötigen regulär nur einmal pro Minute Details, für Offline-Geräte entfällt der Detailabruf. Bei Start, Ende, Abbruch oder einem Wechsel zwischen Leerlauf und Beschäftigung folgt nach etwa 5 Sekunden eine gemeinsame Kontrollabfrage. MQTT-Berichte erscheinen sofort. Die Verbindungsdiagnose zeigt das reguläre Konto-Intervall und den nächsten Abruf. Die regulären Cloud-Abfragen lösen keine Druckerbefehle aus. Die optionale Lichtabfrage ist davon unabhängig.
 
 ### Druckeransicht, Druckbild und Verlauf
 
@@ -83,7 +84,7 @@ HA ruft die Druckerliste pro Konto nach 60 Sekunden erneut ab. Während Vorberei
 - **Druckerkamera** öffnet die Vorschau für Admins. Dafür müssen ein bekanntes Modell, eine passende Videofunktion oder erkannte Kamera und eine aktive Cloud-Verbindung vorliegen. Eine ausdrücklich abgemeldete Kamera bleibt ausgeblendet. Die Videofunktion allein bestätigt noch keine angeschlossene Kamera.
 - Im Leerlauf siehst du den Drucker. Beim Direktdruck mit lokal ausgewähltem G-Code zeigt die Vorschau die Extrusionsbahnen, sobald der Auftrag zugeordnet ist. Ziehe zum Drehen, zoome mit dem Mausrad oder nutze die Pfeiltasten und +/−. Doppelklick oder Pos1 setzt die Ansicht zurück. Die 3D-Ansicht im Dateimanager funktioniert auch vor dem Druck. Die Darstellung ist vereinfacht und kann Stützen enthalten.
 - Wurde der Druck anders gestartet, kannst du bei vorhandenem Auftrag **3D aus lokaler Datei** wählen. Verwende die tatsächlich gedruckte, gleichnamige Datei (.gcode oder .gcode.gz). HA kann den Inhalt allein anhand des Namens nicht verifizieren. HA analysiert sie lokal und hält die Vorschau nur im Arbeitsspeicher. Bei fehlenden Daten bleiben Druckbild oder Symbol. Es wird keine Datei vom Drucker angefordert.
-- Erst **Livebild starten** sendet einen Kamerabefehl über Anycubic. Der Browser empfängt Video über Agora oder beim Kobra 2 Max auch über Kinesis. Das lokal mitgelieferte Agora-Modul wird erst bei Bedarf geladen. **Älteren Modus starten** und **Erneut verbinden** lösen jeweils einen weiteren Kamerastart aus. Bei Verbindungsproblemen auch HTTPS und WebRTC im Browser prüfen. Das Symbol oben rechts vergrößert die Ansicht. Schließen, Druckerwechsel und Ausblenden des Tabs beenden die Wiedergabe. Die Card fordert keine Freigabe für dein Mikrofon oder deine Webcam an.
+- Erst **Livebild starten** sendet einen Kamerabefehl über Anycubic. Der Browser empfängt Video über Agora oder beim Kobra 2 Max auch über Kinesis. Beim Kobra 3 und Kobra X lädt die Card das Videomodul vor dem Kamerabefehl. Ist die Cloud gerade belegt, wartet die Card bis zu fünf Sekunden auf einen freien Zugang. Einen bereits gesendeten Start wiederholt sie nicht automatisch. **Älteren Modus starten** und **Erneut verbinden** lösen jeweils einen weiteren Kamerastart aus. Bei Verbindungsproblemen auch HTTPS und WebRTC im Browser prüfen. Das Symbol oben rechts vergrößert die Ansicht. Schließen, Druckerwechsel und Ausblenden des Tabs beenden die Wiedergabe. Die Card fordert keine Freigabe für dein Mikrofon oder deine Webcam an.
 - Wähle im Card-Editor unter **Kamera für Livebild** optional eine HA-Kamera. **HA-Kamera** bzw. **Livebild** öffnet diese unabhängig von der Druckerkamera. Beim Druckerwechsel im Editor wählst du die Kamera neu aus.
 
 ### Lokaler Druckverlauf
@@ -143,7 +144,7 @@ Die Verwaltung speichert lokal in `anyprinthub/history.sqlite3`. Sichere die Dat
 Unter **Hardware** erscheinen die vom Modell unterstützten Bedienelemente. Die Bilder illustrieren die Auswahl. Maßgeblich sind Material, Durchmesser und Plattentyp. Tippe auf einen Eintrag, wähle den gewünschten Wert und prüfe vor dem Bestätigen den Drucker und beide Werte.
 
 - Beim **Kobra X** sind die gemeldeten Düsen- und Plattenprofile im Leerlauf wählbar. Die Auswahl ändert die Einstellung des Druckers. Prüfe, ob sie zu den tatsächlich montierten Teilen passt.
-- **Kameralicht** und **Gehäuselicht** erscheinen je nach Gerätefunktionen. Ohne aktuelle Lichtmeldung bleibt der Status unbekannt. Das Öffnen der Card löst keine Lichtabfrage am Drucker aus. Ein und Aus sind getrennte Aktionen.
+- **Kameralicht**, **Druckkopflicht** und **Gehäuselicht** erscheinen je nach Ausstattung. Unter **Optionen** kannst du zusammen mit MQTT **Lichtstatus beim Verbinden abfragen** aktivieren. Nach drei Minuten zeigt die Card den letzten bestätigten Zustand mit Uhrzeit. Der aktuelle HA-Lichtstatus bleibt bis zur nächsten Meldung unbekannt. Beim Verbindungsverlust wird der alte Wert verworfen. Das Öffnen der Card sendet keine Abfrage. Ein und Aus sind getrennte Aktionen.
 - **Laufenden Druck anpassen** erscheint bei bestätigtem FDM-Druck. Düsen- und Bettsollwerte benötigen gültige Temperaturgrenzen im Auftrag. Für die Geschwindigkeit gelten nur die gemeldeten Modi. Bauteil-, Zusatz- und Gehäuselüfter werden einzeln angeboten, wenn entsprechende Werte vorliegen. Pause, Vorbereitung und Auftragswechsel sperren die Druckregler.
 
 Die Card unterscheidet ausstehende und bestätigte Werte. Prüfe bei fehlender Rückmeldung zuerst das Gerät. Die zusätzlichen HA-Lichter und Auswahllisten sind standardmäßig deaktiviert. Aktivierte HA-Entitäten können Aktionen ohne Card-Bestätigung auslösen. Bisher sind alle Schreibvorgänge nur simuliert getestet.
@@ -221,6 +222,23 @@ Start ist auf bekannte FDM-Modelle und druckfertige G-Code-Formate begrenzt. Ger
 - Die Fortschrittsanzeige unterscheidet den Transfer an HA und den Cloud-Upload. **Abbrechen** ist während des Transfers möglich. Bereits abgeschlossene Vorgänge lassen sich dadurch nicht rückgängig machen. Prüfe bei Abbrüchen und unklaren Antworten Cloud und Druckstatus, bevor du es erneut versuchst.
 - **Materialbedarf** zeigt je Slot Farbmuster, ungefähren Farbnamen, Material und erwartete Restmenge. Mehrere Farben derselben Rolle werden zusammengezählt. Bekannte Unterdeckung sperrt den Start. Fehlende Bestände selbst prüfen. Die Kostenschätzung berücksichtigt Filamentpreise in €/kg, soweit Gewicht und Preis für alle Rollen vorliegen.
 - **Datei löschen** betrifft eine einzelne Datei. Prüfe Speicherort und Namen und bestätige ausdrücklich. Bei Drucker und USB umfasst die Bestätigung eine erneute Ordnerabfrage und bei Übereinstimmung den Löschbefehl. Ohne passende MQTT-Quittung bleibt das Ergebnis offen. Die Cloud-Bibliothek ist kontoweit.
+
+### Dateiaktionen in Home Assistant
+
+Unter **Aktion hinzufügen → AnyPrintHub** wählst du einen Drucker. Dateiaktionen sind für HA-Administratoren und vertrauenswürdige Automationen ohne Benutzerkontext vorgesehen. **Bestätigungen in gespeicherten Automationen gelten bei jedem Lauf.** Aktiviere Druckstarts nur unter Aufsicht mit geprüftem Profil, Material und freiem Druckbett. Löschen ist endgültig.
+
+| Zweck | Aktion unter `anyprinthub` |
+| --- | --- |
+| Ordner auflisten | `request_file_list_local`, `request_file_list_udisk` |
+| Drucker oder USB | `print_file_local`, `print_file_udisk` |
+| Hochladen und drucken | `print_and_upload_save_in_cloud`, `print_and_upload_no_cloud_save` |
+| Löschen | `delete_file_local`, `delete_file_udisk`, `delete_file_cloud` |
+
+- **Ordner** wird relativ zum jeweiligen Speicher ab dem Stamm angegeben, etwa `/` oder `/Modelle`. Jede Abfrage sendet einen echten Druckerbefehl und braucht MQTT. Eine Antwortvariable erhält `source`, `path`, `count` und `items` mit Name, Ordnermarkierung, Größe und Datum. Dateinamen können in HA-Ablaufspuren stehen.
+- **Druck und Löschen** benötigen `confirmed: true`. Gib den genauen Namen mit Endung getrennt vom Ordner an. Für Drucker und USB wird die Liste erneut geprüft. Fehlt eine passende Auftragskennung, bricht der Vorgang ab. Gleiche Metadaten garantieren keinen identischen Inhalt. Bei Cloud-Dateien prüft V2 Name und Datei-ID aus der Detailansicht der Card. Das Löschen betrifft das gesamte Konto.
+- **Upload** verwendet die HA-Dateiauswahl für eine einzelne `.gcode`- oder `.gcode.gz`-Datei bis 100 MiB. Jede Ausführung benötigt einen neuen Upload. Die erste Variante speichert dauerhaft, die zweite fordert bei Anycubic die Löschung beim Druckstart an. Bei unklarem Ausgang kann eine Datei im Konto verbleiben.
+- **Slotfolge** folgt den Farben im Slicer. Gib z. B. `4, 1` ein oder nutze in YAML `slot_number: [4, 1]`. Beim Einzelhalter leer lassen. Wähle nur unterstützte Optionen. Bekannter Materialmangel sperrt den Start. Bei Drucker- und USB-Dateien fehlen oft Verbrauchswerte. Prüfe diese selbst.
+- Eine optionale Antwort meldet `accepted` bei angenommener Druckanforderung oder `deleted` bei bestätigter Löschung. Prüfe den tatsächlichen Start am Gerät. Unklare Ausgänge werden nicht automatisch wiederholt.
 
 ### Drucksteuerung in der Alpha
 

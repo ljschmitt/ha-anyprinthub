@@ -122,7 +122,8 @@ const models = {
 };
 const hardwareNames = {
   nozzle_selection:["Düse","Nozzle"], build_plate_selection:["Druckplatte","Build plate"],
-  camera_light:["Kameralicht","Camera light"], box_light:["Gehäuselicht","Enclosure light"],
+  camera_light:["Kameralicht","Camera light"], printhead_light:["Druckkopflicht","Printhead light"],
+  box_light:["Gehäuselicht","Enclosure light"],
   target_nozzle_temp:["Düsensollwert","Nozzle target"],target_hotbed_temp:["Bettsollwert","Bed target"],
   fan_speed_pct:["Bauteillüfter","Part fan"],aux_fan_speed_pct:["Zusatzlüfter","Auxiliary fan"],
   box_fan_level:["Gehäuselüfter","Chamber fan"],print_speed_mode:["Geschwindigkeit","Speed"]
@@ -131,6 +132,11 @@ const plates = {textured_pei_plate:["Strukturierte PEI-Platte","Textured PEI pla
   smooth_transfer_plate:["Glatte Transferplatte","Smooth transfer plate"],
   low_temperature_plate:["Niedrigtemperaturplatte","Low temperature plate"]};
 const hardwareLabel = (key,value,item,tr) => {
+  if (value == null && item.last != null && item.reported_at) {
+    const stamp = new Date(item.reported_at);
+    const time = stamp.toLocaleTimeString(tr("de","en"),{hour:"2-digit",minute:"2-digit"});
+    return tr("Zuletzt ","Last ")+(item.last ? tr("Ein","On") : tr("Aus","Off"))+" · "+time;
+  }
   if (value == null) return tr("Status unbekannt","State unknown");
   if (key === "nozzle_selection") {
     const [metal,size] = value.split("_");
@@ -560,7 +566,9 @@ class AnyPrintHubCard extends HTMLElement {
       reset();
       if (lamp) {
         summary(body,tr("Gemeldet","Reported"),item.current);
-        if (item.current == null) add(body,"p",tr("Noch keine Lichtmeldung. Wähle den gewünschten Zustand.",
+        if (item.reported_at) add(body,"p",tr("Letzte Meldung · ","Last report · ")+
+          new Date(item.reported_at).toLocaleString(tr("de","en")));
+        else if (item.current == null) add(body,"p",tr("Noch keine Lichtmeldung. Wähle den gewünschten Zustand.",
           "No light report yet. Choose the desired state."));
       }
       if (lamp || item.options) {
@@ -1468,6 +1476,8 @@ class AnyPrintHubCard extends HTMLElement {
       const info=add(hero,"div");
       add(info,"b",item.name);
       add(info,"small",join([localUpload?tr("Lokal geprüft","Analyzed locally"):names[source],format(item.size),date(item.date)]));
+      if(source==="cloud" && Number.isSafeInteger(detail.file_id))
+        add(info,"small",tr("Cloud-Datei-ID ","Cloud file ID ")+detail.file_id);
       const mins=Math.ceil(detail.seconds/60);
       add(info,"p",join([mins && (Math.floor(mins/60)+" h "+mins%60+" min"),detail.material,
         detail.grams && "≈ "+detail.grams.toLocaleString(this.source.language,{maximumFractionDigits:2})+" g",
@@ -1734,11 +1744,15 @@ class AnyPrintHubCard extends HTMLElement {
       start.disabled = true;
       start.hidden = true;
       modal.querySelector(this.workspace ? "button.expand" : "button.close").focus();
+      let preparing = true;
       const fail = () => {
         if (signal.aborted) return;
         stop();
         poster();
-        status.textContent = tr("Kein Livebild. Prüfe Kamera und Verbindung.","No video. Check the camera and connection.");
+        status.textContent = preparing ?
+          tr("Videomodul nicht bereit. Prüfe WebRTC und lade die Seite neu.",
+            "Video module unavailable. Check WebRTC and reload the page.") :
+          tr("Kein Livebild. Prüfe Kamera und Verbindung.","No video. Check the camera and connection.");
         action(tr("Erneut verbinden","Reconnect"),"refill");
       };
       const wait = (text,ms) => {
@@ -1757,12 +1771,36 @@ class AnyPrintHubCard extends HTMLElement {
         action(tr("Livebild beenden","Stop live view"),"stop");
         start.onclick = () => this.dismiss();
       };
-      wait(tr("Kamera wird geöffnet …","Opening camera …"),38000);
+      wait(tr("Videomodul wird geladen …","Loading video module …"),20000);
       try {
-        const {connect} = await import("/anyprinthub-static/viewer.js");
+        const {connect,prepareViewer} = await import("/anyprinthub-static/viewer.js");
+        if (signal.aborted) return;
+        await prepareViewer(option.legacy);
         if (signal.aborted || document.hidden || !canUse(this.source.states[entity_id])) return;
-        const session = await this.source.callWS({type:"anyprinthub/camera", entity_id,
-          confirmed:true, legacy, revision:option.revision});
+        preparing = false;
+        wait(tr("Kamera wird geöffnet …","Opening camera …"),44000);
+        // Only camera_busy guarantees that HA has sent no order. Never replay a failed start.
+        const deadline = performance.now() + 5000;
+        let session;
+        for (;;) {
+          if (signal.aborted || document.hidden || !canUse(this.source.states[entity_id])) return;
+          try {
+            session = await this.source.callWS({type:"anyprinthub/camera", entity_id,
+              confirmed:true, legacy, revision:option.revision});
+            break;
+          } catch (error) {
+            if (signal.aborted) return;
+            if (error?.code !== "camera_busy") throw error;
+            if (performance.now() + 500 > deadline) {
+              fail();
+              status.textContent = tr("Cloud noch beschäftigt. Bitte erneut versuchen.",
+                "Cloud still busy. Please try again.");
+              return;
+            }
+            status.textContent = tr("Warte auf die Cloud …","Waiting for the cloud …");
+            await new Promise(resolve => setTimeout(resolve,500));
+          }
+        }
         if (signal.aborted) return;
         if (session.transport === "legacy_required" && option.legacy && !legacy) {
           stop();
@@ -1778,11 +1816,12 @@ class AnyPrintHubCard extends HTMLElement {
         video.onplaying = playing;
         video.onerror = fail;
         stage.replaceChildren(video,caption);
-        wait(tr("Warte auf das erste Bild …","Waiting for video …"),22000);
+        wait(tr("Warte auf das erste Bild …","Waiting for video …"),30000);
         const recover = active => {
           if (signal.aborted) return;
-          if (active) wait(tr("Verbindung wird wiederhergestellt …","Reconnecting …"),12000);
-          else if (video.readyState >= 2 && !video.paused) playing();
+          if (active) {
+            if (stage.dataset.state === "live") wait(tr("Verbindung wird wiederhergestellt …","Reconnecting …"),12000);
+          } else if (video.readyState >= 2 && !video.paused) playing();
         };
         video.onwaiting = () => recover(true);
         await connect(session,video,signal,fail,recover);
