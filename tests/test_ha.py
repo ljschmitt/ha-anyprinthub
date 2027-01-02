@@ -1456,6 +1456,8 @@ async def test_workbench_status_gating_and_archive(hass, app):
             await hass.async_block_till_done()
         assert [event["type"] for event in observed] == ["started", "paused", "resumed", "finished", "started", "failed"]
         assert all(set(event) == {"type", "entity_id"} for event in observed)
+        assert [row["type"] for row in rt.notices[pid][:6]] == [e["type"] for e in reversed(observed)]
+        assert all(set(row) == {"type", "sequence", "at"} for row in rt.notices[pid][:6])
         rt.values[pid].pop("job_state")
         rt._notify()
         now = time.monotonic()
@@ -2723,9 +2725,18 @@ async def test_native_file_actions(hass, app, hass_admin_user, hass_read_only_us
         with pytest.raises(HomeAssistantError):
             await call(file_actions.SAVE, uploaded_gcode_file=wrong, confirmed=True)
         upload.assert_not_awaited()
+        indexed = dict(cloud_file, id=12, old_filename="Example.gcode", size=len(content))
+        Cloud.file_page.return_value = [cloud_file, indexed]
+        project = dict(file_id=12, gcode_id=8, paint_infos=[dict(paint_index=0, material_type="PLA")])
+        events = []
+        hass.bus.async_listen("anyprinthub_event", lambda event: events.append(event.data))
         for i, name in enumerate((file_actions.SAVE, "print_and_upload_no_cloud_save"), 2):
             uid = await hass.async_add_executor_job(stage, i, content)
-            result = await call(name, uploaded_gcode_file=uid, confirmed=True)
+            with patch.object(Cloud, "_request", return_value=project) as metadata:
+                result = await call(name, uploaded_gcode_file=uid, confirmed=True)
+                assert metadata.await_count == int(i == 2)
+            await hass.async_block_till_done()
+            assert events[-1] == {"type": "print_cloud_start", "source": "upload", "entity_id": status}
             assert result["saved_in_cloud"] is (i == 2)
             assert upload.await_args.args[1] is (i == 3)
             assert orders[-1]["data"]["file_id"] == 12 and orders[-1]["data"]["is_delete_file"] == i - 2
@@ -2852,6 +2863,15 @@ async def test_file_browser_explicit_orders_and_single_use_review(hass, app, has
         assert result["read_only"] and rt.files.directory_state[pid, "usb"] == "read_only"
         for action in ("delete_review", "detail", "preview"):
             await request(action, False, key=result["items"][0]["key"])
+        assert result["can_verify"]
+        await request("verify", False, confirmed=True)  # same response ID is not independent
+        async def new_id(order):
+            rt._mqtt_event("files", pid, ("usb", "/", "fresh-id", [record.copy()]))
+            return "cloud-id"
+
+        send.side_effect = new_id
+        checked = await request("verify", confirmed=True)
+        assert not checked["read_only"] and not checked["items"][0]["locked"]
         rt.profiles[pid] = profile
         send.side_effect = remove_reply
         result = await request("directory", source="usb", confirmed=True)

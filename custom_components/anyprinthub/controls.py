@@ -142,7 +142,7 @@ class Preferences:
         summary = self.summary(pid)
         require(authorized() and not rt._closed and rt.cloud_status == "connected"
                 and rt.api.token == rt.entry.data.get("token") and hardware.identifier(pid)
-                and model.label and not model.conflict and route.get("key")
+                and model.label and not model.conflict and not model.observation_only and route.get("key")
                 and getattr(current.get("printer_online"), "value", None) == "on"
                 and cooldowns(rt.hass).get(rt.entry.entry_id, 0) <= time.monotonic())
         if group == "queue":

@@ -26,12 +26,17 @@ class StatisticsTests(unittest.TestCase):
                                       unit="m", amount=120), None),
                 ("a", "3", None, dict(result="failed", amount=7, unit="g", estimated=True), None),
                 ("a", "4", None, dict(result="active", minutes=42), None),
-                ("b", "5", None, dict(result="finished", minutes=10), None),
+                ("b", "5", None, dict(result="finished", minutes=10, unit="L", amount=0.1), None),
+                ("b", "6", None, dict(result="finished", minutes=20, unit="mL", amount=5), None),
             ]
             archive.save(path, rows, {})
+            resin = archive.statistics(path, "b", timezone.utc)["totals"]
+            self.assertEqual(resin["resin_basis"], {"count": 2, "ml": 105, "minutes": 30})
+            self.assertNotIn("cost_basis", resin)
             summary = archive.statistics(path, "a", timezone(timedelta(hours=1)))
             self.assertEqual(summary["results"], {"finished": 1, "failed": 1, "cancelled": 1})
-            self.assertEqual(summary["totals"], dict(count=3, timed=1, minutes=60, grams=107, weighed=2, estimated=True))
+            self.assertEqual(summary["totals"], dict(count=3, timed=1, minutes=60, grams=107, weighed=2, estimated=True,
+                                                    cost_basis={"count": 1, "grams": 100, "minutes": 60}))
             self.assertEqual([m["count"] for m in summary["months"]], [0, 0, 0, 1, 0, 1])
             self.assertEqual(summary["months"][-1]["year"], 2025)
             self.assertEqual(summary["months"][-1]["grams"], 100)
@@ -149,7 +154,9 @@ class ModelTests(unittest.TestCase):
     def test_all_reference_models_and_families(self):
         names = ("Kobra 2", "Kobra 2 Pro", "Kobra 2 Max", "Kobra 3", "Kobra 3 Combo",
                  "Kobra 3 Combo V2", "Kobra 3 Max", "Kobra S1", "Kobra S1 Max", "Kobra X",
-                 "Photon Mono M5s", "Photon Mono M7 Pro")
+                 "Photon Mono M5s", "Photon Mono M7 Pro", "Kobra 2 Plus", "Photon M3 Premium",
+                 "Photon Mono M5", "Photon Mono M5s Pro", "Photon Mono M7", "Photon Mono M7 Max",
+                 "Photon P1", "Photon P1 Max")
         self.assertEqual(set(PRODUCTS), set(names))
         for name in names:
             with self.subTest(model=name):
@@ -162,6 +169,11 @@ class ModelTests(unittest.TestCase):
                 self.assertEqual(profile.permits("ace_spools", True), not resin)
                 self.assertTrue(all(profile.permits(k) == resin for k in RESIN))
                 self.assertFalse(profile.model.number)
+        for name in names[-8:]:
+            model = identify({"model": name})
+            self.assertTrue(model.observation_only)
+            self.assertEqual(model.number, "")
+        self.assertTrue(identify({"model":"Photon Mono M7"}, {"model":"Photon Mono M7 Pro"}).conflict)
         self.assertEqual(identify({"model": "Anycubic M7 Pro"}).label, "Photon Mono M7 Pro")
         self.assertEqual(identify({"model": "ANYCUBIC  Kobra 3 V2 Combo"}).label, "Kobra 3 Combo V2")
         self.assertEqual(identify({"machine_type": 20023}).label, "Kobra 2 Max")

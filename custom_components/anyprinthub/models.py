@@ -7,7 +7,15 @@ KOBRA_X = "20030"
 S1_MAX = "20029"
 KOBRA_2_MAX = "20023"
 ACE_2_PRO = "40002"
+# Label recognition only. Do not infer machine numbers, MQTT routes or write permissions.
+OBSERVATION_ONLY = {
+    "Kobra 2 Plus": "fdm",
+    "Photon M3 Premium": "resin", "Photon Mono M5": "resin", "Photon Mono M5s Pro": "resin",
+    "Photon Mono M7": "resin", "Photon Mono M7 Max": "resin",
+    "Photon P1": "resin", "Photon P1 Max": "resin",
+}
 PRODUCTS = {
+    **OBSERVATION_ONLY,
     "Kobra 2": "fdm", "Kobra 2 Pro": "fdm", "Kobra 2 Max": "fdm",
     "Kobra 3": "fdm", "Kobra 3 Combo": "fdm", "Kobra 3 Combo V2": "fdm",
     "Kobra 3 Max": "fdm", "Kobra S1": "fdm", "Kobra S1 Max": "fdm",
@@ -59,6 +67,10 @@ class Model:
     conflict: bool = False
 
     @property
+    def observation_only(self):
+        return self.label in OBSERVATION_ONLY
+
+    @property
     def codec(self):
         """Fallback applies only to decoding. The transport requires a real machine_type."""
         if self.conflict:
@@ -88,6 +100,8 @@ def identify(row, detail=None, previous=None):
     material = secondary or primary
     conflict = bool((known and reported and known != reported)
                     or (listed and detailed and PRODUCTS.get(listed, "fdm") != PRODUCTS.get(detailed, "fdm"))
+                    or (listed and detailed and listed != detailed
+                        and (listed in OBSERVATION_ONLY or detailed in OBSERVATION_ONLY))
                     or (primary and secondary and primary != secondary)
                     or (material and expected and material != expected))
     firmware = _firmware(detail) or _firmware(row) or (previous.firmware if previous else None)

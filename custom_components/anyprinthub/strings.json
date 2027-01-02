@@ -604,6 +604,9 @@
     "file_space": {
       "message": "Insufficient confirmed cloud space. Check the available storage."
     },
+    "file_indexing": {
+      "message": "File saved, print not started. Check the project and material in the file manager. Do not upload again."
+    },
     "file_unconfirmed": {
       "message": "Operation not confirmed. Check the file, cloud and printer before trying again. There is no automatic retry."
     },

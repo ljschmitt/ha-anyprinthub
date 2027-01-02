@@ -67,6 +67,9 @@ class Profile:
     complete: bool = False
 
     def permits(self, key, observed=False):
+        if self.model.technology == "resin" and (key.startswith("wb_fan") or key in
+                {"wb_extruder", "wb_filament", "wb_calibration", "wb_step", "peripheral_ace"}):
+            return False
         if key in RESIN:
             return self.model.technology == "resin"
         if filament_key(key):
@@ -88,6 +91,8 @@ class Profile:
             "functions": [name for n, name in FUNCTIONS.items() if n in flags] if flags is not None else None,
             "unknown_functions": len(flags.difference(FUNCTIONS)) if flags is not None else 0,
         }
+        if model.observation_only:
+            result["observation_only"] = True
         if not online:
             return result
         for key in PERIPHERALS.values():

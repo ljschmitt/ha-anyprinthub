@@ -87,7 +87,36 @@ class PrinterStatus(PrinterEntity):
 
     @callback
     def _update(self):
-        super()._update()
+        previous = self.extra_state_attributes
+        was_online = self.native_value == "online"
+        self._refresh()
+        attrs = self.extra_state_attributes
+        if was_online and self.native_value == "online":
+            before = previous.get("workbench", {})
+            after = attrs.get("workbench", {})
+            code = after.get("issue", {}).get("code")
+            if code and code != before.get("issue", {}).get("code"):
+                self._runtime.notice(self._pid, "printer_error", code=code)
+            if (before.get("filament") == "on" and after.get("filament") == "off"
+                    and attrs.get("job_state") in {"printing", "paused"}):
+                self._runtime.notice(self._pid, "filament_missing")
+            for box, key in enumerate(("dry_status_is_drying", "secondary_dry_status_is_drying"), 1):
+                if previous.get(key) is True and attrs.get(key) is False:
+                    self._runtime.notice(self._pid, "drying_ended", box=box)
+        if previous.get("mqtt_ready") is True and attrs.get("mqtt_status") in (
+                "disconnected", "timeout", "refused", "tls_failed", "tls_rejected"):
+            self._mqtt_lost = True
+            self._runtime.notice(self._pid, "mqtt_lost")
+        elif getattr(self, "_mqtt_lost", False) and attrs.get("mqtt_ready") is True:
+            self._mqtt_lost = False
+            self._runtime.notice(self._pid, "mqtt_restored")
+        self._job_event()
+        feed = self._runtime.notices.get(self._pid)
+        if feed:
+            attrs["notifications"] = list(feed)
+        self.async_write_ha_state()
+
+    def _job_event(self):
         if self.native_value != "online":
             return
         attrs = self.extra_state_attributes
@@ -113,6 +142,7 @@ class PrinterStatus(PrinterEntity):
         elif not changed and before in ACTIVE | {"paused"} and state in TERMINAL:
             event = state
         if event:
+            self._runtime.notice(self._pid, event)
             self.hass.bus.async_fire("anyprinthub_print", {"type": event, "entity_id": self.entity_id})
 
     async def async_added_to_hass(self):
@@ -121,7 +151,7 @@ class PrinterStatus(PrinterEntity):
             self._previous_job = (self._runtime._tracked.get(self._pid), self.extra_state_attributes.get("job_state") or "idle")
 
     _attr_options = ["online", "offline"]
-    _unrecorded_attributes = frozenset({"filament", "job_name", "device_profile", "ace_control", "hardware_control"})
+    _unrecorded_attributes = frozenset({"notifications", "filament", "job_name", "device_profile", "ace_control", "hardware_control"})
 
     def __init__(self, entry, pid):
         super().__init__(entry, pid, "printer_status")

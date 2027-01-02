@@ -35,6 +35,8 @@ class Browser:
     retain_upload: bool = False
     strict: bool = False
     read_only: bool = False
+    alternate_id: str | None = None
+    checked_ids: set = field(default_factory=set)
     deletion: tuple | None = None
     selected: tuple | None = None
     review: tuple | None = None
@@ -47,7 +49,8 @@ class Browser:
 
     def listing(self):
         return dict(path=self.path, space=self.space, more=self.more, read_only=self.read_only,
-                    items=[dict(key=k, **public(v)) for k, v in self.items.items()])
+                    can_verify=bool(self.read_only and self.alternate_id and self.items),
+                    items=[dict(key=k, locked=bool(self.alternate_id and not v["folder"] and not FileManager.fingerprint(v)), **public(v)) for k, v in self.items.items()])
 
 
 class FileManager:
@@ -55,7 +58,9 @@ class FileManager:
         self.rt = runtime
         self.browsers = {}
         self.pending = {}
+        self.connection = 0
         self.active_actions = set()
+        self.mutations = set()
         self.deletions = {}
         self.transfer = None
         self.cooldown = {}
@@ -69,6 +74,10 @@ class FileManager:
         self.timer = None
 
     def disconnect(self):
+        self.connection += 1
+        for key, browser in list(self.browsers.items()):
+            if browser.source in ("local", "usb"):
+                self.browsers.pop(key, None)
         for _, queue in self.deletions.values():
             if not queue.full():
                 queue.put_nowait(None)
@@ -150,7 +159,7 @@ class FileManager:
         def value(key):
             return getattr(values.get(key), "value", None)
 
-        if (rt._closed or rt.cloud_status != "connected" or not rt._routes.get(pid, {}).get("key")
+        if (rt._closed or profile.model.observation_only or rt.cloud_status != "connected" or not rt._routes.get(pid, {}).get("key")
                 or not profile.model.label or profile.model.conflict
                 or rt.api.profile not in ("android", "slicer") or value("printer_online") != "on"):
             return False
@@ -175,6 +184,7 @@ class FileManager:
                 or rt._routes.get(pid) != browser.route
                 or source == "usb" and getattr(rt.current(pid).get("peripheral_usb"), "value", None) == "off"):
             raise ValueError
+        connection = self.connection
         queue = asyncio.Queue(4)
         self.pending[pid] = source, path, queue
         self.directory_state[pid, source] = "no_reply"
@@ -188,7 +198,7 @@ class FileManager:
                     except TimeoutError:
                         if not fallback:
                             raise
-                        items, state = fallback
+                        items, state, browser.alternate_id = fallback
                         browser.read_only = True
                         break
                     if not response:
@@ -201,13 +211,17 @@ class FileManager:
                     self.directory_state[pid, source] = "id_mismatch"
                     # Kobra X may generate its own message ID. Prefer an exact reply.
                     # Never use an ambiguous response for a print or delete operation.
-                    if (not browser.strict and (actual == path or actual is None and path == "/")
-                            and (missing or rt.profile(pid).model.number == KOBRA_X)):
-                        if fallback and fallback[0] != items:
+                    kobra = rt.profile(pid).model.number == KOBRA_X
+                    if ((actual == path or actual is None and path == "/")
+                            and (not browser.strict and missing or kobra)):
+                        alternate = (str(msgid) if kobra and actual == path and not missing
+                                     and type(msgid) in (str, int) and 0 < len(str(msgid).strip()) <= 128 else None)
+                        if fallback and (fallback[0] != items or fallback[2] != alternate):
                             self.directory_state[pid, source] = "ambiguous"
                             raise ValueError
-                        fallback = items, "no_id" if missing else "read_only"
-            if not self.ready(pid, True) or rt._routes.get(pid) != browser.route or not authorize():
+                        fallback = items, "no_id" if missing else "read_only", alternate
+            if (self.connection != connection or not self.ready_source(pid, source)
+                    or rt._routes.get(pid) != browser.route or not authorize()):
                 raise ValueError
             self.directory_state[pid, source] = state
             browser.add(items)
@@ -215,6 +229,27 @@ class FileManager:
             self.remember_count(pid, browser)
         finally:
             self.pending.pop(pid, None)
+
+    @staticmethod
+    def corroborate(browser, check, item=None):
+        """For device-generated IDs require independent, identical inventory snapshots."""
+        if not check.read_only:
+            return
+        if (not browser.alternate_id or not check.alternate_id
+                or check.alternate_id in browser.checked_ids | {browser.alternate_id}
+                or browser.path != check.path or browser.source != check.source
+                or browser.route != check.route or not browser.items
+                or sorted(browser.items.values(), key=lambda row: row["name"])
+                != sorted(check.items.values(), key=lambda row: row["name"])):
+            raise ValueError
+        if item is not None and not FileManager.fingerprint(item):
+            raise ValueError
+        browser.checked_ids.update((browser.alternate_id, check.alternate_id))
+        browser.read_only = False
+
+    @staticmethod
+    def fingerprint(item):
+        return all((files.number(item.get(k)) or 0) > 0 for k in ("size", "date"))
 
     async def page(self, pid, browser):
         page = browser.page + 1
@@ -290,6 +325,7 @@ class FileManager:
             # Explicit confirmation covers re-listing this folder and one delete request.
             check = Browser(browser.source, browser.route, browser.path, strict=browser.strict)
             await self.directory(pid, check, valid, internal=True)
+            self.corroborate(browser, check, item)
             if (not valid() or not self.ready(pid) or not self.ready(pid, True)
                     or list(check.items.values()).count(item) != 1):
                 raise ValueError
@@ -341,6 +377,8 @@ class FileManager:
         pid = identity[1]
         rt = self.rt
         tx = self.transfer
+        if rt.profile(pid).model.observation_only or rt.profile(pid).model.technology != "fdm":
+            raise ValueError
         if action == "begin":
             if tx and tx.phase != "closed":
                 if tx.owner != identity or tx.phase in ("reserving", "sending", "claiming"):
@@ -402,6 +440,17 @@ class FileManager:
         return dict(key=tx.key, **public(item))
 
     async def request(self, owner, pid, msg, authorize):
+        if msg["action"] not in ("start", "delete", "save"):
+            return await self._request(owner, pid, msg, authorize)
+        if pid in self.mutations:
+            raise ValueError
+        self.mutations.add(pid)
+        try:
+            return await self._request(owner, pid, msg, authorize)
+        finally:
+            self.mutations.discard(pid)
+
+    async def _request(self, owner, pid, msg, authorize):
         rt = self.rt
         action = msg["action"]
         identity = owner, pid
@@ -444,6 +493,17 @@ class FileManager:
             return (b and b.expires > time.monotonic() and self.browsers.get(identity) is b
                     and rt._routes.get(pid) == b.route and authorize())
 
+        if action == "verify" and valid() and b.read_only and b.alternate_id and msg.get("confirmed") is True:
+            check = Browser(b.source, b.route, b.path, strict=True)
+            await self.directory(pid, check, valid)
+            if not valid():
+                raise ValueError
+            if check.read_only:
+                self.corroborate(b, check)
+            else:
+                self.browsers[identity] = b = check
+            self.directory_state[pid, b.source] = "verified" if b.alternate_id else "matched"
+            return b.listing()
         if not valid() or b.read_only:
             raise ValueError
         if action == "more" and b.source == "cloud":
@@ -477,7 +537,11 @@ class FileManager:
                     raise ValueError
                 payload["data"]["file_id"] = await tx.send(not b.retain_upload)
                 payload["data"]["is_delete_file"] = int(not b.retain_upload)
-                expiry = time.monotonic() + 60
+                if b.retain_upload:
+                    await rt.api.wait_for_project(payload["data"]["file_id"], item, rt.profile(pid).model,
+                                                  lambda: valid() and self.ready(pid) and stock_ok())
+                if not valid() or expiry < time.monotonic():
+                    raise ValueError
             async with rt._lock:
                 if not self.ready(pid) or expiry < time.monotonic():
                     raise ValueError
@@ -493,11 +557,12 @@ class FileManager:
                 rt._confirm(pid)
                 await rt._sync_account()
                 rt._notify()
-                if b.strict and b.source in ("local", "usb"):
+                if b.source in ("local", "usb"):
                     if not valid() or not self.ready(pid) or expiry < time.monotonic():
                         raise ValueError
                     check = Browser(b.source, b.route, b.path, strict=True)
                     await self.directory(pid, check, valid, internal=True)
+                    self.corroborate(b, check, item)
                     if list(check.items.values()).count(item) != 1:
                         raise ValueError
                 if (b.source == "usb" and getattr(rt.current(pid).get("peripheral_usb"), "value", None) == "off"):
@@ -516,6 +581,9 @@ class FileManager:
                 self.cooldown[pid] = time.monotonic() + 90
                 rt._confirm(pid)
                 await rt.api.file_order(payload)
+                if b.source in ("cloud", "upload"):
+                    rt.notice(pid, "print_cloud_start", source=b.source)
+                    rt._notify()
                 self.upcoming.pop(pid, None)
                 if b.source == "upload" and item.get("_paths"):
                     animation = dict(item.get("_animation") or {})
@@ -529,7 +597,7 @@ class FileManager:
                 return {"accepted": True}
 
         item = b.items[key]
-        if item["folder"]:
+        if item["folder"] or (b.alternate_id and not self.fingerprint(item)):
             raise ValueError
         if action == "delete_review":
             if b.source == "upload" or not self.ready(pid):

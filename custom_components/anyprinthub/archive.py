@@ -127,6 +127,20 @@ def statistics(path, scope, zone):
                 targets.append(months[month])
             for group in targets:
                 group["count"] += 1
+                if ("minutes" in item and item.get("unit") in ("kg", "g") and "amount" in item):
+                    basis = group.setdefault("cost_basis", {"count": 0, "grams": 0, "minutes": 0})
+                    basis["count"] += 1
+                    basis["grams"] += item["amount"] * (1000 if item["unit"] == "kg" else 1)
+                    basis["minutes"] += item["minutes"]
+                if item.get("unit") in ("ml", "mL", "L") and "amount" in item:
+                    volume = item["amount"] * (1000 if item["unit"] == "L" else 1)
+                    group["ml"] = group.get("ml", 0) + volume
+                    group["measured"] = group.get("measured", 0) + 1
+                    if "minutes" in item:
+                        resin = group.setdefault("resin_basis", {"count": 0, "ml": 0, "minutes": 0})
+                        resin["count"] += 1
+                        resin["ml"] += volume
+                        resin["minutes"] += item["minutes"]
                 if "minutes" in item:
                     group["minutes"] += item["minutes"]
                     group["timed"] += 1

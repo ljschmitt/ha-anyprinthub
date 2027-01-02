@@ -604,6 +604,9 @@
     "file_space": {
       "message": "Kein ausreichender Cloud-Speicher bestätigt. Prüfe den freien Speicher."
     },
+    "file_indexing": {
+      "message": "Datei gespeichert, kein Druck gestartet. Prüfe Projekt und Material im Dateimanager. Nicht erneut hochladen."
+    },
     "file_unconfirmed": {
       "message": "Vorgang nicht bestätigt. Prüfe Datei, Cloud und Drucker vor einem erneuten Versuch. Keine automatische Wiederholung."
     },

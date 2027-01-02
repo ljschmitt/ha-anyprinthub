@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -214,6 +215,8 @@ class Cloud:
         code = body.get("code")
         camera_reply = (path == ORDER and isinstance(payload, dict) and payload.get("order_id") == 1001
                         and type(code) in (str, int) and str(code) in ("0", "1", "200"))
+        if path == GCODE and type(code) is int and code == 0 and body.get("msg") == "No file found":
+            return None  # Explicit index miss. The upload waiter alone retries this read.
         if not camera_reply and (type(code) is not int or code != 1):
             denied = code in (401, "401") or (
                 path == LOGIN and type(code) is int and code == 0
@@ -380,6 +383,68 @@ class Cloud:
                     raise ValueError
                 expected[key] = value
         return files.paints(row)
+
+    async def wait_for_project(self, file_id, item, model, valid):
+        """Only retry reads after a permanent upload. Never retry a claim or print."""
+        if not files.identifier(file_id):
+            raise CloudError("indexing")
+        gcode = None
+        try:
+            async with asyncio.timeout(25):
+                for delay in (0, 1, 2, 3, 5, 6):
+                    if delay:
+                        await asyncio.sleep(delay)
+                    if not valid():
+                        raise ValueError
+                    matches = [r for r in await self.file_page(1) if isinstance(r, dict)
+                               and files.identifier(r.get("id")) == file_id]
+                    if not matches:
+                        continue
+                    if len(matches) != 1:
+                        raise ValueError
+                    row, = matches
+                    if (row.get("is_delete", 0) not in (0, "0", False)
+                            or (row.get("old_filename") or row.get("filename")) not in (None, item["name"])
+                            or row.get("size") not in (None, item["size"])):
+                        raise ValueError
+                    current = files.identifier(row.get("gcode_id"))
+                    if not current:
+                        continue
+                    if gcode and gcode != current:
+                        raise ValueError
+                    gcode = current
+                    if row.get("machine_type") or row.get("printer_names"):
+                        listed = files.cloud_item(row, 1, model)
+                        if not listed or listed["reason"]:
+                            raise ValueError
+                    if not valid():
+                        raise ValueError
+                    project = await self._request(GCODE, printer_id=str(gcode))
+                    if project in (None, {}, []):
+                        continue
+                    if not isinstance(project, dict):
+                        raise ValueError
+                    if any(k in project and files.identifier(project[k]) != expected
+                           for k, expected in (("file_id", file_id), ("gcode_id", gcode))):
+                        raise ValueError
+                    if not {"file_id", "gcode_id"} <= project.keys():
+                        continue
+                    colors = files.paints(project)
+                    if item["paints"] and (len(colors) < len(item["paints"]) or any(not c["material"] for c in colors)):
+                        continue
+                    if len(colors) != len(item["paints"]):
+                        raise ValueError
+                    for a, b in zip(item["paints"], colors):
+                        if (a["index"] != b["index"] or not a["material"]
+                                or materials.match(a["material"], b["material"]) != "exact"
+                                or a["color"] and b["color"] and a["color"] != b["color"]):
+                            raise ValueError
+                    if valid():
+                        return
+                    raise ValueError
+        except (ValueError, KeyError, TypeError, RecursionError, TimeoutError, CloudError):
+            pass
+        raise CloudError("indexing")
 
     async def remove_file(self, file_id):
         if self.profile not in ("android", "slicer") or not files.identifier(file_id):

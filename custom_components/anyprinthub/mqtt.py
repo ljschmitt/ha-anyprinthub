@@ -106,6 +106,7 @@ class Broker:
         self._thread = threading.Thread(target=self._run, name="AnyPrintHub", daemon=True)
         self.session = MqttSession()
         self._last_code = None
+        self._ready_since = None
 
     def start(self):
         self._thread.start()
@@ -179,6 +180,7 @@ class Broker:
         session = self.session
         generation = session.begin()
         self._last_code = None
+        self._ready_since = None
         self._emit("connecting")
         deadline = time.monotonic() + 30
 
@@ -208,6 +210,7 @@ class Broker:
             self._last_code = next((r.value for r in reasons if r.is_failure), None)
             self.session.acknowledged(generation, mid, accepted=accepted)
             if self.session.ready:
+                self._ready_since = time.monotonic()
                 self._emit("ready")
 
         def received(client, userdata, message):
@@ -221,6 +224,10 @@ class Broker:
         while not self._stop.is_set():
             rc = client.loop(timeout=1)
             if self.session.phase is Phase.REFUSED:
+                # Server unavailable, busy, shutting down or rate-limiting. Never replay a
+                # rejected login or permission failure with unchanged credentials.
+                if self._last_code in (3, 136, 137, 139, 159):
+                    return "disconnected"
                 return "refused"
             if rc != mqtt.MQTT_ERR_SUCCESS:
                 return "disconnected"
@@ -252,7 +259,8 @@ class Broker:
                         client.disconnect()
                     except (OSError, RuntimeError):
                         pass
-                if self.session.ready:
+                # A briefly successful subscription must not defeat the backoff on a flapping link.
+                if self.session.ready and self._ready_since is not None and time.monotonic() - self._ready_since >= 60:
                     delay = MIN_DELAY
                 self.session = MqttSession()
             if self._stop.is_set():

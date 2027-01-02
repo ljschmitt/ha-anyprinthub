@@ -1,5 +1,5 @@
 // Home Assistant sidebar. All interactive workflows are owned by the shared card.
-const {add, filamentColor, icon, jobLabels, label, printerArt, printerTitle, sources} =
+const {add, filamentColor, icon, jobLabels, label, printerArt, printerTitle, sources, printRates, printCost} =
   await import("./anyprinthub-card.js" + new URL(import.meta.url).search);
 
 function part(parent,kind,cls,text="") {
@@ -82,7 +82,8 @@ class AnyPrintHubPanel extends HTMLElement {
     const tabs=[["overview","grid",t("Übersicht","Overview")],["printer","printer",t("Drucker","Printer")]];
     if(this.source.user?.is_admin && p) {
       if(p.attributes.device_profile?.technology==="fdm") tabs.push(["reel","reel",t("Spulen","Spools")]);
-      tabs.push(["files","files",t("Dateien","Files")]);
+      if(p.attributes.device_profile?.technology!=="resin" && !p.attributes.device_profile?.observation_only)
+        tabs.push(["files","files",t("Dateien","Files")]);
     }
     tabs.push(["stats","chart",t("Statistik","Statistics")]);
     return tabs;
@@ -101,7 +102,7 @@ class AnyPrintHubPanel extends HTMLElement {
     if(!tabs.some(([key])=>key===this.tab)) this.tab="overview";
     const a=p?.attributes;
     // Do not tear down uploads, forms or video on unrelated HA state updates.
-    const key=JSON.stringify([h.language,!!h.user?.is_admin,h.user?.id,this.tab,this.selected,
+    const key=JSON.stringify([h.language,!!h.user?.is_admin,h.user?.id,this.tab,this.selected,a?.device_profile?.technology,!!a?.device_profile?.observation_only,
       this.tab==="printer"?[a?.native_camera?.revision,a?.device_profile?.model,!!a?.device_profile?.conflict]:null]);
     const dark=h.themes?.darkMode;
     if(typeof dark==="boolean") this.dataset.theme=dark?"dark":"light";
@@ -120,6 +121,8 @@ class AnyPrintHubPanel extends HTMLElement {
       const brand=button(bar,"brand","cube","AnyPrintHub",()=>this.go("overview"));
       brand.title=t("Zur Übersicht","Back to overview");
       brand.setAttribute("aria-label","AnyPrintHub · "+brand.title);
+      this.bell=button(bar,"alerts","bell","",()=>this.notifications());
+      this.bell.setAttribute("aria-haspopup","dialog");
       const params=new URL(import.meta.url).searchParams;
       const version=params.get("release"), build=params.get("v");
       if(version && build) {
@@ -148,6 +151,15 @@ class AnyPrintHubPanel extends HTMLElement {
       this.options=null;
       if(p && this.tab!=="overview") this.page(p);
     }
+    this.feed=list.flatMap(device=>(device.attributes.notifications||[]).map(row=>({...row,device})))
+      .sort((a,b)=>b.at.localeCompare(a.at)||b.sequence-a.sequence);
+    const latest=this.feed[0];
+    const stamp=latest && latest.device.entity_id+latest.at+latest.sequence;
+    const unread=latest && stamp!==this.seen;
+    this.bell.classList.toggle("unread",!!unread);
+    this.bell.title=t("Meldungen","Notifications")+(unread?t(" · Neu"," · New"):"");
+    this.bell.setAttribute("aria-label",this.bell.title);
+    this.stamp=stamp;
     if(this.tab==="overview") {
       if(!this.previous || list.length!==this.previous.length || list.some((s,i)=>s!==this.previous[i]))
         this.overview(list);
@@ -200,7 +212,8 @@ class AnyPrintHubPanel extends HTMLElement {
       const frame=part(open,"span","frame");
       frame.append(printerArt(d));
       const units=Object.keys(d.units||{}).length;
-      if(on && units) part(frame,"small","aceTag",units>1?units+" × ACE":"ACE");
+      if(d.technology==="resin") part(frame,"small","aceTag",t("Harz · LCD","Resin · LCD"));
+      else if(on && units) part(frame,"small","aceTag",units>1?units+" × ACE":"ACE");
       const info=part(open,"span","info");
       const name=part(info,"b","name",title(p));
       name.append(icon("chevron"));
@@ -210,7 +223,12 @@ class AnyPrintHubPanel extends HTMLElement {
       part(info,"span","badge"+(busy?" busy":"")+(a.job_state==="paused"?" paused":""),state);
       if(on) {
         const temperatures=part(info,"span","temperatures");
-        for(const [field,glyph,desc] of [["nozzle_temperature","nozzle",t("Düse","Nozzle")],
+        if(d.technology==="resin") {
+          if(busy && finite(a.job_current_layer)) add(temperatures,"span",t("Schicht ","Layer ")+a.job_current_layer+
+            (finite(a.job_total_layers)?" / "+a.job_total_layers:"")).prepend(icon("cube"));
+          if(busy && finite(a.resin_ml)) add(temperatures,"span",fmt(h,a.resin_ml)+" ml").prepend(icon("vat"));
+          if(busy && finite(a.job_on_time) && !finite(a.resin_ml)) add(temperatures,"span",fmt(h,a.job_on_time,3)+" s").prepend(icon("clock"));
+        } else for(const [field,glyph,desc] of [["nozzle_temperature","nozzle",t("Düse","Nozzle")],
           ["bed_temperature","bed",t("Druckbett","Bed")]]) {
           if(!finite(a[field])) continue;
           const val=add(temperatures,"span",fmt(h,a[field])+" °C");
@@ -235,7 +253,7 @@ class AnyPrintHubPanel extends HTMLElement {
         }
       } else if(on) {
         const row=part(line,"span","between");
-        const seen=loaded(p);
+        const seen=d.technology==="resin"?[]:loaded(p);
         if(seen.length) {
           const colors=part(row,"span","colors");
           for(const s of seen.slice(0,8)) swatch(colors,s,t);
@@ -321,6 +339,84 @@ class AnyPrintHubPanel extends HTMLElement {
       mass.title=slot.low?t("Wenig Material","Running low"):t("Restmenge","Remaining");
     }
   }
+  notifications() {
+    const t=this.tr;
+    this.seen=this.stamp;
+    this.bell.classList.remove("unread");
+    this.bell.title=t("Meldungen","Notifications");
+    this.bell.setAttribute("aria-label",this.bell.title);
+    const dialog=part(this.shadowRoot,"dialog","inbox");
+    dialog.setAttribute("aria-label",this.bell.title);
+    const heading=part(dialog,"div","between");
+    add(heading,"h2",this.bell.title);
+    button(heading,"refresh","close","",()=>dialog.close()).setAttribute("aria-label",t("Schließen","Close"));
+    add(dialog,"small",t("Die letzten 20 Meldungen je Drucker seit dem Laden der Integration.",
+      "Last 20 notifications per printer since the integration loaded."));
+    const labels={started:t("Druck gestartet","Print started"),paused:t("Druck pausiert","Print paused"),
+      resumed:t("Druck fortgesetzt","Print resumed"),finished:t("Druck fertig","Print completed"),
+      cancelled:t("Druck abgebrochen","Print cancelled"),failed:t("Druck fehlgeschlagen","Print failed"),
+      print_cloud_start:t("Startauftrag an Cloud übermittelt","Start submitted to cloud"),
+      mqtt_lost:t("MQTT unterbrochen","MQTT interrupted"),mqtt_restored:t("MQTT wieder verbunden","MQTT reconnected"),
+      material_shortage:t("Material reicht nicht aus","Insufficient material"),
+      filament_missing:t("Kein Filament im Extruder erkannt","No filament detected in extruder"),
+      drying_ended:t("Trocknung beendet","Drying ended"),printer_error:t("Druckermeldung","Printer alert")};
+    const date=new Intl.DateTimeFormat(this.source.language,{dateStyle:"short",timeStyle:"short",timeZone:this.source.config?.time_zone});
+    if(!this.feed.length) add(dialog,"p",t("Noch keine Meldungen.","No notifications yet."));
+    for(const row of this.feed) {
+      const bad=["failed","printer_error","filament_missing","material_shortage","mqtt_lost"].includes(row.type);
+      const line=button(dialog,"notice"+(bad?" problem":""),bad?"info":row.type==="finished"?"yes":"printer","",()=>{
+        dialog.close();this.go("printer",row.device.entity_id);
+      });
+      const text=add(line,"span");
+      add(text,"b",(labels[row.type]||row.type)+(row.box?" · ACE "+row.box:"")+(row.code?" · "+row.code:""));
+      add(text,"small",title(row.device)+" · "+date.format(new Date(row.at)));
+      line.append(icon("chevron"));
+    }
+    dialog.onclose=()=>dialog.remove();
+    dialog.showModal();
+  }
+  costs(charts,p,totals,rates) {
+    const t=this.tr, h=this.source;
+    const box=part(charts,"div","paper block");
+    const heading=part(box,"div","between");
+    add(heading,"h2",t("Druckkosten","Print costs")).prepend(icon("euro"));
+    const resin=p.attributes.device_profile?.technology==="resin";
+    const base=resin?totals.resin_basis:totals.cost_basis;
+    const cost=base && printCost(rates,resin?base.ml:base.grams,base.minutes);
+    const money=v=>v.toLocaleString(h.language,{style:"currency",currency:"EUR"});
+    if(cost) {
+      add(heading,"strong","≈ "+money(cost.total));
+      for(const [name,value] of [[t("Material","Material"),cost.material],
+          [t("Strom","Power")+" · "+fmt(h,cost.kwh,2)+" kWh",cost.energy]]) {
+        const line=part(box,"div","bill");
+        add(line,"span",name);add(line,"b",money(value));
+      }
+      add(box,"small",base.count+t(" von "," of ")+totals.count+t(" Drucken mit Menge und Druckzeit."," prints with quantity and duration."));
+    } else add(box,"p",rates?t("Noch kein Druck mit Menge und Druckzeit.","No print with both quantity and duration yet."):
+      t("Hinterlege deine Preise für eine Schätzung pro Druck und Monat.","Set your rates to estimate costs per print and month."));
+    const settings=add(box,"details");
+    settings.className="rates";
+    add(settings,"summary",rates?t("Preise anpassen","Edit rates"):t("Preise einrichten","Set rates"));
+    const form=add(settings,"form");
+    const fields=[resin?t("Harz (€/l)","Resin (€/l)"):t("Filament (€/kg)","Filament (€/kg)"),t("Ø Leistung (W)","Avg. power (W)"),t("Strom (€/kWh)","Electricity (€/kWh)")].map((name,i)=>{
+      const label=add(form,"label",name);
+      const input=add(label,"input");
+      input.type="number";input.inputMode="decimal";input.min="0";input.max=String([10000,5000,100][i]);input.step="any";
+      input.required=true;input.value=rates?.[i]??"";
+      return input;
+    });
+    add(form,"small",t("Nur in diesem Browser für diesen Drucker. Alle Schätzungen nutzen die aktuellen Preise und die mittlere Leistung. Spulenbuchungen bleiben getrennt.",
+      "Only in this browser for this printer. All estimates use current rates and average power. Spool records stay separate."));
+    const actions=part(form,"div","between");
+    const error=add(form,"small");error.role="alert";
+    const save=values=>{
+      if(printRates(h,p.entity_id,values)) this.go("stats",p.entity_id);
+      else error.textContent=t("Browserspeicher nicht verfügbar.","Browser storage unavailable.");
+    };
+    const submit=add(actions,"button",t("Speichern","Save"));submit.type="submit";
+    if(rates) button(actions,"",null,t("Zurücksetzen","Reset"),()=>save(null));
+    form.onsubmit=e=>{e.preventDefault();save(fields.map(input=>input.valueAsNumber));};
+  }
   async statistics(p) {
     const t=this.tr,h=this.source;
     const charts=this.charts;
@@ -333,6 +429,8 @@ class AnyPrintHubPanel extends HTMLElement {
       if(!charts.isConnected || this.sequence!==generation) return;
       charts.replaceChildren();
       const {results,totals,months,account}=data;
+      const resin=p.attributes.device_profile?.technology==="resin";
+      const basis=resin?"resin_basis":"cost_basis";
       const panel=part(charts,"div","paper block");
       const heading=part(panel,"div","between");
       add(heading,"h2",t("Druckbilanz","Print results"));
@@ -365,9 +463,12 @@ class AnyPrintHubPanel extends HTMLElement {
         metric(t("Drucke","Prints"),n(full),t("Lokal","Local"));
         const share=count=>count<full ? count+t(" von "," of ")+full:"";
         metric(t("Druckzeit","Print time"),totals.timed?n(totals.minutes/60)+" h":"—",share(totals.timed));
-        metric(t("Material","Material"),totals.weighed?(totals.estimated?"≈ ":"")+n(totals.grams)+" g":"—",share(totals.weighed));
-        if(totals.estimated) add(panel,"p",t("≈ enthält Slicer-Schätzungen.","≈ includes slicer estimates."));
+        if(resin) metric(t("Harz","Resin"),totals.measured?n(totals.ml)+" ml":"—",share(totals.measured||0));
+        else metric(t("Material","Material"),totals.weighed?(totals.estimated?"≈ ":"")+n(totals.grams)+" g":"—",share(totals.weighed));
+        if(!resin && totals.estimated) add(panel,"p",t("≈ enthält Slicer-Schätzungen.","≈ includes slicer estimates."));
       } else add(panel,"p",t("Es gibt noch keine abgeschlossenen Aufträge im lokalen Verlauf.","No completed jobs in local history yet."));
+      const rates=printRates(h,p.entity_id);
+      if(resin || p.attributes.device_profile?.technology==="fdm") this.costs(charts,p,totals,rates);
       if(months.length) {
         const trend=part(charts,"div","paper block");
         add(trend,"h2",t("Monatsvergleich","Monthly comparison"));
@@ -379,25 +480,35 @@ class AnyPrintHubPanel extends HTMLElement {
         const draw=(key,unit)=>{
           for(const btn of tabs.children) btn.setAttribute("aria-pressed",String(btn.dataset.key===key));
           graph.replaceChildren();
-          const values=months.map(m=>key==="count"?m.count:key==="grams"?(m.weighed?m.grams:null):(m.timed?m.minutes/60:null));
+          const values=months.map(m=>{
+            if(key==="cost") return m[basis]?printCost(rates,resin?m[basis].ml:m[basis].grams,m[basis].minutes)?.total:null;
+            if(key==="count") return m.count;
+            if(key==="ml") return m.measured?m.ml:null;
+            if(key==="grams") return m.weighed?m.grams:null;
+            return m.timed?m.minutes/60:null;
+          });
           const max=Math.max(.01,...values.filter(finite));
           months.forEach((m,i)=>{
             const col=part(graph,"div","bar");
             const v=values[i];
-            const val=finite(v)?(key==="grams"&&m.estimated?"≈":"")+n(v,1):"—";
+            const val=finite(v)?(key==="cost"||key==="grams"&&m.estimated?"≈":"")+n(v,key==="cost"?2:1):"—";
             col.title=stamp(m)+" · "+val+unit;
             add(col,"b",val);
             part(col,"div","").style.height=finite(v)&&v>0?Math.max(3,90*v/max)+"px":"0";
             add(col,"small",new Intl.DateTimeFormat(h.language,{month:"short"}).format(new Date(m.year,m.month-1,1)));
           });
         };
-        for(const [id,text,unit] of [["count",t("Drucke","Prints"),""],["minutes",t("Zeit (h)","Time (h)")," h"],["grams",t("Material (g)","Material (g)")," g"]]) {
+        for(const [id,text,unit] of [["count",t("Drucke","Prints"),""],["minutes",t("Zeit (h)","Time (h)")," h"],resin?["ml",t("Harz (ml)","Resin (ml)")," ml"]:["grams",t("Material (g)","Material (g)")," g"]]) {
           const el=button(tabs,"",null,text,()=>draw(id,unit));
           el.dataset.key=id;
         }
+        if(rates && totals[basis]) {
+          const el=button(tabs,"",null,t("Kosten (€)","Cost (€)"),()=>draw("cost"," €"));
+          el.dataset.key="cost";
+        }
         draw("count","");
       }
-      if(account?.all) {
+      if(!resin && account?.all) {
         const box=part(charts,"div","paper block");
         add(box,"h2",t("Spulenverbrauch & Kosten","Spool usage & costs"));
         add(box,"p",t("Gebuchte Mengen aller Drucker dieses Kontos","Recorded usage across this account"));
@@ -453,7 +564,22 @@ const styles=`
   button:focus-visible,select:focus-visible {outline:3px solid var(--jade);outline-offset:-3px;}
   svg {width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none;}
   svg.machine {stroke:none;}
-  .version {margin-inline-start:auto;text-align:end;font-size:12px;opacity:.82;line-height:1.35;}
+  .alerts {position:relative;flex:none;width:40px;margin-inline-start:auto;}
+  .alerts.unread:after {content:"";position:absolute;top:8px;right:6px;border-radius:50%;width:9px;height:9px;background:var(--jade);}
+  .inbox {padding:16px 20px;width:min(460px,94vw);max-height:80dvh;background:var(--surface);color:var(--ink);
+    border:1px solid var(--border);border-radius:18px;overscroll-behavior:contain;}
+  .inbox::backdrop {background:#080f1c99;}
+  .notice {min-height:64px;width:100%;padding:10px 0;border-top:1px solid var(--border);margin-top:8px;gap:12px;}
+  .notice span {flex:1;overflow-wrap:anywhere;}
+  .notice small {display:block;margin-top:3px;}
+  .notice svg,.block h2 svg {color:var(--accent);vertical-align:middle;}
+  .notice.problem svg:first-child {color:var(--red);}
+  .block h2 svg {margin-right:6px;}
+  .rates summary {color:var(--accent);cursor:pointer;padding:12px 0;}
+  .rates label {display:flex;align-items:center;justify-content:space-between;font-size:14px;gap:6px;margin-bottom:8px;}
+  .rates input {font:inherit;width:40%;border-radius:8px;background:var(--well);color:var(--ink);border:1px solid var(--border);padding:10px;}
+  .rates button {margin-top:10px;padding:0 12px;color:var(--accent);background:var(--wash);}
+  .version {text-align:end;font-size:12px;opacity:.82;line-height:1.35;}
   .brand {flex:none;font-size:20px;font-weight:var(--ha-font-weight-medium,500);}
   .brand svg {width:30px;height:30px;padding:5px;border-radius:9px;background:#087d76;color:white;}
   nav {flex:none;padding-inline:12px;border-bottom:1px solid var(--divider-color,var(--border));}

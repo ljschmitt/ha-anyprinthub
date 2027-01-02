@@ -19,7 +19,7 @@ from homeassistant.exceptions import (
     HomeAssistantError,
 )
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import async_call_later
 
@@ -116,6 +116,8 @@ class Runtime:
         self.parts = parts.Parts(self)
         self.preferences = controls.Preferences(self)
         self._events = {}
+        self.notices = {}
+        self._notice_seq = 0
         self._recordings = {}
         self._light_queried = set()
         self._light_retry_after = {}
@@ -242,6 +244,7 @@ class Runtime:
         self._mqtt_event("connecting")
 
     async def _stop_broker(self):
+        self.files.disconnect()
         self._broker_generation += 1
         broker, self.broker = self.broker, None
         self._reset_lights()
@@ -430,7 +433,7 @@ class Runtime:
                             values = readings(row, model)
                         detail = readings(raw_detail, model)
                         if (self.api.profile in ("slicer", "android") and profile.model.label
-                                and not profile.model.conflict and row.get("key")):
+                                and not profile.model.conflict and not profile.model.observation_only and row.get("key")):
                             await self._workbench(pid, row, detail, started, raw_detail)
                         self._details[pid] = (started, detail)
                         spools.merge_cloud(values, detail)
@@ -498,6 +501,7 @@ class Runtime:
                 self._ace_feedback.pop(pid, None)
                 self._ace_finish.pop(pid, None)
                 self._events.pop(pid, None)
+                self.notices.pop(pid, None)
                 self._recordings.pop(pid, None)
                 for cache in (self.files.counts, self.files.directory_state, self.files.last_refresh):
                     for key in list(cache):
@@ -772,7 +776,7 @@ class Runtime:
         for pid in self.broker.routes.values():
             profile = self.profile(pid)
             values = self.current(pid)
-            if (pid not in self._routes or not profile.model.label or profile.model.conflict
+            if (pid not in self._routes or not profile.model.label or profile.model.conflict or profile.model.observation_only
                     or _value(values, "printer_online") != "on"):
                 continue
             if hardware.lights(profile, {}):
@@ -922,7 +926,7 @@ class Runtime:
         profile = self.profile(pid)
         values = self.current(pid)
         route = self._routes.get(pid)
-        if (self._closed or not route or not route.get("key") or not profile.model.label
+        if (self._closed or not route or not route.get("key") or not profile.model.label or profile.model.observation_only
                 or profile.model.conflict or _value(values, "printer_online") != "on"
                 or self.api.profile not in ("android", "slicer")):
             self._hardware_views.pop(pid, None)
@@ -1069,7 +1073,7 @@ class Runtime:
         if (self._closed or self.api.profile not in ("android", "slicer")
                 or self.cloud_status != "connected" or self.api.token != self.entry.data.get("token")
                 or not route or not route.get("key") or profile.model.conflict
-                or profile.model.technology != "fdm" or not profile.model.label
+                or profile.model.technology != "fdm" or not profile.model.label or profile.model.observation_only
                 or _value(values, "printer_online") != "on"):
             self._ace_views.pop(pid, None)
             return {}
@@ -1187,7 +1191,7 @@ class Runtime:
             and str(job.get("pause")) == ("1" if state.value == "paused" else "0")
             and str(job.get("id")).isascii() and str(job.get("id")).isdigit()
             and 0 < len(str(job["id"])) <= 20 and int(job["id"]) > 0
-            and not self.profile(pid).model.conflict
+            and not self.profile(pid).model.conflict and not self.profile(pid).model.observation_only
             and self._routes.get(pid, {}).get("key")
             and time.monotonic() >= self._pending_commands.get(pid, 0)
         )
@@ -1283,6 +1287,21 @@ class Runtime:
             raise
         finally:
             self._schedule_poll()
+
+    def notice(self, pid, kind, **details):
+        """One short, structured feed per device. No account data, paths or printer payloads."""
+        if self._closed:
+            return
+        self._notice_seq += 1
+        data = {"type": kind, **details}
+        feed = self.notices.setdefault(pid, [])
+        feed.insert(0, dict(data, at=_utc(), sequence=self._notice_seq))
+        del feed[20:]
+        entity = er.async_get(self.hass).async_get_entity_id(
+            "sensor", DOMAIN, f"{self.entry.entry_id}_{pid}_printer_status"
+        )
+        if entity:
+            self.hass.bus.async_fire("anyprinthub_event", dict(data, entity_id=entity))
 
     def _record_status(self):
         """Keep only transitions and bounded codes, never printer IDs or payloads in the export."""
@@ -1517,13 +1536,28 @@ class Runtime:
                 self._schedule_queries()
         self._notify()
 
+    @staticmethod
+    def _resin_volume(job):
+        from .history import _material
+        amount = _material(job)
+        if amount.get("unit") in ("mL", "ml", "L"):
+            return round(amount["amount"] * (1000 if amount["unit"] == "L" else 1), 3)
+        return None
+
     def snapshot(self, pid):
         """One filtered data set per device and notification for all HA entities."""
         if pid not in self._snapshots:
             profile = self.profile(pid)
             current = profile.filter_values(self.current(pid))
             status, attrs = project(current)
-            self.rolls.decorate(pid, attrs)
+            if profile.model.technology == "fdm":
+                self.rolls.decorate(pid, attrs)
+            if (status == "online" and profile.model.technology == "resin"
+                    and attrs.get("job_state") in ACTIVE | {"paused"}):
+                job = self.jobs.get(pid, {})
+                volume = self._resin_volume(job)
+                if volume is not None:
+                    attrs["resin_ml"] = volume
             attrs["device_profile"] = profile.describe(current, attrs, status == "online")
             if camera := self.camera_view(pid):
                 preview = self.files.job_preview(pid)

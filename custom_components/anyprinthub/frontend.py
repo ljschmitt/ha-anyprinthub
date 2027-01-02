@@ -191,7 +191,7 @@ async def websocket_spools(hass, connection, msg):
     vol.Required("type"): "anyprinthub/files",
     vol.Required("entity_id"): cv.entity_id,
     vol.Optional("preview_job"): vol.All(str, vol.Length(min=1, max=48)),
-    vol.Required("action"): vol.In(("object", "cloud", "more", "directory", "preview", "detail", "review", "start",
+    vol.Required("action"): vol.In(("object", "cloud", "more", "directory", "verify", "preview", "detail", "review", "start",
                                     "begin", "inspect", "save", "progress", "abort", "delete_review", "delete")),
     vol.Optional("name"): vol.All(str, vol.Length(min=1, max=255)),
     vol.Optional("size"): int,
@@ -209,7 +209,7 @@ async def websocket_files(hass, connection, msg):
     if not connection.user.is_admin:
         connection.send_error(msg["id"], "unauthorized", "Administrator required")
         return
-    target = _control_target(hass, connection, msg, reading=msg["action"] not in ("directory", "start", "save", "delete"))
+    target = _control_target(hass, connection, msg, reading=msg["action"] not in ("directory", "verify", "start", "save", "delete"))
     if not target:
         return
     _, runtime, pid, authorize = target
@@ -218,13 +218,15 @@ async def websocket_files(hass, connection, msg):
         if not authorize() or not connection.user.is_admin:
             raise ValueError
     except (CloudError, KeyError, ValueError, OSError, TimeoutError, HomeAssistantError) as error:
-        code = "no_space" if isinstance(error, CloudError) and error.reason == "no_space" else "unconfirmed"
+        code = error.reason if isinstance(error, CloudError) and error.reason in {"no_space", "indexing"} else "unconfirmed"
         connection.send_error(msg["id"], code, "File action unavailable or unconfirmed")
         return
     if msg["action"] == "review" and result["estimate"]["shortage"]:
         # Keep names, cloud identifiers, local spool IDs and prices out of the event bus.
         shortages = [{"slot": row["slot"], "missing_g": -row["after"]} for row in result["estimate"]["rows"]
                      if row["after"] is not None and row["after"] < 0]
+        runtime.notice(pid, "material_shortage")
+        runtime._notify()
         hass.bus.async_fire("anyprinthub_material_shortage", {"entity_id": msg["entity_id"], "slots": shortages})
     connection.send_result(msg["id"], result)
 

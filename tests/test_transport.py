@@ -97,6 +97,9 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
         for model, technology in PRODUCTS.items():
             video = 7 if technology == "resin" else 22
             profile = detect({"model": model, "type_function_ids": [video]})
+            if profile.model.observation_only:
+                self.assertIsNone(support(profile, {"peripheral_camera": SimpleNamespace(value="on")}))
+                continue
             self.assertFalse(support(profile, {})["detected"])
             self.assertTrue(support(profile, {"peripheral_camera": SimpleNamespace(value="on")})["detected"])
             self.assertIsNone(support(profile, {"peripheral_camera": SimpleNamespace(value="off")}))
@@ -944,6 +947,36 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(api.token, "previous")
             self.http.request.assert_called_once()
 
+    async def test_upload_index_wait_is_read_only_and_bounded(self):
+        from unittest.mock import AsyncMock
+        item = dict(name="part.gcode", size=22, paints=[dict(index=0, material="PLA", color=None)])
+        file = dict(id=11, gcode_id=12)
+        project = dict(file_id=11, gcode_id=12, paint_infos=[dict(paint_index=0, material_type="PLA")])
+        with patch("asyncio.sleep", new_callable=AsyncMock), patch.object(Cloud, "file_order") as order, \
+                patch.object(Cloud, "upload") as upload, patch.object(Cloud, "file_page") as page, \
+                patch.object(Cloud, "_request") as get:
+            page.side_effect = [[], [{"id":11}], [{"id":14}, file], [file], [file]]
+            get.side_effect = [{}, dict(project, paint_infos=[]), project]
+            await self.api.wait_for_project(11, item, None, lambda: True)
+            self.assertEqual(page.await_count, 5)
+            page.side_effect = None
+            page.return_value = [file]
+            for bad in (dict(project, file_id=14), dict(project, gcode_id=14),
+                        dict(project, paint_infos=[dict(paint_index=0, material_type="ABS")])):
+                get.side_effect = [bad]
+                with self.assertRaisesRegex(CloudError, "indexing"):
+                    await self.api.wait_for_project(11, item, None, lambda: True)
+            page.return_value = []
+            page.reset_mock()
+            with self.assertRaisesRegex(CloudError, "indexing"):
+                await self.api.wait_for_project(11, item, None, lambda: True)
+            self.assertEqual(page.await_count, 6)
+            with self.assertRaisesRegex(CloudError, "indexing"):
+                await self.api.wait_for_project(11, item, None, lambda: False)
+            self.assertEqual(page.await_count, 6)
+            order.assert_not_called()
+            upload.assert_not_called()
+
     async def test_retry_after_date_and_malformed_delay(self):
         for header, delay in (("Thu, 01 Jan 1970 00:04:00 GMT", 140), ("oops", 300), ("0", 30)):
             reply = response({}, 429)
@@ -1090,6 +1123,16 @@ class BrokerTests(unittest.TestCase):
             self.broker._run()
         self.emit.assert_called_with("refused", None, 135)
         client.connect.assert_called_once()
+
+    def test_temporarily_unavailable_broker_retries(self):
+        client = Mock()
+        def unavailable(timeout):
+            client.on_connect(client, None, {}, SimpleNamespace(is_failure=True, value=136), None)
+            return 0
+        client.loop.side_effect = unavailable
+        self.assertEqual(self.broker._attempt(client), "disconnected")
+        self.assertFalse(self.broker.session.ready)
+        client.publish.assert_not_called()
 
     def test_tls_alert_is_not_a_bad_certificate_or_mqtt_login(self):
         error = ssl.SSLError("private peer details")

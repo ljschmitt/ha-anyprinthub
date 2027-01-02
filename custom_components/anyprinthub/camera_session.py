@@ -17,7 +17,7 @@ def support(profile, values):
     """Distinguish a reported camera from a protocol capability."""
     model = profile.model
     present = getattr(values.get("peripheral_camera"), "value", None)
-    if not model.label or model.conflict or present == "off":
+    if not model.label or model.conflict or model.observation_only or present == "off":
         return None
     flag = {"fdm": 22, "resin": 7}.get(model.technology)
     if not flag or (profile.functions is not None and flag not in profile.functions):

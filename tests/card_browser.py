@@ -288,8 +288,8 @@ def dashboard(browser):
       const stat=grams=>({grams,cost:grams*0.02,missing:0,estimated:true});
       const account={day:stat(32),month:stat(285),all:stat(1098)};
       const summary={results:{finished:38,cancelled:4,failed:1},totals:{count:43,minutes:6840,timed:43,
-        grams:1098,estimated:true,weighed:39},account,months:[5,9,7,3,7,12].map((count,i)=>({
-        year:2025,month:i+1,count,minutes:count*160,grams:count*24,weighed:count,timed:count}))};
+        grams:1098,estimated:true,weighed:39,cost_basis:{grams:1000,minutes:120,count:32}},account,months:[5,9,7,3,7,12].map((count,i)=>({
+        year:2025,month:i+1,count,cost_basis:{grams:100,minutes:60,count:1},minutes:count*160,grams:count*24,weighed:count,timed:count}))};
       function device(id,model,active) {
         return {entity_id:id,state:"online",attributes:{
           friendly_name:model,anyprinthub:true,device_profile:{model,technology:"fdm",units:{"0":"ace_1_pro"},online:true},
@@ -317,6 +317,7 @@ def dashboard(browser):
       const demo=source.states["sensor.two"].attributes;
       source.states["sensor.one"].attributes.friendly_name="Anycubic Kobra 3 Combo V2 AnyPrintHub Anycubic Kobra 3 Combo V2";
       demo.friendly_name="Anycubic Kobra X AnyPrintHub Anycubic Kobra X";
+      demo.notifications=[{at:"2025-06-11T12:10:00Z",sequence:1,type:"drying_ended",box:1}];
       demo.workbench={filament:"off",extruder:"idle"};
       demo.filament.material_rack_spools={source:"rack",spool_info:demo.filament.ace_spools.spool_info};
       window.panel=document.createElement("anyprinthub-panel");
@@ -344,6 +345,10 @@ def dashboard(browser):
           return nodes.every(el=>el.scrollWidth<=el.clientWidth+1);
         }""")
 
+    page.locator(".alerts.unread").click()
+    assert "Trocknung beendet · ACE 1" in page.locator(".notice").inner_text()
+    page.keyboard.press("Escape")
+    assert page.locator(".alerts.unread").count() == 0
     assert page.locator(".tile").count() == 2
     assert page.locator(".tile svg.machine image").evaluate_all(
         "items=>items.map(item=>item.href.baseVal.split('/').pop())") == ["kobra-3.webp", "kobra-x.webp"]
@@ -393,6 +398,14 @@ def dashboard(browser):
     assert "21,96" in page.locator(".bill").last.inner_text()
     page.locator(".measures button").last.click()
     assert "288" in page.locator(".bar").last.inner_text()
+    page.locator(".rates summary").click()
+    for i, value in enumerate(("20", "100", "0.30")):
+        page.locator(".rates input").nth(i).fill(value)
+    page.locator(".rates button").first.click()
+    page.locator(".measures [data-key=cost]").click()
+    assert "20,06" in page.locator(".stats .column").inner_text()
+    assert "2,03" in page.locator(".bar").last.inner_text()
+    assert "0,53" in page.locator(".record .sliceInfo").first.inner_text()
     fit()
     for width in (768, 320):
         page.set_viewport_size({"width":width,"height":700})
@@ -400,6 +413,24 @@ def dashboard(browser):
         for tab in ("overview","printer","reel","files","stats"):
             nav.locator("[data-tab="+tab+"]").click()
             fit()
+    page.evaluate("""() => {
+      const one=source.states["sensor.one"];
+      const attributes={...one.attributes,native_camera:null,device_profile:{model:"Photon Mono M7 Max",technology:"resin",
+        observation_only:true},friendly_name:"Photon Mono M7 Max",job_current_layer:8,job_total_layers:40,
+        job_on_time:1.525,job_bottom_layers:5,resin_ml:25};
+      panel.hass={...source,states:{"sensor.one":{...one,attributes}}};
+      panel.go("overview","sensor.one");
+    }""")
+    assert not nav.locator("[data-tab=files],[data-tab=reel]").count()
+    assert "Schicht 8 / 40" in page.locator(".tile").inner_text()
+    assert "°C" not in page.locator(".tile").inner_text()
+    nav.locator("[data-tab=printer]").click()
+    assert "1,525 s" in page.locator(".exposure").inner_text()
+    assert not page.locator(".rackRow .materials").count()
+    nav.locator("[data-tab=stats]").click()
+    assert "Harz (€/l)" in page.locator(".rates").text_content()
+    assert not page.locator(".bill").count()
+    fit()
     assert page.evaluate("""calls.every(m=>!m.confirmed && (m.type==='anyprinthub/history' ||
       (m.type==='anyprinthub/files' && m.action==='cloud') ||
       (m.type==='anyprinthub/spools' && m.action==='list')))""")
@@ -881,11 +912,13 @@ def main():
         assert page.evaluate("document.documentElement.scrollWidth <= 320")
         page.evaluate("""display("en","online",{device_profile:{...profile,model:"Photon Mono M5s",
             online:true,technology:"resin",holder:null,slots:null,units:{},functions:["exposure_test"]},
-            job_state:"printing",job_on_time:2.5,job_on_time_unit:"s",job_bottom_layers:0})""")
+            job_state:"printing",job_on_time:2.5,job_on_time_unit:"s",job_bottom_layers:0,job_off_time:0,resin_ml:25.5})""")
         assert panel.evaluate("el=>el.open")
         assert panel.locator("summary").evaluate("el=>el.matches(':focus')")
         assert card.locator("header svg.vat").count() == 1
         assert "Device information" in panel.inner_text() and "Exposure test" in panel.inner_text()
+        assert "25.5 ml" in card.locator(".exposure").inner_text()
+        assert "0 s" in card.locator(".exposure").inner_text()
         assert "2.5 s" in card.inner_text() and "Bottom layers" in card.inner_text() and "ACE" not in card.inner_text()
         page.evaluate('display("de","offline",{device_profile:profile})')
         assert "Kobra X" in panel.inner_text() and "Materialplätze" not in panel.inner_text()

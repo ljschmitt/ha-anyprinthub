@@ -179,6 +179,9 @@ async def execute(call, rt, pid, authorized):
                 except ValueError:
                     raise invalid("file_target") from None
                 await manager.directory(pid, browser, valid)
+                if browser.read_only and action != "list":
+                    await request("verify", confirmed=True)
+                    browser = manager.browsers[identity]
                 if not valid():
                     raise invalid("file_busy")
                 if action == "list":
@@ -212,7 +215,7 @@ async def execute(call, rt, pid, authorized):
     except (ServiceValidationError, Unauthorized):
         raise
     except CloudError as error:
-        key = "file_space" if error.reason == "no_space" else "file_unconfirmed"
+        key = {"no_space": "file_space", "indexing": "file_indexing"}.get(error.reason, "file_unconfirmed")
         raise HomeAssistantError(translation_domain=DOMAIN, translation_key=key) from None
     except (OSError, ValueError, KeyError, HomeAssistantError, RecursionError):
         raise HomeAssistantError(translation_domain=DOMAIN, translation_key="file_unconfirmed") from None
