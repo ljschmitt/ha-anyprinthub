@@ -1,5 +1,20 @@
 // Imported only after the user starts a session. No camera or microphone capture.
 export async function playReceiver(hass, ticket, video, signal) {
+  // The relay supplies keyframe-aligned fragments in bursts. Start with a
+  // small reserve and rebuild it after a real underrun, using the same POST.
+  const reserve = 2;
+  let filling = true;
+  video.autoplay = false;
+  video.addEventListener("waiting", () => {
+    // play() can fire waiting before the decoder catches up with a full buffer.
+    const ranges = video.buffered;
+    for (let i=0;i<ranges.length;i++)
+      if (ranges.start(i)<=video.currentTime && ranges.end(i)-video.currentTime>0.35) return;
+    if (!video.seeking && !video.paused && video.readyState < 3) {
+      filling = true;
+      video.pause();
+    }
+  }, {signal});
   const source = new MediaSource();
   const url = URL.createObjectURL(source);
   const event = (target, name) => new Promise((resolve,reject) => {
@@ -56,8 +71,20 @@ export async function playReceiver(hass, ticket, video, signal) {
     buffer.appendBuffer(data);
     await event(buffer,"updateend");
     if (!buffer.buffered.length || signal.aborted) continue;
-    const end = buffer.buffered.end(buffer.buffered.length - 1);
-    if (end - video.currentTime > 5) video.currentTime = end - 1;
+    const last = buffer.buffered.length - 1;
+    const end = buffer.buffered.end(last);
+    const start = buffer.buffered.start(last);
+    if (end - video.currentTime > 6 || video.currentTime < start - 0.1)
+      video.currentTime = Math.max(start, end - reserve - 0.4);
+    const ahead = end - Math.max(start,video.currentTime);
+    if (filling && ahead >= reserve - 0.01) {
+      filling = false;
+      // Do not block further HTTP reads while the browser waits for decoding.
+      video.play().catch(error => {
+        if (!signal.aborted && error.name !== "AbortError")
+          video.dispatchEvent(new Event("error"));
+      });
+    }
     if (video.currentTime - buffer.buffered.start(0) > 10) {
       buffer.remove(0, video.currentTime - 5);
       await event(buffer,"updateend");

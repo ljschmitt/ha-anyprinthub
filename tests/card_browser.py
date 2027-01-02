@@ -423,7 +423,10 @@ def dashboard(browser, origin="https://example.test/"):
             if(m.endpoint==="/store/repositories/"+repository && added)
               return {slug:repository,source:bad?"https://example.invalid/other":sourceURL};
             if(m.endpoint==="/store/addons/"+slug) return {slug,repository,available:true,installed};
-            if(m.endpoint==="/store/addons/"+slug+"/install"){installed=true;return {};}
+            if(m.endpoint==="/store/addons/"+slug+"/install"){
+              await new Promise(resolve=>window.finishInstall=resolve);
+              installed=true;return {};
+            }
             if(m.endpoint==="/addons/"+slug+"/start"){started=true;return {};}
             throw Error();
           };
@@ -433,6 +436,22 @@ def dashboard(browser, origin="https://example.test/"):
         assert page.evaluate("calls.filter(c=>c.method==='post').length===1")
         page.evaluate("bad=false")
         install.click()
+        progress = page.locator(".receiverHint")
+        progress.locator("progress").wait_for(state="attached")
+        assert progress.locator(".current").inner_text().endswith("App installieren")
+        assert progress.locator(".done").count() == 2
+        assert not progress.locator("progress").evaluate("bar=>bar.hasAttribute('value')")
+        assert not page.locator(".cameraControls button.play").is_visible()
+        page.wait_for_function("() => !!window.finishInstall")
+        for width in (320, 1300):
+            page.set_viewport_size({"width":width,"height":800})
+            fit()
+            assert progress.evaluate("el=>el.scrollWidth<=el.clientWidth")
+        nav.locator("[data-tab=overview]").click()
+        page.locator(".tile .open").last.click()
+        progress.get_by_text("App installieren", exact=True).wait_for()
+        progress.locator("time").filter(has_text="0:00").wait_for(state="hidden", timeout=2500)
+        page.evaluate("finishInstall()")
         page.get_by_text("AnyPrintHub Camera bereit", exact=False).wait_for()
         assert page.evaluate("calls.every(c=>c.type==='supervisor/api')")
         assert page.evaluate("calls.filter(c=>c.method==='post').map(c=>c.endpoint)") == [

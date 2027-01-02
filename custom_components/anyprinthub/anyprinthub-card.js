@@ -21,6 +21,7 @@ async function setupCameraApp(hass, install, progress) {
       await api("/store/repositories","post",{repository:cameraSource});
     const repo = await api("/store/repositories/"+cameraRepo);
     if (repo.source!==cameraSource || repo.slug!==cameraRepo) throw Error();
+    progress("check");
     const item = await api("/store/addons/"+cameraApp);
     if (item.slug!==cameraApp || item.repository!==cameraRepo || !item.available || item.installed) throw Error();
     progress("install");
@@ -32,6 +33,54 @@ async function setupCameraApp(hass, install, progress) {
   if (app.slug===cameraApp && (await api("/store/repositories/"+cameraRepo)).source!==cameraSource) throw Error();
   progress("start");
   if (app.state!=="started") await api("/addons/"+app.slug+"/start","post");
+  progress("ready");
+}
+
+function showCameraProgress(box, task, tr, signal) {
+  const phases = [
+    ["source",tr("App-Quelle prüfen","Check app source")],
+    ["check",tr("Kompatibilität prüfen","Check compatibility")],
+    ["install",tr("App installieren","Install app")],
+    ["start",tr("App starten","Start app")],
+    ["ready",tr("Bereitschaft prüfen","Check readiness")]
+  ].slice(task.install ? 0 : 3);
+  box.replaceChildren();
+  const head=add(box,"header");
+  add(head,"b","AnyPrintHub Camera");
+  const elapsed=add(head,"time");
+  elapsed.setAttribute("aria-live","off");
+  const bar=add(box,"progress");
+  bar.setAttribute("aria-label",tr("Einrichtung läuft","Setup in progress"));
+  const list=add(box,"ol");
+  const rows=phases.map(([,text])=>add(list,"li",text));
+  const hint=add(box,"p",tr("Das kann einige Minuten dauern. Die Kamera bleibt aus.",
+    "This may take several minutes. The camera stays off."));
+  let last;
+  const update=()=>{
+    const seconds=Math.floor((performance.now()-task.since)/1000);
+    elapsed.textContent=Math.floor(seconds/60)+":"+String(seconds%60).padStart(2,"0");
+    if (last===task.step) return;
+    last=task.step;
+    const active=phases.findIndex(([id])=>id===task.step);
+    rows.forEach((row,i)=>{
+      row.className=i<active?"done":i===active?"current":"";
+      if(i===active) row.setAttribute("aria-current","step");
+      else row.removeAttribute("aria-current");
+      row.replaceChildren(i<active?icon("yes"):String(i+1));
+      add(row,"span",phases[i][1]);
+    });
+    hint.hidden=last!=="install" && last!=="start" && last!=="ready";
+  };
+  update();
+  const timer=setInterval(update,1000);
+  task.listeners.add(update);
+  const clear=()=>{
+    clearInterval(timer);
+    task.listeners.delete(update);
+    signal.removeEventListener("abort",clear);
+  };
+  signal.addEventListener("abort",clear,{once:true});
+  return clear;
 }
 const sources = hass => Object.values(hass?.states ?? {}).filter(
   s => s.entity_id.startsWith("sensor.") && s.attributes.anyprinthub === true
@@ -2549,26 +2598,29 @@ class AnyPrintHubCard extends HTMLElement {
     const setup = async install => {
       if (!activeView() || !this.source.user?.is_admin) return;
       start.disabled = true;
-      const progress = step => {
-        if (!activeView()) return;
-        receiverHint.textContent = ({
-          source:tr("Home Assistant prüft die App-Quelle …","Home Assistant is checking the app source …"),
-          install:tr("Kamera-App wird installiert. Das kann einige Minuten dauern.","Installing the camera app. This may take several minutes."),
-          start:tr("Kamera-App wird gestartet …","Starting the camera app …")
-        })[step];
-      };
-      progress("source");
+      start.hidden = true;
+      receiverHint.hidden = false;
+      if (!cameraSetup) {
+        const job={install,since:performance.now(),step:install?"source":"start",listeners:new Set()};
+        cameraSetup=job;
+        job.promise=setupCameraApp(this.source,install,step=>{
+          job.step=step;
+          job.listeners.forEach(update=>update());
+        }).finally(()=>{cameraSetup=null;});
+      }
+      const task=cameraSetup;
+      const clear=showCameraProgress(receiverHint,task,tr,probe.signal);
       let failed = false;
       try {
-        cameraSetup ??= setupCameraApp(this.source,install,progress).finally(()=>{cameraSetup=null;});
-        await cameraSetup;
+        await task.promise;
       } catch { failed = true; }
       if (!activeView()) return;
       let state = await checkApp();
-      for (let i=0; !failed && state!=="ready" && i<10 && activeView(); i++) {
+      for (let i=0; !failed && state!=="ready" && i<80 && activeView(); i++) {
         await new Promise(resolve=>setTimeout(resolve,1500));
         if (activeView()) state = await checkApp();
       }
+      clear();
       if (activeView()) showApp(state,state!=="ready");
     };
     const showApp = (state,failed=false) => {
@@ -2795,6 +2847,7 @@ class AnyPrintHubCard extends HTMLElement {
     };
     poster();
     action(tr("Livebild starten","Start live view"),"play");
+    if (localHTTP && cameraSetup) void setup(false);
     const begin = async () => {
       if (start.disabled || document.hidden || !canUse(this.source.states[entity_id])) return;
       if (localHTTP) {
@@ -2810,7 +2863,8 @@ class AnyPrintHubCard extends HTMLElement {
       start.disabled = true;
       start.hidden = true;
       modal.querySelector(this.workspace ? "button.expand" : "button.close").focus();
-      let step="module";
+      let step="module", bufferingTimer, receivedFrames=false;
+      signal.addEventListener("abort",()=>clearTimeout(bufferingTimer),{once:true});
       const cameraError={
         receiver:tr("Kein Video vom Add-on. Prüfe AnyPrintHub Camera oder öffne HA über HTTPS.",
           "No video from the add-on. Check AnyPrintHub Camera or open HA over HTTPS."),
@@ -2854,6 +2908,9 @@ class AnyPrintHubCard extends HTMLElement {
       };
       const playing = () => {
         if (signal.aborted) return;
+        receivedFrames=true;
+        clearTimeout(bufferingTimer);
+        bufferingTimer=undefined;
         step="frames";
         clearTimeout(timer);
         stage.dataset.state = "live";
@@ -2942,13 +2999,27 @@ class AnyPrintHubCard extends HTMLElement {
             if (stage.dataset.state === "live") wait(tr("Verbindung wird wiederhergestellt …","Reconnecting …"),12000);
           } else if (video.readyState >= 2 && !video.paused) playing();
         };
-        video.onwaiting = () => recover(true);
+        video.onwaiting = () => {
+          if (!receivedFrames || signal.aborted || bufferingTimer!==undefined) return;
+          bufferingTimer = setTimeout(()=>{
+            if (signal.aborted || stage.dataset.state!=="live") return;
+            stage.dataset.state="buffering";
+            caption.textContent=tr("Puffern …","Buffering …");
+            status.textContent=tr("Video wird gepuffert …","Buffering video …");
+            clearTimeout(timer);
+            timer=setTimeout(()=>fail("disconnected"),12000);
+          },1500);
+        };
         if (receiver) {
           step="receiver";
           if (session.transport!=="receiver" || !session.ticket) throw Error();
           wait(tr("Warte auf das Kamera-Add-on …","Waiting for camera add-on …"),80000);
-          await playReceiver(this.source,session.ticket,video,signal);
-          if (!signal.aborted) fail("receiver");
+          try {
+            await playReceiver(this.source,session.ticket,video,signal);
+          } catch {
+            // A closed channel must never replay the camera command.
+          }
+          if (!signal.aborted) fail(receivedFrames ? "disconnected" : "receiver");
           return;
         }
         await connect(session,video,signal,fail,recover,next=>{
@@ -3607,9 +3678,9 @@ class AnyPrintHubCard extends HTMLElement {
       .screen > video { position:absolute; width:100%; height:100%; object-fit:contain; background:#070b12; }
       .screen > span { position:absolute; left:12px; top:12px; font-size:.75rem; font-weight:600; color:white;
         background:#0b1528de; padding:5px 10px; border-radius:14px; display:flex; gap:6px; align-items:center; }
-      .screen[data-state=live] > span::before,.screen[data-state=loading] > span::before {
+      .screen:is([data-state=live],[data-state=loading],[data-state=buffering]) > span::before {
         content:""; width:8px; height:8px; border-radius:50%; background:#4be5ac; }
-      .screen[data-state=loading] > span::before { background:none; border:2px solid #ffffff44; border-top-color:white;
+      .screen:is([data-state=loading],[data-state=buffering]) > span::before { background:none; border:2px solid #ffffff44; border-top-color:white;
         animation:aph-spin 1s linear infinite; }
       @keyframes aph-spin { to { transform:rotate(360deg); } }
       @media (prefers-reduced-motion:reduce) { .screen[data-state=loading] > span::before { animation:none; } }
@@ -3620,6 +3691,19 @@ class AnyPrintHubCard extends HTMLElement {
       dialog[data-action=native] section.cameraControls { margin-top:0; font-size:.88rem; }
       .receiverHint { grid-column:1/-1; min-width:0; margin-top:12px; padding:12px 14px;
         border-radius:12px; background:color-mix(in srgb,var(--primary-color,#1688ab) 8%,transparent); }
+      dialog .view .receiverHint header { justify-content:space-between; padding:0; border:0; min-height:24px; }
+      .receiverHint time { font-variant-numeric:tabular-nums; color:var(--secondary-text-color); }
+      .receiverHint progress { width:100%; height:7px; margin:9px 0; accent-color:var(--primary-color,#1688ab); }
+      .receiverHint ol { margin:0; padding:0; }
+      .receiverHint li { display:grid; grid-template-columns:18px 1fr; gap:9px; text-align:center;
+        border:0; padding:5px 0; color:var(--secondary-text-color); }
+      .receiverHint li span { text-align:start; }
+      .receiverHint li svg { width:18px; color:var(--success-color,#279565); }
+      .receiverHint li.current { font-weight:600; color:var(--primary-text-color); }
+      @media (prefers-reduced-motion:reduce) {
+        .receiverHint progress { display:none; }
+        .screen[data-state=buffering] > span::before { animation:none; }
+      }
       dialog[data-action=native] .cameraControls:has(.setupCamera) button.play.refill {
         background:var(--secondary-background-color,#8882); color:var(--primary-text-color); }
       dialog .view .receiverHint button.setupCamera { display:flex; align-items:center; justify-content:center;
