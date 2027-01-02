@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import os
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -27,8 +28,20 @@ async def main():
         # The real receiver is never passed a join request. Only its output is simulated.
         with patch.object(gateway, "CORE", "127.0.0.1"), tempfile.TemporaryDirectory(dir="/dev/shm") as temp:
             path = Path(temp, "fixture.py")
-            path.write_text("import sys\nsys.stdin.buffer.read()\n"
-                            "sys.stdout.buffer.write(bytes([15])+open('/test.h264','rb').read()*3)\n")
+            # Deliberately deliver a nominal 15 fps fixture at 10 fps.
+            path.write_text(r"""import sys, time
+sys.stdin.buffer.read()
+out = sys.stdout.buffer
+out.write(bytes([1]))
+aud = bytes([0, 0, 0, 1, 9])
+frames = open('/test.h264','rb').read().split(aud)[1:]
+assert len(frames) == 30
+start = time.monotonic()
+for i, frame in enumerate(frames * 3):
+    time.sleep(max(0, start + i / 10 - time.monotonic()))
+    out.write(aud + frame)
+    out.flush()
+""")
             original = asyncio.create_subprocess_exec
 
             async def simulated(exe, *args, **kwargs):
@@ -46,6 +59,16 @@ async def main():
                 assert response.status == 200 and response.content_type == "video/mp4"
                 output = await response.read()
                 assert output[4:8] == b"ftyp" and b"avcC" in output and output.count(b"moof") == 6
+                # The last of six keyframes starts 75 frames after the first.
+                mdhd = output.index(b"mdhd")
+                assert output[mdhd+4] == 0
+                scale = int.from_bytes(output[mdhd+16:mdhd+20], "big")
+                times = []
+                for match in re.finditer(b"tfdt", output):
+                    pos = match.end()
+                    size = 8 if output[pos] else 4
+                    times.append(int.from_bytes(output[pos+4:pos+4+size], "big") / scale)
+                assert len(times) == 6 and 7.0 < times[-1] - times[0] < 8.0, times
                 assert not app["sessions"]
                 sys.stdout.buffer.write(output)
 

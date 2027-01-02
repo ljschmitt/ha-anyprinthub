@@ -41,7 +41,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends ffmpeg
           ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=640x360:rate=15 -t 2 -an \
-            -c:v libx264 -profile:v baseline -g 15 -sc_threshold 0 -f h264 "$RUNNER_TEMP/test.h264"
+            -c:v libx264 -profile:v baseline -g 15 -sc_threshold 0 -x264-params aud=1 -f h264 "$RUNNER_TEMP/test.h264"
           docker run --rm --network none --read-only --entrypoint sh -v sdk-cache:/data \
             -v "$PWD/check_container.py:/check.py:ro" -v "$RUNNER_TEMP/test.h264:/test.h264:ro" camera:test -ec '
             export LD_LIBRARY_PATH=$(ls -d /data/anyprinthub-sdk/*)

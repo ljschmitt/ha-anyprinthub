@@ -31,8 +31,7 @@ int frame(AGORA_HANDLE, uid_t uid, const uint8_t *data, size_t len,
     }
     if (!started) {
         publisher = uid;
-        int fps = info->frames_per_second;
-        fputc(fps > 0 && fps <= 60 ? fps : 15, video);
+        fputc(1, video); // First valid access unit. The muxer timestamps arrivals.
         started = true;
     }
     if (fwrite(data, 1, len, video) != len || fflush(video)) failed = true;
@@ -66,7 +65,8 @@ int run(bool check) {
     if (!service || agora_service_initialize(service, &config)) return 3;
     rtc_conn_config settings{};
     settings.channel_profile = 1;
-    settings.client_role_type = 2; // Audience, no audio, no automatic subscription.
+    // Match the visible live host used by the browser. Never publish tracks.
+    settings.client_role_type = 1;
     auto conn = agora_rtc_conn_create(service, &settings);
     if (!conn || agora_rtc_conn_enable_encryption(conn, 1, &encryption)) return 4;
     auto local = agora_rtc_conn_get_local_user(conn);

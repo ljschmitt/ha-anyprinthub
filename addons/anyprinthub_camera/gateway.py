@@ -72,11 +72,13 @@ async def verify():
             await terminate(process)
 
 
-async def remux(fps):
+async def remux():
     # No input URL, decoder or encoder. Emit init plus keyframe-aligned fMP4.
+    # Raw H.264 carries no transport timestamps. Do not force the nominal
+    # SDK rate: a 10 fps source timed at 15 fps exhausts the player's buffer.
     return await asyncio.create_subprocess_exec(
         "/usr/bin/ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "pipe",
-        "-probesize", "32768", "-analyzeduration", "200000", "-f", "h264", "-r", str(fps),
+        "-probesize", "32768", "-analyzeduration", "200000", "-use_wallclock_as_timestamps", "1", "-f", "h264",
         "-i", "pipe:0", "-map", "0:v:0", "-c:v", "copy", "-movflags",
         "+empty_moov+default_base_moof+frag_keyframe+skip_trailer", "-flush_packets", "1",
         "-f", "mp4", "pipe:1", stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, **QUIET)
@@ -100,10 +102,9 @@ async def receive(request, config):
         worker.stdin.write(config)
         await worker.stdin.drain()
         worker.stdin.close()
-        fps = (await asyncio.wait_for(worker.stdout.readexactly(1), 22))[0]
-        if not 1 <= fps <= 60:
+        if await asyncio.wait_for(worker.stdout.readexactly(1), 22) != b"\x01":
             raise ValueError
-        mux = await remux(fps)
+        mux = await remux()
         stack.push_async_callback(terminate, mux)
         pump = asyncio.create_task(forward(worker.stdout, mux.stdin))
         try:
