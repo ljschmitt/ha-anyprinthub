@@ -647,6 +647,12 @@
     }
   },
   "exceptions": {
+    "ota_approval": {
+      "message": "Review firmware in the AnyPrintHub print assistant and approve it for Home Assistant first."
+    },
+    "ota_check": {
+      "message": "Update unconfirmed. Check the device before retrying."
+    },
     "resin_invalid": {
       "message": "Check current value, target and confirmation."
     },
@@ -760,7 +766,7 @@
         },
         "data_description": {
           "mqtt_mode": "Active modes require MQTT consent. Print and drying modes stay connected for 15 extra minutes.",
-          "file_names": "Optional. Up to 100 names per source, visible to sensor readers and potentially saved in HA history."
+          "file_names": "Up to 100 entries per source with names and optional cloud file ID or path for V1. Visible to sensor readers. Names may be saved in HA history."
         }
       }
     },
@@ -823,7 +829,7 @@
         },
         "data_description": {
           "mqtt_mode": "Active modes require MQTT consent. Print and drying modes stay connected for 15 extra minutes.",
-          "file_names": "Optional. Up to 100 names per source, visible to sensor readers and potentially saved in HA history."
+          "file_names": "Up to 100 entries per source with names and optional cloud file ID or path for V1. Visible to sensor readers. Names may be saved in HA history."
         }
       }
     },
@@ -875,6 +881,18 @@
           "active": "Present",
           "inactive": "Not reported"
         }
+      },
+      "current_status": {
+        "name": "V1 · Printer status"
+      },
+      "v1_file_list_local": {
+        "name": "V1 · Internal storage"
+      },
+      "v1_file_list_udisk": {
+        "name": "V1 · USB files"
+      },
+      "v1_file_list_cloud": {
+        "name": "V1 · Cloud files"
       },
       "printer_status": {
         "name": "Printer status",

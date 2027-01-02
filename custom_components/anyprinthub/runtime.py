@@ -28,7 +28,7 @@ from .ca_store import CACHE_FILENAME, CONSENT_VERSION, valid_cache
 from .capabilities import Profile, detect
 from .models import KOBRA_X, model_number
 from .history import History
-from .maintenance import Firmware
+from .maintenance import Firmware, Health
 from .file_manager import FileManager
 from .rolls import Inventory
 from .cloud import Application, Cloud, CloudError
@@ -123,6 +123,7 @@ class Runtime:
         self._notice_seq = 0
         self._recordings = {}
         self.firmware = Firmware(self)
+        self.health = Health(self)
         self._light_queried = set()
         self._light_retry_after = {}
         self._hardware_pending = {}
@@ -182,6 +183,7 @@ class Runtime:
             if error.reason in {"invalid_auth", "wrong_account"}:
                 raise ConfigEntryAuthFailed("Sign in to AnyPrintHub again") from None
             raise ConfigEntryNotReady("Printer cloud is unavailable") from None
+        await self.firmware.restore()
         consent = self.entry.options.get("mqtt_consent")
         if self.api.profile == "web" or type(consent) is not int or consent != CONSENT_VERSION:
             return
@@ -371,6 +373,10 @@ class Runtime:
         # would already have been removed by HA before shutdown runs.
         self._remove.append(self.hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, self.shutdown))
         self._schedule_poll()
+        from datetime import timedelta
+        from homeassistant.helpers.event import async_track_time_interval
+        self.health.observe()
+        self._remove.append(async_track_time_interval(self.hass, self.health.flush, timedelta(minutes=5)))
         self.history.start()
         self.rolls.schedule()
         if self.broker:
@@ -383,6 +389,7 @@ class Runtime:
         if self._query_task and not self._query_task.done():
             self._query_task.cancel()
             await asyncio.gather(self._query_task, return_exceptions=True)
+        await self.health.flush()
         await self.files.close()
         await self.history.close()
         await self.rolls.close()
@@ -805,6 +812,10 @@ class Runtime:
                 view["diameter"] = home["diameter"]
         if pid in self.firmware.pending and self.firmware.locked(pid):
             view["firmware_pending"] = True
+            if pid in self.firmware.restored:
+                view["firmware_restored"] = True
+        elif pid in self.firmware.outcome:
+            view["firmware_result"] = self.firmware.outcome[pid]
         if reason := self._issue(pid, current):
             view["issue"] = {"code": reason, **{lang: items[reason] for lang, items in self._reasons.items()
                                                 if reason in items}}
@@ -1724,6 +1735,8 @@ class Runtime:
     @callback
     def _notify(self):
         if not self._closed:
+            if self.health.last:
+                self.health.observe()
             self._record_status()
             self._schedule_poll()
             self._schedule_drying()

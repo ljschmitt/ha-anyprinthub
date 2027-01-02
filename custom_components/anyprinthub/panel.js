@@ -18,6 +18,83 @@ function button(parent,cls,glyph,text,fn) {
   el.onclick=fn;
   return el;
 }
+// Read only the metadata needed for preflight, never unpack layer images.
+const photonFormats={"Photon Mono M5s":"pm5s","Photon Mono M7 Pro":"pwsz"};
+async function photonProfile(file,format){
+  const read=async(offset,size)=>{
+    if(offset<0 || size<0 || offset+size>file.size || size>8*1024*1024)throw Error();
+    return new DataView(await file.slice(offset,offset+size).arrayBuffer());
+  };
+  const text=(view,i,n)=>new TextDecoder().decode(new Uint8Array(view.buffer,i,n));
+  const size=(view,i)=>view.getUint32(i,true);
+  const check=(values,layers)=>{
+    if(!Number.isInteger(layers)||layers<1 || !values.every(v=>Number.isFinite(v)&&v>=0) ||
+       !values[0] || !values[1] || !Number.isInteger(values[4]) || values[4]>layers)throw Error();
+    return [...values,layers];
+  };
+  const head=await read(0,40);
+  if(format==="pm5s"){
+    if(text(head,0,9)!=="ANYCUBIC\0")throw Error();
+    const offset=size(head,20), layersOffset=size(head,36);
+    if(offset<40 || layersOffset<offset+40)throw Error();
+    const header=await read(offset,40),layers=await read(layersOffset,20);
+    if(text(header,0,7)!=="HEADER\0" || text(layers,0,9)!=="LAYERDEF\0" ||
+      size(header,12)<24 || layersOffset+16+size(layers,12)>file.size ||
+      size(layers,12)<4+size(layers,16))throw Error();
+    return check([20,24,28,32,36].map(i=>header.getFloat32(i,true)),size(layers,16));
+  }
+  if(format!=="pwsz" || size(head,0)!==0x04034b50)throw Error();
+  const tail=await read(Math.max(0,file.size-65557),Math.min(65557,file.size));
+  let end=tail.byteLength-22;
+  while(end>=0 && (size(tail,end)!==0x06054b50 || end+22+tail.getUint16(end+20,true)!==tail.byteLength))end--;
+  if(end<0 || size(tail,end+4)!==0)throw Error();
+  const offset=size(tail,end+16),length=size(tail,end+12);
+  if(offset+length!==file.size-tail.byteLength+end)throw Error();
+  const entries=await read(offset,length);
+  const layers=new Set();
+  let config,controller=false,pos=0;
+  for(let i=0;i<tail.getUint16(end+10,true);i++){
+    const u16=k=>entries.getUint16(pos+k,true);
+    if(size(entries,pos)!==0x02014b50 || u16(8)&1)throw Error();
+    const name=text(entries,pos+46,u16(28));
+    if(name==="anycubic_photon_resins.pwsp"){
+      if(config)throw Error();
+      config={compression:u16(10),offset:size(entries,pos+42),bytes:size(entries,pos+20),raw:size(entries,pos+24)};
+    }
+    if(name==="layers_controller.conf")controller=true;
+    const match=/^layer_images\/layer_(\d+)\.(?:pwsz|pw0)Img$/i.exec(name);
+    if(match){
+      if(!size(entries,pos+20)||layers.has(+match[1]))throw Error();
+      layers.add(+match[1]);
+    }
+    pos+=46+u16(28)+u16(30)+u16(32);
+  }
+  if(pos!==length||!controller||!layers.size||!config||config.bytes>1048576||config.raw>1048576)throw Error();
+  for(let i=0;i<layers.size;i++)if(!layers.has(i))throw Error();
+  const local=await read(config.offset,30);
+  if(size(local,0)!==0x04034b50 || local.getUint16(8,true)!==config.compression)throw Error();
+  const start=config.offset+30+local.getUint16(26,true)+local.getUint16(28,true);
+  if(start+config.bytes>offset)throw Error();
+  let stream=file.slice(start,start+config.bytes).stream();
+  if(config.compression===8)stream=stream.pipeThrough(new DecompressionStream("deflate-raw"));
+  else if(config.compression!==0)throw Error();
+  const reader=stream.getReader(),bytes=new Uint8Array(config.raw);
+  let count=0;
+  try{
+    while(true){
+      const {done,value}=await reader.read();
+      if(done)break;
+      bytes.set(value,count);count+=value.length;
+    }
+  }finally{await reader.cancel();}
+  if(count!==config.raw)throw Error();
+  const {machine_type:printer,machine_extern:settings}=JSON.parse(new TextDecoder().decode(bytes));
+  if(!/m7[\s_-]*pro/i.test(printer.name) || settings.active_resins.length!==1)throw Error();
+  const resin=[...(settings.user_resins||[]),...(settings.factory_resins||[])].find(r=>r.property?.name===settings.active_resins[0]);
+  const s=resin.slicepara;
+  return check([s.zthick,s.exposure_time,s.off_time,s.bott_time,s.bott_layers],layers.size);
+}
+
 const finite=Number.isFinite;
 const online=p=>p.state==="online";
 const running=p=>online(p) && !["finished","failed","cancelled"].includes(p.attributes.job_state) &&
@@ -85,7 +162,8 @@ class AnyPrintHubPanel extends HTMLElement {
     const tabs=[["overview","grid",t("Übersicht","Overview")],["printer","printer",t("Drucker","Printer")]];
     if(this.source.user?.is_admin && p) {
       if(p.attributes.device_profile?.technology==="fdm") tabs.push(["reel","reel",t("Spulen","Spools")]);
-      if(p.attributes.device_profile?.technology!=="resin" && !p.attributes.device_profile?.observation_only)
+      if(!p.attributes.device_profile?.observation_only && (p.attributes.device_profile?.technology!=="resin" ||
+          photonFormats[p.attributes.device_profile?.model]))
         tabs.push(["files","files",t("Dateien","Files")]);
     }
     tabs.push(["stats","chart",t("Statistik","Statistics")]);
@@ -158,7 +236,7 @@ class AnyPrintHubPanel extends HTMLElement {
       const top=part(main,"div","top");
       this.heading=add(top,"h1",this.tab==="overview"?t("Meine Drucker","My printers"):
         this.tab==="reel"?t("Spulenverwaltung","Spool manager"):
-        this.tab==="files"?t("Dateimanager","File manager"):
+        this.tab==="files"?(a?.device_profile?.technology==="resin"?t("Harzdruck vorbereiten","Prepare resin print"):t("Dateimanager","File manager")):
         this.tab==="printer"?t("Druckeransicht","Printer view"):t("Statistik","Statistics"));
       this.heading.tabIndex=-1;
       this.selection=part(top,"div","selection");
@@ -349,8 +427,41 @@ class AnyPrintHubPanel extends HTMLElement {
       this.card(part(main,"section","paper records"),p,"history");
     } else {
       this.aside=part(main,"aside","paper");
-      this.card(part(main,"section","paper workspace"),p,this.tab);
+      if(this.tab==="files" && a.device_profile?.technology==="resin")this.photon(part(main,"section","paper photon"),p);
+      else this.card(part(main,"section","paper workspace"),p,this.tab);
     }
+  }
+  photon(root,p){
+    const t=this.tr,model=p.attributes.device_profile.model,format=photonFormats[model];
+    add(root,"h2","Photon Workshop");
+    add(root,"p",model+" · ."+format);
+    add(root,"small",t("Prüfung im Browser. Die Datei bleibt auf deinem Gerät.","Checked in this browser. The file stays on this device."));
+    const input=add(root,"input");input.type="file";input.hidden=true;input.accept="."+format;
+    const pick=button(root,"prefAction","files",t("Druckdatei auswählen","Select print file"),()=>input.click());
+    const out=add(root,"section");out.role="status";
+    input.onchange=async()=>{
+      const file=input.files[0];if(!file)return;
+      input.value="";pick.disabled=true;out.replaceChildren();
+      try{
+        if(!file.name.toLowerCase().endsWith("."+format)){
+          add(out,"p",t("Falsches Dateiformat für diesen Drucker. Erwartet wird ","Wrong file format. Expected " )+"."+format);return;
+        }
+        const values=await photonProfile(file,format);
+        if(!root.isConnected)return;
+        add(out,"h3",file.name);
+        const grid=part(out,"div","healthGrid");
+        [[t("Schichtdicke","Layer height")," mm"],[t("Belichtung","Exposure")," s"],[t("Pause","Light-off")," s"],
+         [t("Bodenbelichtung","Bottom exposure")," s"],[t("Bodenschichten","Bottom layers"),""],[t("Schichten","Layers"),""]]
+        .forEach(([name,unit],i)=>{
+          const cell=add(grid,"div");add(cell,"small",name);add(cell,"b",fmt(this.source,values[i],4)+unit);
+        });
+        add(out,"p",t("Profil gelesen. Prüfe Modell, Harz und Belichtung in Photon Workshop. Schichtbilder und abweichende Einzelschichten wurden nicht geprüft.",
+          "Profile read. Verify model, resin and exposure in Photon Workshop. Layer images and individual layer overrides were not checked."));
+      }catch{add(out,"p",t("Profil nicht eindeutig lesbar. Prüfe das Druckermodell und exportiere die Datei erneut in Photon Workshop.",
+        "Unable to identify a single profile. Check the printer model and export again in Photon Workshop."));}
+      finally{pick.disabled=false;}
+    };
+    add(root,"small",t("Zum Drucken die geprüfte Datei in Photon Workshop oder am Drucker öffnen.","Open the file in Photon Workshop or on the printer to start printing."));
   }
   context(p) {
     const t=this.tr,h=this.source,a=p.attributes,root=this.aside;
@@ -369,6 +480,10 @@ class AnyPrintHubPanel extends HTMLElement {
     add(text,"h2",title(p));
     if(this.tab==="printer") {
       add(text,"p",online(p)?t("Modell- und Druckvorschau","Model and print preview"):t("Drucker offline","Printer offline"));
+      return;
+    }
+    if(a.device_profile?.technology==="resin"){
+      add(text,"p","Photon Workshop · Resin / LCD");
       return;
     }
     const rows=loaded(p);
@@ -593,15 +708,72 @@ class AnyPrintHubPanel extends HTMLElement {
           entry.density||"normal",v=>entry.density=v);
         if(current.attributes.device_profile?.technology!=="resin"){
           selectOption(extra,t("Düse und Druckbett","Nozzle and bed"),[["C","°C"],["F","°F"]],entry.temp||"C",v=>entry.temp=v);
+          const round=add(add(extra,"label",t("Temperaturen runden","Round temperatures")),"input");
+          round.type="checkbox";round.checked=!!entry.round;
+          round.onchange=()=>entry.round=round.checked;
+        }
+        {
+          const scale=part(extra,"label","prefPrinter",t("Zahlengröße","Number scale"));
+          const slider=add(scale,"input"), percent=add(scale,"output");
+          slider.type="range";slider.min=0;slider.max=3;slider.step=1;
+          const levels=[90,100,110,125];
+          slider.value=Math.max(0,levels.indexOf(entry.scale||100));
+          slider.oninput=()=>{entry.scale=levels[slider.value];percent.textContent=entry.scale+" %";};
+          slider.oninput();
           const omit=new Set(entry.hidden||[]);
+          add(extra,"small",t("Wähle die sichtbaren Messwerte und ihre Markierungsfarbe.","Pick readings and their accent colors."));
           for(const [key,text] of [["nozzle_temperature",t("Düse","Nozzle")],["bed_temperature",t("Druckbett","Bed")],
-               ["nozzle_diameter",t("Durchmesser","Diameter")]]){
-            const row=add(extra,"label"), tick=add(row,"input");
+               ["nozzle_diameter",t("Durchmesser","Diameter")],["print_count",t("Drucke","Prints")],
+               ["total_print_time",t("Druckzeit","Print time")],["total_material_used",t("Material","Material")]]){
+            if(current.attributes.device_profile?.technology==="resin" && !["print_count","total_print_time","total_material_used"].includes(key))continue;
+            const line=part(extra,"div","readingChoice");
+            const row=add(line,"label"), tick=add(row,"input");
+            const color=add(line,"input");color.type="color";color.value=entry.colors?.[key]||"#39bfb3";
+            color.setAttribute("aria-label",text+" · "+t("Farbe","Color"));
+            color.oninput=()=>{entry.colors={...entry.colors,[key]:color.value};};
             tick.type="checkbox";tick.checked=!omit.has(key);add(row,"span",text);
             tick.onchange=()=>{if(tick.checked)omit.delete(key);else omit.add(key);entry.hidden=[...omit];};
           }
         }
+        button(extra,"traceButton","refill",t("Farben zurücksetzen","Reset colors"),()=>{
+          entry.colors={};extra.querySelectorAll("input[type=color]").forEach(el=>el.value="#39bfb3");
+        });
         button(extra,"prefAction","yes",t("Im Browser speichern","Save in browser"),save);
+        const sharing=part(page,"details","profileShare");
+        add(sharing,"summary",t("Auf anderen Geräten verwenden","Use on other devices"));
+        add(sharing,"p",t("Speichere diese Ansicht in deinem HA-Profil. Wähle auf dem anderen Gerät denselben Drucker und lade die Ansicht hier.",
+          "Save this view to your HA profile. Select the same printer on the other device and load it here."));
+        const result=add(sharing,"small");result.role="status";
+        const transfer=async upload=>{
+          const profileKey="anyprinthub_layout_"+(device||selected);
+          const props=["arrangement","density","temp","round","hidden","scale","colors"];
+          const extract=obj=>Object.fromEntries(props.filter(k=>Object.hasOwn(obj,k)).map(k=>[k,obj[k]]));
+          const id=selected,user=this.source.user?.id;
+          publish.disabled=download.disabled=true;
+          try{
+            if(upload){
+              await this.source.callWS({type:"frontend/set_user_data",key:profileKey,
+                value:{parts:[...hidden],view:extract(entry)}});
+              result.textContent=t("In deinem HA-Profil gespeichert.","Saved in your HA profile.");
+            }else{
+              const {value}=await this.source.callWS({type:"frontend/get_user_data",key:profileKey});
+              if(!value){result.textContent=t("Für diesen Drucker ist noch keine Ansicht gespeichert.","No view saved for this printer.");return;}
+              if(!Array.isArray(value.parts)||!value.view||!Array.isArray(value.view.hidden||[]) ||
+                value.parts.some(k=>!["hardware","preview","shortcuts","spools","info"].includes(k)))throw Error();
+              if(value.parts.includes("preview") && this.cards.some(c=>c.shadowRoot.querySelector(".screen video,.screen [data-stream]"))){
+                result.textContent=t("Beende zuerst das Livebild.","Stop live video first.");return;
+              }
+              if(id!==selected||!sharing.isConnected||user!==this.source.user?.id)return;
+              for(const k of props)delete entry[k];
+              Object.assign(entry,extract(value.view));
+              if(!this.layout(id,value.parts))throw Error();
+            }
+            if(id===selected&&sharing.isConnected&&user===this.source.user?.id)save();
+          }catch{result.textContent=t("Profil nicht verfügbar. Bitte erneut versuchen.","Profile unavailable. Try again.");}
+          finally{publish.disabled=download.disabled=false;}
+        };
+        const publish=button(sharing,"prefAction","save",t("In HA speichern","Save to HA"),()=>transfer(true));
+        const download=button(sharing,"prefAction","refill",t("Ansicht aus HA laden","Load view from HA"),()=>transfer(false));
         button(page,"prefAction","refill",t("Alle Bereiche anzeigen","Show all sections"),()=>{
           hidden.clear();persist();show(key);
         });
@@ -635,6 +807,7 @@ class AnyPrintHubPanel extends HTMLElement {
         };
         page.update();
         if(admin) {
+          this.healthHistory(page,current.entity_id);
           this.diagnosticHistory(page,current.entity_id);
           const save=button(page,"prefAction","save",t("Diagnose herunterladen","Download diagnostics"),async()=>{
             save.disabled=true;
@@ -717,6 +890,36 @@ class AnyPrintHubPanel extends HTMLElement {
     link.download="anyprinthub-"+name+".json";
     link.href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:"application/json"}));
     link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+  }
+  healthHistory(page,entity_id){
+    const t=this.tr,root=part(page,"details","extraLayout health");
+    add(root,"summary",t("Langzeitdiagnose · bis 30 Tage","Long-term health · up to 30 days"));
+    const ranges=part(root,"div","mapFilters"),out=add(root,"div");
+    out.role="status";
+    const draw=async days=>{
+      const token=root.token={};
+      for(const b of ranges.children)b.setAttribute("aria-pressed",String(b.dataset.days===days));
+      out.textContent=t("Lade Verlauf …","Loading history …");
+      try{
+        const data=(await this.source.callWS({type:"anyprinthub/assistant",action:"health",entity_id}))[days];
+        if(root.token!==token || !root.isConnected)return;
+        out.replaceChildren();
+        const grid=part(out,"div","healthGrid");
+        for(const [text,key,unit] of [[t("Beobachtet","Observed"),"seconds"," h"],["Cloud","cloud"," %"],
+          ["MQTT","mqtt"," %"],[t("MQTT-Ausfälle","MQTT drops"),"drops",""],
+          [t("Neu verbunden","Reconnects"),"reconnects",""],["Ø CPU · HA Core","cpu"," %"],
+          [t("RAM-Spitze · HA Core","Peak RAM · HA Core"),"ram"," MiB"]]){
+          const cell=add(grid,"div"),v=data[key];
+          add(cell,"small",text);
+          add(cell,"b",finite(v)?key==="seconds"&&v<3600?Math.floor(v/60)+" min":
+            fmt(this.source,key==="seconds"?v/3600:v,2)+unit:"—");
+        }
+        add(out,"small",t("Verbindung des Kontos während der HA-Laufzeit. MQTT ohne Standby. CPU pro Kern und RAM für ganz HA Core, Stichproben alle 5 Minuten.",
+          "Account connectivity while HA runs. MQTT excludes standby. Per-core CPU and memory for all of HA Core, sampled every 5 minutes."));
+      }catch{if(root.token===token)out.textContent=t("Noch kein Verlauf verfügbar.","No history available yet.");}
+    };
+    for(const d of ["1","7","30"])button(ranges,"",null,d==="1"?"24 h":d+t(" Tage"," days"),()=>draw(d)).dataset.days=d;
+    root.ontoggle=()=>{if(root.open)draw("1");};
   }
   diagnosticHistory(page,entity_id) {
     const t=this.tr;
@@ -820,10 +1023,10 @@ class AnyPrintHubPanel extends HTMLElement {
     const t=this.tr, old=this.source.states[row.target], current=this.source.states[row.source];
     const warnings=[];
     const key=row.target.split(".").pop();
-    if(key.endsWith("_current_status")) warnings.push(t("V1 meldet busy / available. V2 meldet online / offline. Nutze für Aktivität die Binärsensoren.",
-      "V1 reports busy / available. V2 reports online / offline. Use the activity binary sensors."));
-    if(/_file_list_(local|udisk|cloud)$/.test(key))warnings.push(t("V2 zählt Dateien. Ersetze die V1-Abfrage auf loaded und file_info. Dateinamen sind optional.",
-      "V2 counts files. Replace V1 checks for loaded and file_info. File names are optional."));
+    if(key.endsWith("_current_status")) warnings.push(t("V1-Status · busy / available / unknown. Für die Verbindung bleibt der separate Online-Status.",
+      "V1 status · busy / available / unknown. Connectivity uses the separate online sensor."));
+    if(/_file_list_(local|udisk|cloud)$/.test(key))warnings.push(t("V1-Dateiliste · loaded / not loaded. file_info benötigt die Option Dateinamen. Höchstens 100 Einträge je Quelle.",
+      "V1 file list · loaded / not loaded. Enable file names for file_info. Up to 100 entries per source."));
     if(key.endsWith("_job_state"))warnings.push(t("Prüfe die Zustandsnamen und die separate Druckphase.","Check state names and the separate job phase."));
     if(row.source!==row.target && old && current){
       const a=old.attributes,b=current.attributes;
@@ -848,6 +1051,56 @@ class AnyPrintHubPanel extends HTMLElement {
       if(!refs.size)add(host,"small",t("Keine direkten Verweise gefunden.","No direct references found."));
       add(host,"small",t("Vorlagen und YAML zusätzlich prüfen.","Also check templates and YAML."));
     }catch{host.textContent=t("Verweise in HA manuell prüfen.","Check references manually in HA.");}
+  }
+  yamlExamples(out,device,rows) {
+    const t=this.tr,box=part(out,"details","extraLayout yamlHint");
+    add(box,"summary",t("YAML für Automationen","Automation YAML"));
+    add(box,"small",t("Beispiele mit deinen aktuellen V2-IDs. Ersetze in HA den passenden Abschnitt und prüfe die Werte. Hier wird nichts ausgeführt.",
+      "Examples use your current V2 IDs. Replace the matching section in HA and check the values. Nothing runs here."));
+    const choices=[];
+    for(const row of rows){
+      const id=row.source;
+      if(row.target.endsWith("_current_status")){
+        for(const state of ["busy","available"])choices.push([t("Status","Status")+" · "+state,
+          "condition: state\nentity_id: "+id+"\nstate: '"+state+"'"]);
+      } else if(/_file_list_(local|udisk|cloud)$/.test(row.target)){
+        const key=row.target.split("_").pop();
+        choices.push([t("Dateiliste","File list")+" · "+({local:t("Intern","Internal"),udisk:"USB",cloud:"Cloud"})[key],
+          "condition: template\nvalue_template: >-\n  {{ is_state('"+id+"', 'loaded') and\n     state_attr('"+id+"', 'file_info') is not none }}"]);
+      }
+    }
+    const model=this.previous.find(p=>this.source.entities?.[p.entity_id]?.device_id===device)?.attributes.device_profile;
+    if(!model?.observation_only && device && /^[a-z0-9_-]+$/i.test(device)){
+      const sample=(action,fields)=>choices.push([action,"action: anyprinthub."+action+"\ndata:\n  device_id: '"+device+"'\n  "+fields]);
+      if(model?.technology==="fdm"){
+        sample("request_file_list_udisk","path: '/'");
+        sample("request_file_list_local","path: '/'");
+        sample("change_print_fan_speed","speed: <0-100>");
+        sample("change_print_target_nozzle_temperature","temperature: <°C>");
+        sample("multi_color_box_filament_extrude","box_id: '<0|1>'\n  slot_number: <1-4>\n  finished: false");
+      }else if(model?.technology==="resin"){
+        sample("change_print_on_time","current: <s>\n  time: <s>\n  confirmed: false");
+      }
+    }
+    if(!choices.length)return box.remove();
+    const label=part(box,"label","prefPrinter",t("Bedingung oder Aktion","Condition or action"));
+    const select=add(label,"select");
+    choices.forEach(([text],i)=>select.add(new Option(text,i)));
+    const code=add(box,"textarea");
+    code.readOnly=true;
+    code.setAttribute("aria-label","YAML");
+    const result=add(box,"small");result.role="status";
+    select.onchange=()=>{code.value=choices[select.selectedIndex][1];result.textContent="";};
+    select.onchange();
+    button(box,"prefAction","save",t("YAML kopieren","Copy YAML"),async()=>{
+      try{
+        if(navigator.clipboard?.writeText)await navigator.clipboard.writeText(code.value);
+        else{code.focus();code.select();if(!document.execCommand("copy"))throw Error();}
+        result.textContent=t("Kopiert","Copied");
+      }catch{code.focus();code.select();result.textContent=t("Markierten Text kopieren.","Copy the selected text.");}
+    });
+    add(box,"small",t("V1 printer_id → V2 device_id. Platzhalter in < > ersetzen. ACE-Fächer zählen je Box von 1 bis 4.",
+      "V1 printer_id → V2 device_id. Replace < > placeholders. ACE slots are numbered 1–4 per box."));
   }
   migration(dialog,device) {
     const t=this.tr;
@@ -878,6 +1131,7 @@ class AnyPrintHubPanel extends HTMLElement {
           version,build,total:rows.length,review:count,occupied:rows.filter(r=>r.state==="occupied").length,
           available:rows.filter(r=>r.state==="available").length,restorable:rows.filter(r=>r.can_restore).length
         },"migration"));
+        this.yamlExamples(out,device,rows);
         const filters=part(out,"div","mapFilters");
         const search=add(out,"input");
         search.type="search";
@@ -1213,9 +1467,18 @@ const styles=`
   .alerts.unread:after {content:"";position:absolute;top:8px;right:6px;border-radius:50%;width:9px;height:9px;background:var(--jade);}
   .inbox {padding:16px 20px;width:min(460px,94vw);max-height:80dvh;background:var(--surface);color:var(--ink);
     border:1px solid var(--border);border-radius:18px;overscroll-behavior:contain;}
+  .readingChoice {display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:44px;}
+  .readingChoice input[type=color] {width:40px;height:34px;padding:3px;background:var(--surface);border:1px solid var(--border);border-radius:8px;}
+  .photon {padding:20px;overflow-wrap:anywhere;display:grid;gap:14px;}
+  .photon h2,.photon p {margin:0;}
+  .photon .prefAction {display:flex;align-items:center;gap:8px;min-height:44px;background:var(--wash);border-radius:12px;padding:12px;color:var(--accent);}
+  .healthGrid {display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:7px;margin:12px 0;}
+  .healthGrid>div {padding:10px;border-radius:10px;background:var(--wash);overflow-wrap:anywhere;}
+  .healthGrid b {display:block;margin-top:3px;font-size:1.04rem;}
+  .yamlHint textarea {width:100%;min-height:126px;resize:vertical;font:13px/1.5 monospace;padding:10px;border-radius:10px;border:1px solid var(--border);background:var(--surface);color:inherit;}
   .migration input {display:block;width:100%;margin-top:6px;padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--surface);color:inherit;}
   .extraLayout {margin:10px 0;}
-  .extraLayout summary {padding:14px 0;cursor:pointer;font-weight:600;}
+  .profileShare summary,.extraLayout summary {padding:14px 0;cursor:pointer;font-weight:600;}
   .extraLayout label:not(.prefPrinter) {display:flex;align-items:center;gap:12px;min-height:44px;}
   .extraLayout input[type=checkbox] {width:20px;height:20px;accent-color:var(--primary-color);}
   .prefixChoices:not(:empty) {display:flex;flex-wrap:wrap;gap:6px;margin:10px 0;}

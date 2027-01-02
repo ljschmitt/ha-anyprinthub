@@ -647,6 +647,12 @@
     }
   },
   "exceptions": {
+    "ota_approval": {
+      "message": "Im AnyPrintHub-Druckassistenten zuerst die Firmware prüfen und für Home Assistant freigeben."
+    },
+    "ota_check": {
+      "message": "Update nicht bestätigt. Bitte vor einem neuen Versuch den Stand am Gerät prüfen."
+    },
     "resin_invalid": {
       "message": "Prüfe Istwert, Zielwert und Bestätigung."
     },
@@ -760,7 +766,7 @@
         },
         "data_description": {
           "mqtt_mode": "Aktive Modi erfordern die MQTT-Freigabe. Bei Druck und Trocknung bleibt die Verbindung 15 Minuten länger bestehen.",
-          "file_names": "Optional. Bis zu 100 Namen je Quelle, sichtbar für Sensorleser und ggf. im HA-Verlauf."
+          "file_names": "Bis zu 100 Einträge je Quelle mit Namen und optionaler Cloud-Datei-ID oder Pfad für V1. Für Sensorleser sichtbar. Namen können im HA-Verlauf stehen."
         }
       }
     },
@@ -823,7 +829,7 @@
         },
         "data_description": {
           "mqtt_mode": "Aktive Modi erfordern die MQTT-Freigabe. Bei Druck und Trocknung bleibt die Verbindung 15 Minuten länger bestehen.",
-          "file_names": "Optional. Bis zu 100 Namen je Quelle, sichtbar für Sensorleser und ggf. im HA-Verlauf."
+          "file_names": "Bis zu 100 Einträge je Quelle mit Namen und optionaler Cloud-Datei-ID oder Pfad für V1. Für Sensorleser sichtbar. Namen können im HA-Verlauf stehen."
         }
       }
     },
@@ -875,6 +881,18 @@
           "active": "Vorhanden",
           "inactive": "Nicht gemeldet"
         }
+      },
+      "current_status": {
+        "name": "V1 · Druckerstatus"
+      },
+      "v1_file_list_local": {
+        "name": "V1 · Interner Speicher"
+      },
+      "v1_file_list_udisk": {
+        "name": "V1 · USB-Dateien"
+      },
+      "v1_file_list_cloud": {
+        "name": "V1 · Cloud-Dateien"
       },
       "printer_status": {
         "name": "Printer status",

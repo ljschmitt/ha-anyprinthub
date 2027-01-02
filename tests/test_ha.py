@@ -145,6 +145,8 @@ async def test_failed_then_valid_login_and_cloud_only(hass, app):
         sensors = [row for row in sensors if row.unique_id.endswith("_printer_status")]
         assert len(sensors) == 2
         states = {hass.states.get(row.entity_id).state: hass.states.get(row.entity_id) for row in sensors}
+        compatibility = [hass.states.get(row.entity_id) for row in entities if row.translation_key == "current_status"]
+        assert len(compatibility) == 2 and "unknown" in {s.state for s in compatibility}
         assert states["online"].attributes["ace_humidity"] == 34
         assert "ace_humidity" not in states["offline"].attributes
         assert states["online"].attributes["mqtt_ready"] is False
@@ -1305,7 +1307,10 @@ async def test_preferences_gate_state_and_readback(hass, app, hass_ws_client, en
 
 
 @pytest.mark.parametrize("unit", ["printer", "ace0", "ace1"])
-async def test_maintenance_review_and_once_only(hass, app, hass_ws_client, unit):
+@pytest.mark.parametrize("native", [False, True])
+async def test_maintenance_review_and_once_only(hass, app, hass_ws_client, hass_admin_user, unit, native):
+    from homeassistant.core import Context
+    from custom_components.anyprinthub.maintenance import Firmware
     entry = fixture_entry(hass)
     pid, other = entry.data["printers"]
     row = dict(device_status=1, key="fixture", machine_type=20030, is_printing=1)
@@ -1361,7 +1366,26 @@ async def test_maintenance_review_and_once_only(hass, app, hass_ws_client, unit)
         info["multi_color_box"][1]["drying_status"]["status"] = 0
         confirm["revision"] = (await ws("firmware_review", unit=unit))["revision"]
         send.assert_not_awaited()
-        assert (await ws("firmware_install", **confirm))["accepted"]
+        assert (await ws("health"))["1"]["drops"] == 0
+        if native:
+            response = await ws("firmware_arm", **confirm)
+            async def install(uid):
+                await hass.services.async_call("update", "install", response, blocking=True,
+                                               context=Context(user_id=uid))
+            with pytest.raises(HomeAssistantError):
+                await install(None)
+            send.assert_not_awaited()
+            await install(hass_admin_user.id)
+            with pytest.raises(HomeAssistantError):
+                await install(hass_admin_user.id)
+        else:
+            assert (await ws("firmware_install", **confirm))["accepted"]
+        restored = Firmware(rt)
+        await restored.restore()
+        assert restored.locked(pid) and pid in restored.restored
+        rt._homes[pid]["firmware"][unit]["current"] = "1.1"
+        assert not restored.locked(pid) and restored.outcome[pid] == "verified"
+        rt._homes[pid]["firmware"][unit]["current"] = "1.0"
         await ws("firmware_install", False, **confirm)
         send.assert_awaited_once_with(pid, unit, "1.0", "1.1")
         assert rt.firmware.locked(pid) and not rt.files.ready(pid)
@@ -1413,7 +1437,7 @@ async def test_assistant_entities_export_and_single_use_part_selection(hass, app
         fw = registry.async_get_entity_id("update", DOMAIN, f"{entry.entry_id}_{pid}_fw_version")
         assert hass.states.get(fw).state == "on"
         from homeassistant.components.update import UpdateEntityFeature
-        assert hass.states.get(fw).attributes["supported_features"] == UpdateEntityFeature.PROGRESS
+        assert hass.states.get(fw).attributes["supported_features"] == (UpdateEntityFeature.PROGRESS | UpdateEntityFeature.INSTALL)
         rt._mqtt_event("report", pid, {"wb_ota_printer": Reading("download:21")}, "ota")
         assert hass.states.get(fw).attributes["update_percentage"] == 21
         item = rt.hardware_view(pid)
@@ -1593,6 +1617,12 @@ async def test_modes_and_optional_file_names(hass):
     shown = fm.counts["demo", "usb"]
     assert shown["files"] == 103 and len(shown["file_names"]) == 100 and shown["truncated"]
     assert shown["file_names"][0] == "test1.gcode"
+    assert len(shown["file_info"]) == 100 and shown["info_truncated"]
+    assert shown["file_info"][0] == dict(name="test0.gcode", path="/", size_mb=None, is_dir=True)
+    listing.source = "cloud"
+    listing.items = {1:dict(name="demo", folder=False, size=1500000, _id=42, _url="private")}
+    fm.remember_count("demo", listing)
+    assert fm.counts["demo", "cloud"]["file_info"] == [dict(name="demo", size_mb=1.5, id=42)]
 
 
 async def test_mqtt_print_only_follows_selected_cloud_printers(hass, app):
@@ -3017,6 +3047,9 @@ async def test_file_browser_explicit_orders_and_single_use_review(hass, app, has
         result = await request("directory", source="usb", key=result["items"][0]["key"], confirmed=True)
         assert result["path"] == "/models" and result["items"] == []
         assert rt.files.counts[pid, "usb"]["folders"] == 1
+        compat_id = er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_{pid}_v1_file_list_udisk")
+        assert hass.states.get(compat_id).state == "loaded"
+        assert hass.states.get(compat_id).attributes["file_info"] is None
         assert rt.export_status(pid)["directories"]["usb"] == "matched"
         assert "models" not in str(rt.export_status(pid))
         assert rt.start_recording(pid) == {"duration_s": 900}
@@ -3478,3 +3511,27 @@ async def test_rejected_status_query_recovers_without_replaying_order(hass, app)
         reauth.assert_called_once()
         send.assert_not_awaited()
         assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_account_health_intervals(hass):
+    from types import SimpleNamespace
+    from custom_components.anyprinthub.maintenance import Health
+    from custom_components.anyprinthub import archive
+
+    async def db(func, *args):
+        return await hass.async_add_executor_job(func, archive.database_path(hass), *args)
+    rt = SimpleNamespace(hass=hass, history=SimpleNamespace(_db=db), cloud_status="connected",
+                         entry=SimpleNamespace(data={"account":"fixture"}), mqtt_status="ready")
+    health = Health(rt)
+    for state in ("ready", "disconnected", "ready", "idle", "ready"):
+        rt.mqtt_status = state
+        health.observe()
+        start, *rest = health.last
+        health.last = start - 60, *rest
+    await health.flush()
+    summary = await Health(rt).summary()
+    assert summary["1"]["seconds"] >= 300 and summary["30"]["cloud"] == 100
+    assert summary["7"]["drops"] == summary["7"]["reconnects"] == 1
+    assert summary["1"]["mqtt"] == pytest.approx(75, abs=0.1)
+    rt.entry.data["account"] = "another"
+    assert (await Health(rt).summary())["7"]["mqtt"] is None

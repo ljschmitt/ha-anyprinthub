@@ -134,6 +134,16 @@ class FileManager:
             "more": browser.more, "updated": int(time.time()),
         }
         if self.rt.entry.options.get("file_names") is True:
+            info = []
+            for item in list(browser.items.values())[:100]:
+                size = item.get("size")
+                row = dict(name=item["name"], size_mb=size / 1e6 if size else size)
+                if browser.source == "cloud":
+                    row["id"] = item.get("_id")
+                else:
+                    row.update(path=browser.path, is_dir=item["folder"])
+                info.append(row)
+            self.counts[pid, browser.source].update(file_info=info, info_truncated=len(browser.items) > 100)
             names = [item["name"] for item in browser.items.values() if not item["folder"]]
             self.counts[pid, browser.source].update(file_names=names[:100], truncated=len(names) > 100)
         self.rt._notify()

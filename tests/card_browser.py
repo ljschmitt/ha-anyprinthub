@@ -506,10 +506,25 @@ def dashboard(browser, origin="https://example.test/"):
     assert page.evaluate("testLink==='light.example'")
     gear.click()
     prefs.locator("[data-section=layout]").click()
+    page.evaluate("""() => {
+      const original=source.callWS;
+      source.callWS=async m=>{
+        if(m.type==="frontend/set_user_data"){window.layoutSaved=m.value;return;}
+        if(m.type==="frontend/get_user_data")return {value:layoutSaved};
+        return original(m);
+      };
+    }""")
     prefs.locator(".extraLayout summary").click()
     prefs.locator(".extraLayout select").first.select_option("stack")
     prefs.locator(".extraLayout select").last.select_option("F")
-    prefs.get_by_text("Im Browser speichern").click()
+    prefs.locator(".readingChoice input[type=color]").first.fill("#ad3388")
+    prefs.locator(".profileShare summary").click()
+    prefs.get_by_text("In HA speichern",exact=True).click()
+    assert page.evaluate("layoutSaved.view.temp==='F' && !layoutSaved.view.light")
+    gear.click()
+    prefs.locator("[data-section=layout]").click()
+    prefs.locator(".profileShare summary").click()
+    prefs.get_by_text("Ansicht aus HA laden",exact=True).click()
     assert "71,6 °F" in page.locator(".overviewBox .metrics").inner_text()
     assert page.locator("[data-arrangement=stack]").count()==1
     gear.click()
@@ -560,6 +575,9 @@ def dashboard(browser, origin="https://example.test/"):
       window.settingsCalls=[];
       const original=source.callWS;
       source.callWS=async m=>{
+        if(m.action==="health")return Object.fromEntries(["1","7","30"].map(d=>[d,{
+           seconds:7200,cloud:100,mqtt:99.85,drops:Number(d),reconnects:1,cpu:1.04,ram:452
+        }]));
         if(m.type==="backup/info")return {backups:[{date:new Date().toISOString(),homeassistant_included:true}]};
         if(m.action==="check_install")return {database:true,known:true,subscribed:true,cloud:"connected"};
         if(m.type==="search/related")return {automation:["automation.test"]};
@@ -588,6 +606,11 @@ def dashboard(browser, origin="https://example.test/"):
     assert "Verbunden" in prefs.inner_text()
     assert prefs.locator(".historyLine").count()==2
     assert "MQTT-Zertifikat" in prefs.inner_text()
+    prefs.locator(".health summary").click()
+    prefs.locator(".health [data-days='30']").click()
+    assert "99,85 %" in prefs.locator(".healthGrid").inner_text()
+    assert "30" in prefs.locator(".healthGrid").inner_text()
+    assert prefs.locator(".prefBody").evaluate("el=>el.scrollWidth<=el.clientWidth+1")
     with page.expect_download() as downloaded:
         prefs.locator(".prefAction").click()
     assert downloaded.value.suggested_filename == "anyprinthub-diagnostics.json"
@@ -616,6 +639,10 @@ def dashboard(browser, origin="https://example.test/"):
     page.locator(".migration input").fill("demo")
     page.locator(".migration .notice").click()
     assert "Belegt" in page.locator(".migration .mapping").first.inner_text()
+    prefs.locator(".yamlHint summary").click()
+    assert "sensor.new" in prefs.locator(".yamlHint textarea").input_value()
+    prefs.locator(".yamlHint select").select_option("1")
+    assert "available" in prefs.locator(".yamlHint textarea").input_value()
     prefs.locator("[data-filter=review]").click()
     assert "available" in prefs.locator(".compatNote").inner_text()
     prefs.get_by_text("Automationen prüfen",exact=True).click()
@@ -716,6 +743,39 @@ def dashboard(browser, origin="https://example.test/"):
         page.evaluate("panel.hass={...source,themes:{darkMode:true}}")
         for tab in ("overview","printer","reel","files","stats"):
             nav.locator("[data-tab="+tab+"]").click()
+            fit()
+    import io
+    import struct
+    import json
+    from zipfile import ZipFile, ZIP_DEFLATED
+    pm = bytearray(256)
+    struct.pack_into("<12s7I", pm, 0, b"ANYCUBIC", 518, 8, 64, 0, 0, 0, 144)
+    struct.pack_into("<12sI6f", pm, 64, b"HEADER", 48, 20, .05, 2.5, 1, 25, 4)
+    struct.pack_into("<12sII", pm, 144, b"LAYERDEF", 80, 10)
+    buf = io.BytesIO()
+    profile = {"machine_type":{"name":"Photon Mono M7 Pro"}, "machine_extern":{"active_resins":["sample"],
+        "user_resins":[{"property":{"name":"sample"},"slicepara":{
+            "zthick":.05, "exposure_time":2.5, "off_time":1, "bott_time":25, "bott_layers":1}}]}}
+    with ZipFile(buf, "w", ZIP_DEFLATED) as z:
+        z.writestr("anycubic_photon_resins.pwsp", json.dumps(profile))
+        z.writestr("layers_controller.conf", "{}")
+        z.writestr("layer_images/layer_0.pwszImg", "fixture")
+    for model, ext, payload in [("M5s","pm5s",bytes(pm)), ("M7 Pro","pwsz",buf.getvalue())]:
+        page.evaluate("""model=>{
+          const one=source.states["sensor.one"];
+          const attributes={...one.attributes,friendly_name:"Photon Mono "+model,device_profile:{model:"Photon Mono "+model,technology:"resin"}};
+          panel.hass={...source,states:{"sensor.one":{...one,attributes}}};
+          panel.go("files","sensor.one");
+        }""", model)
+        choose=page.locator(".photon input")
+        for content in [b"invalid",payload]:
+            choose.set_input_files({"name":"test."+ext,"mimeType":"application/octet-stream","buffer":content})
+            page.locator(".photon .prefAction:enabled").wait_for()
+            if content==payload:
+                assert "2,5 s" in page.locator(".photon .healthGrid").inner_text()
+                assert "Spulen" not in page.locator(".files aside").inner_text()
+            else:
+                assert "nicht eindeutig" in page.locator(".photon").inner_text()
             fit()
     page.evaluate("""() => {
       const one=source.states["sensor.one"];

@@ -389,7 +389,7 @@ async def websocket_preferences(hass, connection, msg):
     vol.Required("type"): "anyprinthub/assistant",
     vol.Required("entity_id"): cv.entity_id,
     vol.Required("action"): vol.In(("inspect", "skip", "diagnostics", "record", "stop_record", "check_install",
-                                      "firmware_review", "firmware_install", "refresh_material")),
+                                      "firmware_review", "firmware_install", "firmware_arm", "health", "refresh_material")),
     vol.Optional("revision"): vol.Match(r"^[0-9a-f]{32}$"),
     vol.Optional("unit"): vol.In(("printer", "ace0", "ace1")),
     vol.Optional("indices"): vol.All([int], vol.Length(min=1, max=127)),
@@ -402,7 +402,7 @@ async def websocket_assistant(hass, connection, msg):
     if not connection.user.is_admin:
         connection.send_error(msg["id"], "unauthorized", "Administrator required")
         return
-    target = _control_target(hass, connection, msg, reading=action not in ("skip", "firmware_install"))
+    target = _control_target(hass, connection, msg, reading=action not in ("skip", "firmware_install", "firmware_arm"))
     if not target:
         return
     _, rt, pid, authorized = target
@@ -420,6 +420,16 @@ async def websocket_assistant(hass, connection, msg):
             result = dict(database=ok, subscribed=rt.printer_traffic(pid)["mqtt_subscribed"],
                           cloud=rt.cloud_status, known=bool(rt.profile(pid).model.label),
                           limited=rt.profile(pid).model.observation_only or rt.profile(pid).model.conflict)
+        elif action == "health":
+            result = await rt.health.summary()
+        elif action == "firmware_arm":
+            from .update import TARGETS
+            key = next(k for k, unit in TARGETS.items() if unit == msg["unit"])
+            entity = er.async_get(hass).async_get_entity_id("update", DOMAIN, f"{rt.entry.entry_id}_{pid}_{key}")
+            if not entity or not hass.states.get(entity):
+                raise ValueError
+            rt.firmware.arm(pid, msg["unit"], msg["revision"], connection.user.id, authorized)
+            result = {"entity_id": entity}
         elif action in ("firmware_review", "firmware_install"):
             install = action == "firmware_install"
             if install != ("revision" in msg) or install != (msg.get("confirmed") is True):

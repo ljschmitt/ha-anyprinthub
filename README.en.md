@@ -60,7 +60,7 @@ Open **Print assistant** in the printer view to check reported filament, belt, l
 
 ### Firmware updates
 
-Choose **Print assistant → Firmware → Review update** on the printer. Check the printer name, unit and versions. Only an administrator can confirm one installation within 60 seconds. A slicer session, confirmed MQTT subscriptions, an idle printer and inactive dryers are required. If the device or version is unclear, use the vendor app. Firmware installation can restart the selected device. Keep power connected. An accepted request still needs confirmation from the device. Check the actual version before trying again, especially after an interrupted request. HA update entities continue to show status only. The installation flow has been simulated. Physical verification is pending.
+Choose **Print assistant → Firmware → Review update** on the printer. Check the printer name, unit and versions. Only an administrator can confirm one installation within 60 seconds. A slicer session, confirmed MQTT subscriptions, an idle printer and inactive dryers are required. If the device or version is unclear, use the vendor app. Firmware installation can restart the selected device. Keep power connected. An accepted request still needs confirmation from the device. Check the actual version before trying again, especially after an interrupted request. For the native HA dialog, choose **Continue in Home Assistant** after the safety check and confirm within the same time window. Other users and unattended calls without approval are blocked. The order guard survives HA restarts until the target is detected or 30 minutes elapse. No automatic retries. The installation flow has been simulated. Physical verification is pending.
 
 ### Dashboard preferences and checks
 
@@ -359,3 +359,11 @@ The package check builds a ZIP in memory and checks the file list and common key
 - **Connection diagnostics** shows renewal availability, last renewal, light query status and directory checks. Slicer session recovery requires a previously saved access token. Rejected orders are never automatically repeated. Sign in again if access expires.
 - **Print assistant → Firmware** separates printer and ACE versions, progress and readiness hints. Use **Review update** for eligible devices.
 - The **resin** actions `change_print_on_time`, `change_print_off_time`, `change_print_bottom_time` and `change_print_bottom_layers` require an admin, an active M5s or M7 Pro print, a matching reported value and explicit confirmation. Enter seconds or whole bottom layers. Input limits are local checks. Verify the resin profile in Photon Workshop first. Physical validation is pending.
+
+### Views, history and moving from V1
+
+- **Settings → Layout** offers metric selection, accent colors, rounding and value scaling. Under **Use on other devices**, save the printer view to your HA user profile. Load it manually on the other device. Aliases and linked HA entities stay local.
+- **Migration → Review mapping → Automation YAML** provides sample conditions and actions using current V2 IDs. Review placeholders and references after renames. No automation is modified.
+- Additional V1 sensors report `busy`, `available`, `unknown` and `loaded` or `not loaded` for the last root listing. Enable **file names** to expose `file_info` with up to 100 entries, size in MB and cloud file ID or path and folder flag to sensor readers. Check `truncated`. V2 counters stay unchanged.
+- **Diagnostics → Long-term health** shows observations over 24 hours, 7 or 30 days starting at installation. Figures cover account connections while HA is running and exclude scheduled MQTT standby. CPU measures HA Core process usage as a percentage of one core. Memory shows peak sampled resident size. Hourly aggregates are stored in the local history database every five minutes and at normal shutdown.
+- **Files** reads sliced profiles for Photon Mono M5s (.pm5s) and Photon Mono M7 Pro (.pwsz) in the browser. Check layer height, times and bottom layers in Photon Workshop. This does not validate all layer images or approve the print. Start printing in Photon Workshop or on the printer.

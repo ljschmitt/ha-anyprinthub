@@ -1,6 +1,9 @@
-"""Report vendor firmware versions and OTA progress. No install action."""
+"""Report vendor firmware versions and OTA progress. User-bound approvals for HA installs."""
 from homeassistant.components.update import UpdateDeviceClass, UpdateEntity, UpdateEntityFeature
 from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError
+
+from .cloud import CloudError
 
 from .monitor import Monitor, discover
 
@@ -14,7 +17,25 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
 class Firmware(Monitor, UpdateEntity):
     _attr_device_class = UpdateDeviceClass.FIRMWARE
-    _attr_supported_features = UpdateEntityFeature.PROGRESS
+    _attr_supported_features = UpdateEntityFeature.PROGRESS | UpdateEntityFeature.INSTALL
+
+    async def async_install(self, version, backup, **kwargs):
+        rt = self._runtime
+        unit = TARGETS[self._key]
+        context = self._context
+        user = await self.hass.auth.async_get_user(context.user_id) if context and context.user_id else None
+        arm = rt.firmware.native.get(self._pid)
+        if (not user or not user.is_active or not user.is_admin or version is not None or backup
+                or not arm or arm[:2] != (unit, user.id)):
+            raise HomeAssistantError(translation_domain="anyprinthub", translation_key="ota_approval")
+        rt.firmware.native.pop(self._pid)
+        try:
+            await rt.firmware.request(self._pid, unit, user.id,
+                                      lambda: user.is_active and user.is_admin and not rt._closed, arm[2])
+        except (ValueError, KeyError, CloudError, TimeoutError):
+            raise HomeAssistantError(translation_domain="anyprinthub", translation_key="ota_check") from None
+        finally:
+            rt._notify()
 
     def _refresh(self):
         _, attrs = self._runtime.snapshot(self._pid)
@@ -23,7 +44,10 @@ class Firmware(Monitor, UpdateEntity):
         self._attr_available = bool(self._attr_installed_version)
         self._attr_latest_version = (data.get("target") if data.get("needed") is not False
                                      else self._attr_installed_version)
-        self._attr_in_progress = data.get("stage") in ("download", "install")
+        pending = self._runtime.firmware.pending.get(self._pid)
+        self._attr_in_progress = (data.get("stage") in ("download", "install")
+                                  or bool(pending and pending[0] == TARGETS[self._key]
+                                          and data.get("stage") != "failed"))
         self._attr_update_percentage = data.get("progress") if self._attr_in_progress else None
 
     @callback

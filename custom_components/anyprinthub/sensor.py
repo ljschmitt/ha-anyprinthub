@@ -17,8 +17,11 @@ async def async_setup_entry(hass, entry, async_add_entities):
     entities = []
     for pid in entry.data["printers"]:
         entities.append(PrinterStatus(entry, pid))
+        entities.append(Compatibility(entry, pid, "current_status"))
         if entry.data.get("profile") != "web":
             entities.extend(FileCount(entry, pid, "file_list_" + key) for key in ("local", "udisk", "cloud"))
+            entities.extend(Compatibility(entry, pid, "v1_file_list_" + key)
+                            for key in ("local", "udisk", "cloud"))
     async_add_entities(entities)
     discover(hass, entry, async_add_entities, SpoolSensor, {key: key for key in SOURCES}, SOURCES)
     discover(hass, entry, async_add_entities, Measurement, SOURCES_BY_KEY, OPTIONAL)
@@ -64,6 +67,33 @@ class SpoolSensor(PrinterEntity):
         }
 
 
+class Compatibility(Monitor, SensorEntity):
+    """Expose the V1 state vocabulary without changing V2 state types."""
+    _unrecorded_attributes = frozenset({"file_info"})
+
+    def _refresh(self):
+        if self._key == "current_status":
+            status, attrs = self._runtime.snapshot(self._pid)
+            busy = attrs.get("job_state") in ACTIVE | {"paused"} or attrs.get("work_state") == "busy"
+            self._attr_native_value = ("unknown" if status != "online" else "busy" if busy else
+                                       "available" if attrs.get("work_state") == "free" else "unknown")
+            return
+        source = self._key.removeprefix("v1_file_list_").replace("udisk", "usb")
+        data = self._runtime.files.counts.get((self._pid, source))
+        self._attr_native_value = "loaded" if data is not None else "not loaded"
+        self._attr_extra_state_attributes = {
+            "file_info": data.get("file_info") if data else None,
+            "truncated": bool(data and (data.get("more") or data.get("info_truncated"))),
+        }
+
+    @callback
+    def _update(self):
+        before = self.native_value, self.extra_state_attributes
+        self._refresh()
+        if before != (self.native_value, self.extra_state_attributes):
+            self.async_write_ha_state()
+
+
 class FileCount(Monitor, SensorEntity):
     """Report root counts and, only with explicit opt-in, a bounded list of file names."""
     _attr_icon = "mdi:folder-outline"
@@ -72,7 +102,7 @@ class FileCount(Monitor, SensorEntity):
         source = self._key.removeprefix("file_list_").replace("udisk", "usb")
         data = self._runtime.files.counts.get((self._pid, source), {})
         self._attr_native_value = data.get("files")
-        self._attr_extra_state_attributes = {k: v for k, v in data.items() if k != "files"}
+        self._attr_extra_state_attributes = {k: v for k, v in data.items() if k not in ("files", "file_info", "info_truncated")}
 
     @callback
     def _update(self):

@@ -45,3 +45,51 @@ class PackageTests(unittest.TestCase):
                 (self.component / "cloud.py").write_bytes(content)
                 with self.assertRaises(ValueError):
                     build(self.component)
+
+
+class UpgradeTests(unittest.TestCase):
+    def test_isolated_install_upgrade_restore(self):
+        import json
+        import shutil
+        import subprocess
+        import sys
+        from custom_components.anyprinthub import archive
+
+        with TemporaryDirectory() as work:
+            config = Path(work) / "config"
+            component = config / COMPONENT
+            with ZipFile(io.BytesIO(build())) as package:
+                package.extractall(config)
+            self.assertEqual(list((config / "custom_components").iterdir()), [component])
+            manifest = json.loads((component / "manifest.json").read_text("utf8"))
+            self.assertEqual(manifest["domain"], "anyprinthub")
+            self.assertNotIn("anycubic_ha_integration", manifest.get("dependencies", []))
+            subprocess.run([sys.executable, "-I", "-B", "-c",
+                "import sys; sys.path.insert(0, '.'); from custom_components.anyprinthub import archive, models"],
+                cwd=config, check=True)
+
+            # Simulate a previous tree with obsolete assets and a separate, populated archive.
+            old = component / "retired.js"
+            old.write_text("fixture", encoding="utf8")
+            (component / "panel.js").write_text("previous", encoding="utf8")
+            path = config / "anyprinthub" / "history.sqlite3"
+            archive.save(path, [("sample", "job", None, {"result":"finished","minutes":3}, None)], {})
+            backup = Path(work) / "backup"
+            component.rename(backup)
+            copy = Path(work) / "history.sqlite3"
+            shutil.copyfile(path, copy)
+            with ZipFile(io.BytesIO(build())) as package:
+                package.extractall(config)
+            self.assertFalse(old.exists())
+            self.assertEqual(path.read_bytes(), copy.read_bytes())
+            with archive._database(path) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM prints").fetchone()[0], 1)
+                db.execute("DELETE FROM prints WHERE scope='sample'")
+            component.rename(Path(work) / "new")
+            backup.rename(component)
+            shutil.copyfile(copy, path)
+            self.assertEqual((component / "panel.js").read_text("utf8"), "previous")
+            self.assertTrue(old.is_file())
+            with archive._database(path) as db:
+                self.assertEqual(db.execute("PRAGMA quick_check").fetchone(), ("ok",))
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM prints").fetchone()[0], 1)

@@ -1,10 +1,12 @@
 """Operator-initiated maintenance. No background installation or automatic retry."""
+import os
 import secrets
 import sqlite3
 import time
 from contextlib import closing
+from pathlib import Path
 
-from . import guide
+from . import archive, guide
 from .capabilities import detect
 from .snapshot import DRYING_KEYS
 from .telemetry import ACTIVE, PREPARATION, readings
@@ -30,20 +32,57 @@ def newer(current, target):
     return len(old) == len(new) and new > old
 
 
+def installation(path, scope, order=None):
+    """Write ahead of the only possible send. Never store approval credentials."""
+    with archive._database(path) as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS ota_guard(
+            scope TEXT PRIMARY KEY, unit TEXT, target TEXT, expires INTEGER)""")
+        db.execute("DELETE FROM ota_guard WHERE expires <= ?", (time.time(),))
+        if order:
+            db.execute("INSERT OR REPLACE INTO ota_guard VALUES (?,?,?,?)", (scope, *order))
+        return db.execute("SELECT unit,target,expires FROM ota_guard WHERE scope=?", (scope,)).fetchone()
+
+
 class Firmware:
     def __init__(self, runtime):
         self.rt = runtime
         self.offers = {}
         self.pending = {}
+        self.native = {}
+        self.restored = set()
+        self.storage_ok = True
+        self.outcome = {}
+
+    async def restore(self):
+        try:
+            for pid, scope in self.rt.history.scopes.items():
+                row = await self.rt.history._db(installation, scope)
+                if row:
+                    unit, target, expires = row
+                    self.pending[pid] = unit, target, time.monotonic() + min(1800, expires - time.time())
+                    self.restored.add(pid)
+        except (OSError, sqlite3.Error):
+            self.storage_ok = False
+
+    def arm(self, pid, unit, ticket, user, authorized):
+        offer = self.offers.get(pid)
+        if (not offer or offer[:3] != (ticket, user, self.check(pid, unit, authorized))
+                or time.monotonic() >= offer[3]):
+            raise ValueError
+        self.native[pid] = (unit, user, ticket)
 
     def locked(self, pid):
         versions = self.rt._homes.get(pid, {}).get("firmware", {})
         pending = self.pending.get(pid)
         if pending:
             unit, target, deadline = pending
-            if time.monotonic() < deadline and versions.get(unit, {}).get("current") != target:
+            report = getattr(self.rt.current(pid).get("wb_ota_" + unit), "value", None)
+            verified = versions.get(unit, {}).get("current") == target or report == "version:" + target
+            if time.monotonic() < deadline and not verified:
                 return True
             self.pending.pop(pid, None)
+            self.restored.discard(pid)
+            self.outcome[pid] = "verified" if verified else "unconfirmed"
         return any(str(getattr(r, "value", "")).split(":")[0] in ("download", "install")
                    for k, r in self.rt.current(pid).items() if k.startswith("wb_ota_"))
 
@@ -55,7 +94,7 @@ class Firmware:
         def value(key):
             return getattr(values.get(key), "value", None)
         route = rt._routes.get(pid, {})
-        if (not authorized() or rt._closed or rt.api.profile != "slicer" or rt._issue(pid, values)
+        if (not self.storage_ok or not authorized() or rt._closed or rt.api.profile != "slicer" or rt._issue(pid, values)
                 or rt.entry.data.get("token") != rt.api.token or rt.cloud_status != "connected"
                 or not rt.printer_traffic(pid)["mqtt_subscribed"] or not route.get("key")
                 or not model.label or not model.number or model.observation_only or model.conflict
@@ -125,7 +164,104 @@ class Firmware:
             if self.check(pid, unit, authorized) != before or offer[3] <= time.monotonic():
                 raise ValueError
             # A timeout can mean the order was accepted. Block double submissions in either case.
+            try:
+                await rt.history._db(installation, rt.history.scopes[pid], (unit, before[2], time.time() + 1800))
+            except (OSError, sqlite3.Error):
+                raise ValueError from None
+            if self.check(pid, unit, authorized) != before or offer[3] <= time.monotonic():
+                raise ValueError
+            self.outcome.pop(pid, None)
             self.pending[pid] = (unit, before[2], time.monotonic() + 1800)
             rt._confirm(pid)
             await rt.api.install_firmware(pid, *before[:3])
             return {"accepted": True}
+
+
+def _health(path, scope, snapshot=None):
+    """One bounded row per hour and account. Never retain topics or payloads."""
+    hour = int(time.time() // 3600)
+    with archive._database(path) as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS uptime(
+            scope TEXT, hour INTEGER, seconds REAL, cloud REAL, mqtt REAL, expected REAL,
+            drops INTEGER, reconnects INTEGER, cpu REAL, ram REAL, PRIMARY KEY(scope,hour))""")
+        if snapshot:
+            db.execute("DELETE FROM uptime WHERE hour<=?", (hour - 720,))
+            db.execute("""INSERT INTO uptime VALUES (?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(scope,hour) DO UPDATE SET seconds=seconds+excluded.seconds,
+                cloud=cloud+excluded.cloud, mqtt=mqtt+excluded.mqtt, expected=expected+excluded.expected,
+                drops=drops+excluded.drops, reconnects=reconnects+excluded.reconnects,
+                cpu=cpu+excluded.cpu, ram=max(ram, excluded.ram)""", (scope, hour, *snapshot))
+            return
+        return db.execute("""SELECT hour, seconds, cloud, mqtt, expected, drops, reconnects, cpu, ram
+                             FROM uptime WHERE scope=? AND hour>? ORDER BY hour""", (scope, hour - 720)).fetchall()
+
+
+def _rss():
+    try:
+        return round(int(Path("/proc/self/statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 1048576, 1)
+    except (OSError, ValueError, IndexError, AttributeError):
+        return 0
+
+
+class Health:
+    """Observe existing transitions. CPU and resident memory describe the entire Core process."""
+    def __init__(self, rt):
+        self.rt = rt
+        self.scope = archive.fingerprint(rt.entry.data["account"], "health")
+        self.last = None
+        self.lost = False
+        self.totals = [0] * 8
+
+    def observe(self):
+        now = time.monotonic()
+        cpu = time.process_time()
+        status = self.rt.mqtt_status
+        if self.last:
+            start, prev_cpu, cloud, mqtt = self.last
+            elapsed = max(0, now - start)
+            self.totals[0] += elapsed
+            self.totals[1] += elapsed * (cloud == "connected")
+            self.totals[2] += elapsed * (mqtt == "ready")
+            self.totals[3] += elapsed * (mqtt not in ("idle", "disabled"))
+            self.totals[6] += max(0, cpu - prev_cpu)
+            if status in ("idle", "disabled"):
+                self.lost = False
+            elif mqtt == "ready" and status != "ready":
+                self.totals[4] += 1
+                self.lost = True
+            elif status == "ready" and self.lost:
+                self.totals[5] += 1
+                self.lost = False
+        self.last = now, cpu, self.rt.cloud_status, status
+
+    async def flush(self, now=None):
+        if not self.last:
+            return
+        self.observe()
+        snapshot, self.totals = self.totals, [0] * 8
+        snapshot[7] = await self.rt.hass.async_add_executor_job(_rss)
+        try:
+            await self.rt.history._db(_health, self.scope, snapshot)
+        except (sqlite3.Error, OSError):
+            for i, value in enumerate(snapshot[:7]):
+                self.totals[i] += value
+
+    async def summary(self):
+        self.observe()
+        try:
+            rows = await self.rt.history._db(_health, self.scope)
+        except (sqlite3.Error, OSError):
+            raise ValueError from None
+        recent = self.totals.copy()
+        recent[7] = await self.rt.hass.async_add_executor_job(_rss)
+        hour = int(time.time() // 3600)
+        rows.append((hour, *recent))
+        def aggregate(hours):
+            sample = [r[1:] for r in rows if r[0] > hour - hours]
+            seconds, cloud, mqtt, expected, drops, reconnects, cpu, _ = map(sum, zip(*sample))
+            def pct(n, d):
+                return round(100 * n / d, 2) if d else None
+            return dict(seconds=int(seconds), cloud=pct(cloud, seconds), mqtt=pct(mqtt, expected),
+                        drops=drops, reconnects=reconnects, cpu=pct(cpu, seconds),
+                        ram=max(r[-1] for r in sample) or None)
+        return {str(d): aggregate(24 * d) for d in (1, 7, 30)}

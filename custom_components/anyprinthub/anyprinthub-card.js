@@ -871,7 +871,14 @@ class AnyPrintHubCard extends HTMLElement {
     const updating=devices.some(([,d])=>["download","install"].includes(d.stage));
     if (devices.length) {
       add(panel,"h4","Firmware");
-      const note=w.firmware_pending&&!updating?tr("Update angefordert. Prüfe den Stand am Gerät. Weitere Aufträge sind vorerst gesperrt.",
+      const note=!updating && devices.some(([,d])=>d.stage==="failed") ?
+        tr("Update fehlgeschlagen. Prüfe den Hinweis am Gerät.","Update failed. Check the device.") :
+        !updating && w.firmware_restored ? tr("Nach HA-Neustart · Warte auf die Zielversion. Kein erneuter Auftrag.",
+          "After HA restart · Waiting for the target version. No retry.") :
+        !updating && w.firmware_result==="unconfirmed" ? tr("Zielversion nicht bestätigt. Bitte am Gerät prüfen.",
+          "Target version unconfirmed. Check the device.") :
+        !updating && w.firmware_result==="verified" && !pending.length ? tr("Zielversion bestätigt.","Target version verified.") :
+        w.firmware_pending&&!updating?tr("Update angefordert. Prüfe den Stand am Gerät. Weitere Aufträge sind vorerst gesperrt.",
         "Update requested. Check the device. Further submissions are temporarily blocked."):updating ? tr("Update läuft. Stromversorgung und Verbindung aufrechterhalten.","Updating. Keep power and network connected.") :
         devices.some(([,d])=>d.stage==="failed") ? tr("Update fehlgeschlagen. Prüfe den Hinweis am Gerät.","Update failed. Check the device.") :
         devices.some(([,d])=>d.needed) ? tr("Vor dem Update Druck und Trocknung beenden. Prüfe vor der Installation das Zielgerät und die Stromversorgung.",
@@ -952,11 +959,25 @@ class AnyPrintHubCard extends HTMLElement {
     const apply=add(body,"button",tr("Firmware jetzt installieren","Install firmware now"));
     apply.className="destructive";
     apply.disabled=true;
-    ack.onchange=()=>{apply.disabled=!ack.checked || !idle();};
+    const native=add(body,"button",tr("In Home Assistant fortfahren","Continue in Home Assistant"));
+    native.disabled=true;
+    add(body,"small",tr("Öffnet den HA-Updatedialog. Bestätige dort innerhalb der Freigabezeit.",
+      "Opens the HA update dialog. Confirm there before approval expires."));
+    ack.onchange=()=>{native.disabled=apply.disabled=!ack.checked || !idle();};
     const stale=tr("Freigabe abgelaufen oder Zustand geändert. Bitte erneut prüfen.",
       "Approval expired or status changed. Review again.");
     const deadline=Date.now()+60000;
     modal.onState=()=>{if(!idle() || Date.now()>deadline)message(stale);};
+    native.onclick=async()=>{
+      if(native.disabled || !native.isConnected || !ack.checked || !idle() || Date.now()>deadline)return message(stale);
+      native.disabled=apply.disabled=true;
+      try{
+        const result=await call("firmware_arm",{revision:review.revision,confirmed:true});
+        if(!idle() || !result?.entity_id?.startsWith("update."))throw Error();
+        this.dismiss();
+        this.dispatchEvent(new CustomEvent("hass-more-info",{detail:{entityId:result.entity_id},bubbles:true,composed:true}));
+      }catch{if(valid())message(stale);}
+    };
     apply.onclick=async()=>{
       if(apply.disabled || !apply.isConnected || !ack.checked || !idle() || Date.now()>deadline)return message(stale);
       modal.onState=null;
@@ -4521,7 +4542,8 @@ class AnyPrintHubCard extends HTMLElement {
         ["total_material_used", "Material", "Material"], ["nozzle_diameter", "Durchmesser", "Diameter"]
       ].filter(([key]) => Number.isFinite(a[key]) && !display.hidden?.includes(key)
         && (!resin || ["print_count","total_print_time","total_material_used"].includes(key))
-        && ((active && !detail) || (!active && a.work_state !== "free") || !["print_count","total_print_time","total_material_used"].includes(key))
+        && (display.colors?.[key] || (active && !detail) || (!active && a.work_state !== "free")
+            || !["print_count","total_print_time","total_material_used"].includes(key))
         && !(key.startsWith("ace_") && groups?.ace_spools)
         && !(key.startsWith("secondary_ace_") && groups?.secondary_ace_spools));
       if (metrics.length) {
@@ -4540,18 +4562,24 @@ class AnyPrintHubCard extends HTMLElement {
           const heating = (key === "nozzle_temperature" || key === "bed_temperature")
             && Number.isFinite(target) && target > 0 && a["target_" + key + "_unit"] === unit;
           const fahrenheit=display.temp==="F" && ["nozzle_temperature","bed_temperature"].includes(key) && unit==="°C";
-          const format=v=>number.format(fahrenheit?v*1.8+32:v);
+          const format=v=>number.format(display.round && unit==="°C"?Math.round(fahrenheit?v*1.8+32:v):fahrenheit?v*1.8+32:v);
+          if(/^#[a-f0-9]{6}$/i.test(display.colors?.[key])) {
+            metric.style.borderInlineStart="4px solid "+display.colors[key];
+            metric.style.paddingInlineStart="8px";
+          }
+          if([90,100,110,125].includes(display.scale))metric.style.fontSize=display.scale+"%";
           const formatted = format(value) + (heating ? " → " + format(target) : "");
-          add(metric, "dd", (formatted + " " + (fahrenheit?"°F":unit)).trim());
+          const reading=add(metric, "dd", (formatted + " " + (fahrenheit?"°F":unit)).trim());
+          if(metric.style.fontSize)reading.style.fontSize="1.08em";
         }
       }
     }
     if (on && !active && a.work_state === "free") {
       const summary = [];
-      if (Number.isFinite(a.print_count)) summary.push(number.format(a.print_count) + tr(" Drucke", " prints"));
-      if (Number.isFinite(a.total_print_time) && a.total_print_time_unit === "s")
+      if (!display.colors?.print_count && !display.hidden?.includes("print_count") && Number.isFinite(a.print_count)) summary.push(number.format(a.print_count) + tr(" Drucke", " prints"));
+      if (!display.colors?.total_print_time && !display.hidden?.includes("total_print_time") && Number.isFinite(a.total_print_time) && a.total_print_time_unit === "s")
         summary.push(number.format(a.total_print_time / 3600) + " h");
-      if (Number.isFinite(a.total_material_used) && a.total_material_used_unit === "kg")
+      if (!display.colors?.total_material_used && !display.hidden?.includes("total_material_used") && Number.isFinite(a.total_material_used) && a.total_material_used_unit === "kg")
         summary.push(number.format(a.total_material_used) + " kg");
       if (summary.length) add(card, "section", summary.join(" · ")).className = "previous";
     }

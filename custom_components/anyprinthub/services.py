@@ -107,7 +107,8 @@ async def _ace_action(call, runtime, pid, authorized):
 
 RESIN_ACTIONS = {"change_print_" + key: key for key in hardware.RESIN_LIMITS}
 COMPAT = {
-    "printer_status": "current_status",
+    **{"v1_file_list_" + s: "file_list_" + s for s in ("local", "cloud", "udisk")},
+    **{"file_list_" + s: "file_count_" + s for s in ("local", "cloud", "udisk")},
     "aux_fan_speed_pct": "print_aux_fan_speed", "box_fan_level": "print_box_fan_speed",
     "curr_hotbed_temp": "hotbed_temperature", "curr_nozzle_temp": "nozzle_temperature",
     "dry_status_is_drying": "drying_active", "dry_status_remaining_time": "drying_remaining_time",
