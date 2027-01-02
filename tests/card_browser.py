@@ -423,6 +423,10 @@ def dashboard(browser, origin="https://example.test/"):
             if(m.endpoint==="/store/repositories/"+repository && added)
               return {slug:repository,source:bad?"https://example.invalid/other":sourceURL};
             if(m.endpoint==="/store/addons/"+slug) return {slug,repository,available:true,installed};
+            if(m.endpoint==="/jobs/info") return {jobs:[
+              {reference:"other",name:"app_manager_install",progress:97},
+              {reference:slug,name:"app_manager_install",done:true,progress:100},
+              {reference:slug,name:"app_manager_install",done:false,progress:61.5}]};
             if(m.endpoint==="/store/addons/"+slug+"/install"){
               await new Promise(resolve=>window.finishInstall=resolve);
               installed=true;return {};
@@ -451,6 +455,8 @@ def dashboard(browser, origin="https://example.test/"):
         page.locator(".tile .open").last.click()
         progress.get_by_text("App installieren", exact=True).wait_for()
         progress.locator("time").filter(has_text="0:00").wait_for(state="hidden", timeout=2500)
+        progress.get_by_text("61 %", exact=True).wait_for()
+        assert progress.locator("progress").evaluate("bar=>bar.value===61.5 && bar.max===100")
         page.evaluate("finishInstall()")
         page.get_by_text("AnyPrintHub Camera bereit", exact=False).wait_for()
         assert page.evaluate("calls.every(c=>c.type==='supervisor/api')")

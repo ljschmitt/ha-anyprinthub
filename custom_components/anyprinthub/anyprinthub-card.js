@@ -25,7 +25,26 @@ async function setupCameraApp(hass, install, progress) {
     const item = await api("/store/addons/"+cameraApp);
     if (item.slug!==cameraApp || item.repository!==cameraRepo || !item.available || item.installed) throw Error();
     progress("install");
-    await api("/store/addons/"+cameraApp+"/install","post");
+    // The local compiler has no progress. Only display measurements for this app.
+    let active=true;
+    let poll;
+    const sample=async()=>{
+      try {
+        const {jobs}=await api("/jobs/info");
+        const job=jobs.find(j=>j.reference===cameraApp && !j.done &&
+          ["app_manager_install","addon_manager_install"].includes(j.name));
+        if (active && Number.isFinite(job?.progress) && job.progress>0 && job.progress<=100)
+          progress("install",job.progress);
+      } catch { /* Older Supervisors still get the phase and elapsed time. */ }
+      if (active) poll=setTimeout(sample,2000);
+    };
+    poll=setTimeout(sample,1200);
+    try {
+      await api("/store/addons/"+cameraApp+"/install","post");
+    } finally {
+      active=false;
+      clearTimeout(poll);
+    }
     app = await installed();
     if (app?.slug!==cameraApp) throw Error();
   }
@@ -45,8 +64,11 @@ function showCameraProgress(box, task, tr, signal) {
     ["ready",tr("Bereitschaft prüfen","Check readiness")]
   ].slice(task.install ? 0 : 3);
   box.replaceChildren();
-  const head=add(box,"header");
+  const head=add(box,"div");
+  head.className="setupHeading";
   add(head,"b","AnyPrintHub Camera");
+  const percent=add(head,"b");
+  percent.hidden=true;
   const elapsed=add(head,"time");
   elapsed.setAttribute("aria-live","off");
   const bar=add(box,"progress");
@@ -59,6 +81,12 @@ function showCameraProgress(box, task, tr, signal) {
   const update=()=>{
     const seconds=Math.floor((performance.now()-task.since)/1000);
     elapsed.textContent=Math.floor(seconds/60)+":"+String(seconds%60).padStart(2,"0");
+    percent.hidden=task.percent==null;
+    if (!percent.hidden) {
+      bar.max=100;
+      bar.value=task.percent;
+      percent.textContent=Math.floor(task.percent)+" %";
+    } else bar.removeAttribute("value");
     if (last===task.step) return;
     last=task.step;
     const active=phases.findIndex(([id])=>id===task.step);
@@ -2603,8 +2631,9 @@ class AnyPrintHubCard extends HTMLElement {
       if (!cameraSetup) {
         const job={install,since:performance.now(),step:install?"source":"start",listeners:new Set()};
         cameraSetup=job;
-        job.promise=setupCameraApp(this.source,install,step=>{
+        job.promise=setupCameraApp(this.source,install,(step,percent)=>{
           job.step=step;
+          job.percent=percent;
           job.listeners.forEach(update=>update());
         }).finally(()=>{cameraSetup=null;});
       }
@@ -3691,7 +3720,9 @@ class AnyPrintHubCard extends HTMLElement {
       dialog[data-action=native] section.cameraControls { margin-top:0; font-size:.88rem; }
       .receiverHint { grid-column:1/-1; min-width:0; margin-top:12px; padding:12px 14px;
         border-radius:12px; background:color-mix(in srgb,var(--primary-color,#1688ab) 8%,transparent); }
-      dialog .view .receiverHint header { justify-content:space-between; padding:0; border:0; min-height:24px; }
+      .receiverHint .setupHeading { flex-wrap:wrap; min-height:24px; }
+      .receiverHint .setupHeading b:first-child { margin-inline-end:auto; }
+      .receiverHint .setupHeading :is(time,b:last-of-type) { white-space:nowrap; }
       .receiverHint time { font-variant-numeric:tabular-nums; color:var(--secondary-text-color); }
       .receiverHint progress { width:100%; height:7px; margin:9px 0; accent-color:var(--primary-color,#1688ab); }
       .receiverHint ol { margin:0; padding:0; }
