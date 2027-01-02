@@ -3,7 +3,7 @@
 import json
 import re
 
-from . import spools
+from . import materials, spools
 from .models import KOBRA_X, model_number
 
 LIMIT = 20
@@ -86,7 +86,8 @@ def cloud_item(row, page, model):
         colors = paints(row)
     except (ValueError, RecursionError):
         colors, reason = [], "metadata"
-    return dict(name=name, size=number(row.get("size")), date=number(row.get("time")), folder=False,
+    return dict(_requirements=materials.requirements(row),
+                name=name, size=number(row.get("size")), date=number(row.get("time")), folder=False,
                 seconds=number(row.get("estimate")), grams=mass(row) if mass(row) is not None else weight(colors),
                 meters=number(row.get("supplies_usage")) if row.get("supplies_unit") == "m" else None,
                 material=spools._material(row.get("material_name")), dimensions=dims if all(dims) else None,
@@ -165,10 +166,15 @@ def preparation(profile, values, item):
     reason = item.get("reason")
     if not reason and ((mapped and not slots) or (not mapped and len(item["paints"]) > 1)):
         reason = "slots"
-    return dict(mapped=mapped, slots=slots, options=options, reason=reason, model=profile.model.label)
+    checks = materials.preflight(item, values)
+    if not reason and any(c["state"] == "mismatch" for c in checks.values()):
+        reason = "hardware"
+    for slot in slots:
+        slot["matches"] = [materials.match(paint.get("material"), slot["material"]) for paint in item["paints"]]
+    return dict(mapped=mapped, slots=slots, options=options, reason=reason, model=profile.model.label, checks=checks)
 
 
-def start_order(pid, source, path, item, view, chosen, options):
+def start_order(pid, source, path, item, view, chosen, options, *, variants=False):
     if (item["folder"] or view["reason"] or item["reason"] or not valid_name(item["name"])
             or not isinstance(options, dict) or not set(options).issubset(view["options"])
             or any(type(value) is not bool for value in options.values())
@@ -192,7 +198,8 @@ def start_order(pid, source, path, item, view, chosen, options):
         slot, = [s for s in view["slots"] if s["slot"] == number_]
         paint = colors[i] if colors else {}
         material = paint.get("material") or slot["material"]
-        if material.casefold() != slot["material"].casefold():
+        kind = materials.match(material, slot["material"])
+        if kind == "blocked" or (kind == "variant" and variants is not True):
             raise ValueError
         mapping.append(dict(ams_color=slot["color"], ams_index=slot["wire"], material_type=material,
                             paint_index=paint.get("index", i), paint_color=slot["color"],

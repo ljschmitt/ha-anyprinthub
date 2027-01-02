@@ -181,6 +181,7 @@ async def websocket_spools(hass, connection, msg):
     vol.Optional("key"): vol.All(str, vol.Length(max=48)),
     vol.Optional("small"): bool,
     vol.Optional("slots"): vol.All([int], vol.Length(max=16)),
+    vol.Optional("variants"): bool,
     vol.Optional("options"): {str: bool},
     vol.Optional("confirmed"): bool,
 })
@@ -318,7 +319,10 @@ async def websocket_history(hass, connection, msg):
 @websocket_api.websocket_command({
     vol.Required("type"): "anyprinthub/preferences",
     vol.Required("entity_id"): cv.entity_id,
-    vol.Required("group"): vol.In(("assist", "ai", "flush", "queue")),
+    vol.Required("group"): vol.In(("assist", "ai", "flush", "queue", "slot")),
+    vol.Optional("box"): int,
+    vol.Optional("slot"): int,
+    vol.Optional("profile"): dict,
     vol.Required("action"): vol.In(("read", "apply")),
     vol.Optional("revision"): vol.Match(r"^[0-9a-f]{32}$"),
     vol.Optional("field"): vol.All(str, vol.Length(min=1, max=20)),

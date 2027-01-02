@@ -19,7 +19,7 @@ from yarl import URL
 
 import aiohttp
 
-from . import ace, files, guide, hardware, workbench
+from . import ace, files, guide, hardware, materials, workbench
 from .capabilities import RESIN
 
 ROOT = "https://cloud-universe.anycubic.com/p/p/workbench/api"
@@ -221,6 +221,8 @@ class Cloud:
             )
             raise CloudError("invalid_auth" if denied else "cannot_connect", status, code)
         if path == ORDER and isinstance(payload, dict) and payload.get("order_id") in (1232, 1236, 1238, 1242, 1243, 1253, 1254, *workbench.QUERIES.values()):
+            return None
+        if path == ORDER and isinstance(payload, dict) and payload.get("order_id") == 1211 and "project_id" not in payload:
             return None  # Code 1 acknowledges receipt. Read actual values via MQTT or properties.
         if "data" not in body:
             raise CloudError("cannot_connect", status, code)
@@ -370,6 +372,13 @@ class Cloud:
         if (not isinstance(row, dict) or row.get("file_id") != item["_id"]
                 or row.get("gcode_id") != item["_gcode"]):
             raise CloudError()
+        extra = materials.requirements(row)
+        for key, value in extra.items():
+            if value is not None:
+                expected = item.setdefault("_requirements", {})
+                if expected.get(key) not in (None, value):
+                    raise ValueError
+                expected[key] = value
         return files.paints(row)
 
     async def remove_file(self, file_id):
@@ -438,6 +447,11 @@ class Cloud:
         if self.profile != "slicer" or not hardware.identifier(pid):
             raise ValueError
         return await self._request(workbench.QUEUE, printer_id=pid)
+
+    async def set_slot_profile(self, pid, payload):
+        if self.profile != "slicer" or not hardware.identifier(pid):
+            raise ValueError
+        await self._request(ORDER, payload={"printer_id": int(pid), "order_id": 1211, "data": payload})
 
     async def preference(self, pid, order, data=None):
         if (self.profile != "slicer" or not hardware.identifier(pid)

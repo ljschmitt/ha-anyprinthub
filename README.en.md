@@ -137,6 +137,12 @@ For notifications, trigger on an off-to-on transition of Print finished, Print c
 
 ### Filament spools
 
+On Kobra X, admins can tap an occupied slot with complete profile data to see its linked spool, remaining weight, recorded usage and price per kilogram. **Spool & balance** opens the local inventory. **ACE bay controls** opens the existing ACE actions.
+
+Preview manufacturer, material and color on manually editable spools. The local selection follows the AnycubicSlicerNext Kobra X 0.4 mm profiles. Generic is available for PETG. Choose a custom color, a gradient of two to four colors or transparent filament. Temperature references apply only to matching profiles with a 0.4 mm hardened steel nozzle. They never change the print temperature or G-code.
+
+**Kobra X – Edit material profiles on the printer** is off by default in MQTT options. This permission covers the new profile editor. Saving requires an idle printer, admin and device access, MQTT, fresh slot data and confirmation. Unknown or read-only profiles stay locked. Check the local spool assignment after a change.
+
 The card groups spools by holder and ACE. Each spool shows its slot number, reported color and material. **Fed** marks the bay reported by the individual unit. This alone cannot confirm which filament the printer is using. A dashed circle labeled **Empty** indicates an empty bay. **Unknown** indicates missing or ambiguous data.
 
 | Configuration | Internal rack | ACE 1 | ACE 2 |
@@ -198,7 +204,7 @@ For bed temperature use `anyprinthub.change_print_target_hotbed_temperature` wit
 
 ### ACE controls
 
-Tap **Dry**, **Refill** or an occupied ACE spool. Check the printer, unit, display slot and local bay before confirming. The internal rack, external holder and reserved Kobra X inlet are display-only.
+Tap **Dry**, **Refill** or an occupied ACE spool. Check the printer, unit, display slot and local bay before confirming. The Kobra X profile editor supports occupied internal bays 1–3 and bay 4 without an ACE. The reserved ACE inlet and standalone external holder remain display-only.
 
 - **Dry** accepts 40–55 °C and 30–720 minutes in this alpha. Check the manufacturer limits for every spool in the unit. HA administrators can select and save four account-wide presets. Saving a preset never starts drying. **Stop drying** affects the selected unit only.
 - **Refill** shows the last reported setting per unit. Check for compatible replacement spools before enabling it.
@@ -225,6 +231,10 @@ The **Filament low** problem sensor turns on when an assigned spool reaches or f
 For a shortage the card suggests a spool of the same material with enough stock for the whole slot requirement, preferring matching colors. Choose another loaded slot to review the mapping again. Fit and assign a spare from stock first. Suggestions never change spools or start prints automatically.
 
 ### Files and print preparation
+
+When the file specifies colors, the card suggests spools based on material, color distance and known stock. Review, clear or change any selection. Different colors receive separate suggestions. Known variants in the same family, such as PLA High Speed for PLA, require an additional profile check and explicit approval. PETG for PLA and unrelated materials are blocked. Automation actions do not accept material substitutions.
+
+Print checks compare nozzle diameter and build plate with unambiguous file metadata. Conflicts prevent starting. Check missing information manually. The final review includes material demand and stock. Selecting spools does not change sliced print parameters.
 
 Open **Files** on the target printer's card as an HA administrator. Cloud storage and files belong to the entire account. Search and sorting apply to loaded files. Load more pages as needed. HA fetches previews without sharing the cloud session with the browser. Listings remain available in memory for up to ten minutes per connection and device.
 

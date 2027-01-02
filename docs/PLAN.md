@@ -52,6 +52,8 @@ Die Card lädt Konto, Dateien und Vorschauen bei Bedarf. Ordnerbefehle erfordern
 
 ## Lokale Spulenverwaltung
 
+Der Kobra X erhält eine gemeinsame Ansicht für interne und ACE-Spulen, Profilvorschau und lokale Bestandsdaten. Die Druckvorprüfung kombiniert Materialfamilien, Farbvorschläge, Düsendurchmesser, Plattentyp und Vorrat. Echte Profiländerungen und Drucke mit abweichenden Varianten sind separat abzunehmen.
+
 Stabile Rollen-IDs, manuelle Zuordnung, Korrekturen und Kosten werden pro Konto in SQLite gespeichert. Tages- und Monatsgrenzen verwenden HA-Ortszeit. Verbrauch nur für beobachtete, eindeutig zugeordnete Abschlüsse buchen. Reale Chip-Erkennung und Verbrauch über einen vollständigen Druck bleiben Abnahmeaufgaben.
 
 ## Druckassistent

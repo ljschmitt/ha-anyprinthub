@@ -188,9 +188,11 @@ async def test_package_progress_retry_and_separate_mqtt_choice(hass, app):
         form = await flow.async_configure(fid, {"printers": ["1"]})
         assert form["data_schema"]({}) == {
             "download_package": False, "consent": False, "print_only": False, "query_lights": False,
-            "allow_preferences": False,
+            "allow_preferences": False, "allow_material_profiles": False,
             **{"query_" + key: False for key in config_flow.QUERIES},
         }
+        denied = await flow.async_configure(fid, {"allow_material_profiles": True})
+        assert denied["errors"] == {"base": "mqtt_consent_required"}
         denied = await flow.async_configure(fid, {"allow_preferences": True})
         assert denied["errors"] == {"base": "mqtt_consent_required"}
         denied = await flow.async_configure(fid, {"query_lights": True})
@@ -1913,6 +1915,96 @@ async def test_history_import_multiple_pages_and_local_paging(hass, app):
         await history.sync()
         assert (await history.read(pid, 1))["saved"] == 53
         await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_kobra_x_slot_profiles_follow_physical_inlet(hass, app, hass_ws_client):
+    from custom_components.anyprinthub import materials
+    entry = fixture_entry(hass)
+    pid, other = entry.data["printers"]
+    hass.config_entries.async_update_entry(entry, options={"mqtt_consent": CONSENT_VERSION,
+                                                           "allow_material_profiles": True})
+    slots = [{"index": n, "status": 5, "color": [1, 2, 3], "type": "PLA", "brand_name": "anycubic",
+              "color_group": [[1, 2, 3, 255]], "icon_type": 0, "edit_status": 1} for n in range(4)]
+    slots[1]["edit_status"] = 0
+    slots[2]["status"] = 4
+    rack = {"id": -1, "loaded_slot": -1, "slots": slots}
+    ace = {"id": 0, "status": 1, "slots": [dict(slots[0])]}
+    boxes = [rack, ace]
+    row = {"device_status": 1, "machine_type": 20030, "key": "fixture", "is_printing": 1, "multi_color_box": boxes}
+    writes = []
+
+    async def command(target, data):
+        assert target == pid
+        box, = data["multi_color_box"]
+        item, = box["slots"]
+        writes.append((box["id"], item["index"]))
+        assert box["id"] == -1
+        slots[item["index"]].update(item)
+
+    def home(*args):
+        return {"heads": 1, "_slots": materials.shelf({"material_shelves": {"multi_color_box": boxes}})}
+
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value={pid: row}),
+        patch.object(Cloud, "info", return_value={"version": {"firmware_version": "1.0"}}),
+        patch.object(Cloud, "hardware", return_value={}),
+        patch.object(Cloud, "project_page", return_value=[]),
+        patch.object(Cloud, "projects", return_value={}),
+        patch.object(Cloud, "overview", side_effect=home),
+        patch.object(Cloud, "set_slot_profile", side_effect=command),
+        patch.object(runtime, "valid_cache", return_value=b"synthetic"),
+        patch.object(runtime, "Broker") as broker,
+    ):
+        broker.return_value.routes = {("20030", "fixture"): pid}
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        rt = entry.runtime_data
+        rt._mqtt_event("ready")
+        await hass.async_block_till_done()
+        entity = er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_{pid}_printer_status")
+        client = await hass_ws_client(hass)
+        seq = 0
+
+        async def ws(slot, success=True, **extra):
+            nonlocal seq
+            seq += 1
+            await client.send_json({"id": seq, "type": "anyprinthub/preferences", "group": "slot",
+                                    "entity_id": entity, "action": "apply" if extra else "read",
+                                    "box": -1, "slot": slot, **extra})
+            result = await client.receive_json()
+            assert result["success"] is success, result
+            return result.get("result")
+
+        async def refresh():
+            rt._confirm(pid)
+            await rt._sync_account()
+            rt._notify()
+            await hass.async_block_till_done()
+
+        gradient = {"brand": "anycubic", "material": "PLA High Speed", "icon": 1,
+                    "colors": [[0, 0, 0, 255], [255, 255, 255, 255]]}
+        assert "revision" in await ws(1)
+        assert (await ws(2))["reason"] == "readonly"
+        await ws(3, False)
+        await ws(4, False)
+        slots[2]["status"] = 5
+        await refresh()
+        token = (await ws(3))["revision"]
+        assert (await ws(3, revision=token, confirmed=True, profile=gradient))["verified"]
+        await ws(3, False, revision=token, confirmed=True, profile=gradient)
+        boxes.remove(ace)
+        await refresh()
+        token = (await ws(4))["revision"]
+        boxes.append(ace)
+        await ws(4, False, revision=token, confirmed=True, profile=gradient)
+        assert writes == [(-1, 2)]
+        boxes.remove(ace)
+        await refresh()
+        token = (await ws(4))["revision"]
+        clear = dict(gradient, icon=0, colors=[[255, 255, 255, 0]])
+        assert (await ws(4, revision=token, confirmed=True, profile=clear))["verified"]
+        assert writes == [(-1, 2), (-1, 3)]
+        assert await hass.config_entries.async_unload(entry.entry_id)
 
 
 async def test_ace_permissions_presets_dual_box_and_changed_state(hass, app, hass_ws_client):

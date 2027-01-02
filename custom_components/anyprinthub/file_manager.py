@@ -7,7 +7,7 @@ import secrets
 import sqlite3
 import time
 
-from . import archive, files
+from . import archive, files, materials
 from .cloud import CloudError
 from .image import load_picture
 from .transfer import Transfer
@@ -454,6 +454,7 @@ class FileManager:
             for slot in slots:
                 slot.update(self.rt.rolls.level(pid, slot["slot"]))
             detail = dict(public(item), **{**view, "slots": slots})
+            detail["suggestions"] = materials.suggestions(item["paints"], slots)
             if b.source == "cloud":
                 detail["file_id"] = item["_id"]
             return detail
@@ -461,7 +462,8 @@ class FileManager:
             raise ValueError
         view = b.selected[1]
         chosen, options = msg["slots"], msg["options"]
-        order = files.start_order(pid, b.source, b.path, item, view, chosen, options)
+        order = files.start_order(pid, b.source, b.path, item, view, chosen, options,
+                                  variants=msg.get("variants") is True)
         quote, evidence = rt.rolls.estimate(pid, item, chosen)
         b.review = None if quote["shortage"] else (token(), time.monotonic() + 60, item, view, order, chosen, evidence)
         return dict(ticket=b.review[0] if b.review else None, estimate=quote, model=view["model"], name=item["name"], path=b.path,

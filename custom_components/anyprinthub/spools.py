@@ -199,7 +199,7 @@ def _group(values, box, start, reserved):
             "ams_index": mapping if occupied else None,
             "slot": number, "display_slot": number, "reserved_by_ace": feed,
             "status": status, "spool_loaded": occupied,
-            "editable": box >= 0 and occupied is True and item.editable,
+            "editable": occupied is True and item.editable,
             "fed": occupied is True and loaded == index,
             "material_type": item.material if occupied else None,
             "color": list(item.color) if occupied and item.color else None,

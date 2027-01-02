@@ -3,7 +3,8 @@ import asyncio
 import time
 from uuid import uuid4
 
-from . import cooldowns, guide, hardware
+from . import cooldowns, guide, hardware, materials, spools
+from .models import KOBRA_X
 from .parts import require
 from .workbench import flag, number, obj, volume
 
@@ -121,6 +122,9 @@ class Preferences:
             result["queue"] = True
         if rt.profile(pid).model.technology != "fdm":
             return result
+        if profiles := home.get("_slots"):
+            result["slot_profiles"] = {f"{box}/{slot}": {k: item[k] for k in ("color", "colors", "icon", "material")}
+                                       for (box, slot), item in profiles.items()}
         if "fod_support" in home.get("features", []):
             result["ai_available"] = True
         if ASSIST.keys() & home.get("_assist", (0, {}))[1].keys():
@@ -144,15 +148,19 @@ class Preferences:
         if group == "queue":
             require(summary.get("queue"))
             return route["key"], model
-        require(group in ("ai", "assist", "flush")
-                and ("flush" in summary if group == "flush" else summary.get(group + "_available")))
+        if group == "slot":
+            require(summary.get("slot_profiles"))
+        else:
+            require(group in ("ai", "assist", "flush")
+                    and ("flush" in summary if group == "flush" else summary.get(group + "_available")))
         if group == "ai":
             require(rt.mqtt_status == "ready" and rt.broker and pid in rt.broker.routes.values())
         firmware = home.get("firmware", {}).get("printer", {}).get("current")
         busy = pid in rt._busy
         task = rt.jobs.get(pid, {}) if busy else {}
         state = getattr(current.get("job_state"), "value", None)
-        ready = bool(rt.entry.options.get("allow_preferences") is True and rt.mqtt_enabled
+        option = "allow_material_profiles" if group == "slot" else "allow_preferences"
+        ready = bool(rt.entry.options.get(option) is True and rt.mqtt_enabled
                      and rt.mqtt_status == "ready" and rt.broker and pid in rt.broker.routes.values()
                      and firmware and rt._pending_commands.get(pid, 0) <= time.monotonic()
                      and not any(k.startswith("wb_ota_") and v.value not in ("done", "version:" + firmware)
@@ -197,6 +205,62 @@ class Preferences:
         self.rt._confirm(pid)
         await self.rt._sync_account()
 
+    def slot_snapshot(self, pid, box, slot):
+        rt = self.rt
+        require(type(slot) is int and slot in range(1, 5) and type(box) is int and box in (-1, 0, 1))
+        require(box != -1 or rt.profile(pid).model.codec == KOBRA_X)
+        key = (spools.RACK, spools.PRIMARY, spools.SECONDARY)[box + 1]
+        groups = spools.inventory(rt.current(pid))
+        group = groups.get(key)
+        require(group and group["box_id"] == box and group["source"] in ("internal", "ace"))
+        item = group["spool_info"][slot - 1]
+        require(item["spool_loaded"] and not item["reserved_by_ace"])
+        profile = rt._homes.get(pid, {}).get("_slots", {}).get((box, slot))
+        require(profile and profile["material"] == item["material_type"] and profile["color"] == item["color"])
+        safe = (profile["editable"] and item["editable"] and (box == -1 or group.get("connected") is True)
+                and rt.profile(pid).model.codec == KOBRA_X and rt._ace_cloud.get(pid) == groups
+                and not rt._ace_pending.get(pid) and not rt._ace_finish.get(pid)
+                and not rt._hardware_pending.get(pid) and rt.files.ready(pid))
+        return profile, item["display_slot"], groups, safe
+
+    async def slot_request(self, pid, msg, before, valid):
+        rt = self.rt
+        box, slot = msg["box"], msg["slot"]
+        previous = self.views.pop(pid, None)
+        current = self.slot_snapshot(pid, box, slot)
+        profile, display, _, safe = current
+        if msg["action"] == "read":
+            result = {"values": profile, "profiles": materials.PROFILES}
+            if safe and before[-1]:
+                revision = uuid4().hex
+                self.views[pid] = revision, "slot", before, time.monotonic() + 90, (box, slot, current)
+                result["revision"] = revision
+            else:
+                result["reason"] = ("readonly" if not safe else "locked"
+                                    if not rt.entry.options.get("allow_material_profiles") else "busy")
+            model = rt.profile(pid).model
+            values = rt.current(pid)
+            if (model.codec == KOBRA_X and materials.diameter(getattr(values.get("nozzle_diameter"), "value", None)) == 0.4
+                    and getattr(values.get("nozzle_material"), "value", None) == "hardened_steel"):
+                result["reference"] = materials.REFERENCE
+            result["roll"] = await rt.rolls.summary(pid, display)
+            require(valid() and current == self.slot_snapshot(pid, box, slot))
+            return result
+        require(msg.get("confirmed") is True and previous and safe and before[-1]
+                and previous[:3] == (msg.get("revision"), "slot", before)
+                and previous[3] > time.monotonic() and previous[4] == (box, slot, current))
+        requested = msg["profile"]
+        payload = materials.selection(box, slot, requested)
+        require(any(profile[k] != v for k, v in requested.items()))
+        await self.refresh(pid, "slot")
+        require(valid() and current == self.slot_snapshot(pid, box, slot) and previous[3] > time.monotonic())
+        rt._confirm(pid)
+        await rt.api.set_slot_profile(pid, payload)
+        await self.refresh(pid, "slot")
+        require(valid())
+        actual, number, _, _ = self.slot_snapshot(pid, box, slot)
+        return {"verified": display == number and all(actual[k] == v for k, v in requested.items())}
+
     async def request(self, pid, authorized, msg):
         rt, group = self.rt, msg["group"]
         require(not rt._lock.locked())
@@ -206,6 +270,8 @@ class Preferences:
             def valid():
                 return self.context(pid, group, authorized) == before
 
+            if group == "slot":
+                return await self.slot_request(pid, msg, before, valid)
             if group == "queue":
                 require(msg["action"] == "read")
                 result = queue_view(await rt.api.queue(pid), pid)

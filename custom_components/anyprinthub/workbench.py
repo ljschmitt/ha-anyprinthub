@@ -56,7 +56,10 @@ def overview(data, pid, row):
             or str(device.get("model_id")) != str(row.get("machine_type"))):
         return {}
     from .guide import assistant
+    from .materials import shelf
     result = {}
+    if slots := shelf(device):
+        result["_slots"] = slots
     if flags := assistant(device):
         result["assist"] = flags
     project = obj(device.get("project"))

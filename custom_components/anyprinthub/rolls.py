@@ -7,7 +7,7 @@ import secrets
 import sqlite3
 import time
 
-from . import archive, files, spools
+from . import archive, files, materials, spools
 
 ACTIONS = ("list", "create", "edit", "assign", "detach", "consume", "archive", "restore")
 MAX_ROLLS = 500
@@ -211,7 +211,9 @@ def allocation(rolls, scope, machine, plan):
             return {}
         slot = matches[0]
         rid = locate(rolls, scope, slot)
-        if (not rid or not paint["material"] or paint["material"].casefold() != rolls[rid]["material"].casefold()
+        if (not rid or not paint["material"]
+                or materials.match(paint["material"], rolls[rid]["material"]) not in
+                (("exact", "variant") if plan else ("exact",))
                 or plan and (rid != plan["slots"][i]["roll"] or paint["index"] != plan["slots"][i]["index"])):
             return {}
         entries[rid] = round(entries.get(rid, 0) + paint["grams"], 3)
@@ -299,6 +301,12 @@ def update(path, account, machines, date, scope=None, msg=None, plan=None):
         return state, statistics(db, account, date), archive.fingerprint(state, evidence)
 
 
+def usage(path, account, rid):
+    with archive._database(path) as db:
+        return db.execute("SELECT COALESCE(SUM(grams),0) FROM spool_usage WHERE account=? AND roll=?",
+                          (account, rid)).fetchone()[0]
+
+
 class Inventory:
     """No cloud requests. Only use data already accepted by the runtime and history."""
 
@@ -332,6 +340,19 @@ class Inventory:
                                    busy=pid in rt._busy, paints=paints, printing=str(row.get("print_status")) == "1",
                                    file=archive.fingerprint("gcode", row.get("gcode_id")))
         return machines
+
+    async def summary(self, pid, number):
+        slot = slot_data(self.rt.current(pid)).get(number)
+        rid = locate(self.rolls, self.rt.history.scopes[pid], slot) if slot and not self.error else None
+        if not rid:
+            return None
+        roll = self.rolls[rid]
+        try:
+            used = await self.rt.history._db(usage, self.account, rid)
+        except (OSError, sqlite3.Error):
+            used = None
+        return dict(remaining=roll["remaining"], estimated=roll["estimated"], capacity=roll["capacity"],
+                    price=roll["price"], used=used)
 
     def level(self, pid, number):
         s = slot_data(self.rt.current(pid)).get(number)

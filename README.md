@@ -139,6 +139,12 @@ Für Benachrichtigungen auf den Wechsel von **Aus** zu **Ein** bei Druck abgesch
 
 ### Filamentspulen
 
+Am Kobra X öffnet ein Tipp auf eine belegte Spule mit vollständigen Profildaten die Fachansicht für Administratoren. Bei verknüpften Rollen siehst du die verbleibende Menge, den gebuchten Verbrauch und den Preis je Kilogramm. Unter **Rolle & Restmenge** änderst du deinen lokalen Bestand. **ACE-Fach bedienen** führt zu den bisherigen ACE-Aktionen.
+
+Für manuell bearbeitbare Profile gibt es eine Vorschau mit Hersteller, Material und Farbe. Die lokale Auswahl orientiert sich an den Kobra-X-Profilen für 0,4 mm in AnycubicSlicerNext. Generic ist für PETG verfügbar. Wähle eine eigene Farbe, einen Verlauf mit zwei bis vier Farben oder transparentes Filament. Temperaturhinweise gelten nur für das passende Profil mit gehärteter 0,4-mm-Düse. Sie ändern weder Drucktemperatur noch G-Code.
+
+**Kobra X – Materialprofile am Drucker ändern** ist in den MQTT-Optionen standardmäßig aus. Diese Freigabe betrifft den neuen Profileditor. Zum Speichern im Leerlauf sind Administratorrechte, Gerätezugriff, MQTT, eine aktuelle Belegung und eine Bestätigung erforderlich. Ein unbekanntes oder schreibgeschütztes Profil bleibt gesperrt. Prüfe nach einem Wechsel, ob die lokale Rolle noch zum Fach passt.
+
 Die Card gruppiert Spulen nach Halter und ACE. Jede Spule zeigt Slotnummer, gemeldete Farbe und Material. **Eingezogen** markiert das von der jeweiligen Box gemeldete Fach. Ob dieses Filament gerade gedruckt wird, lässt sich daraus allein nicht ablesen. Ein gestrichelter Kreis mit **Leer** steht für ein leeres Fach, **Unbekannt** für fehlende oder unklare Daten.
 
 | Konfiguration | Interner Halter | ACE 1 | ACE 2 |
@@ -200,7 +206,7 @@ Für die Betttemperatur verwendest du stattdessen `anyprinthub.change_print_targ
 
 ### ACE bedienen
 
-Tippe auf **Trocknen**, auf **Nachfüllen** oder auf eine belegte ACE-Spule. Die Card zeigt Drucker und Box sowie bei Spulen die sichtbare Slotnummer und das Fach in der Box. Erst die Bestätigung löst eine Aktion aus. Interne und externe Halter sowie der ACE-Zulauf am Kobra X bleiben reine Anzeigen.
+Tippe auf **Trocknen**, auf **Nachfüllen** oder auf eine belegte ACE-Spule. Die Card zeigt Drucker und Box sowie bei Spulen die sichtbare Slotnummer und das Fach in der Box. Erst die Bestätigung löst eine Aktion aus. Am Kobra X sind die belegten internen Fächer 1–3 und ohne ACE auch Fach 4 für den Profileditor vorgesehen. Der ACE-Zulauf und externe Einzelhalter bleiben reine Anzeigen.
 
 - **Trocknen** erlaubt in der Alpha 40–55 °C und 30–720 Minuten. Prüfe die Herstellerangaben aller eingelegten Spulen. Als HA-Administrator kannst du eine der vier Vorgaben auswählen und für das gesamte Konto speichern. Das Speichern startet keine Trocknung. **Stoppen** betrifft nur die gewählte Box.
 - **Nachfüllen** zeigt die gemeldete Einstellung jeder Box. Prüfe vor dem Einschalten, welche Spulen als Ersatz geeignet sind.
@@ -227,6 +233,10 @@ Der Problemsensor **Filament knapp** meldet, wenn eine zugeordnete Rolle ihre Wa
 Bei zu wenig Material schlägt die Card eine Rolle mit dem gleichen Material und ausreichendem Restgewicht für den gesamten Bedarf des Slots vor. Passende Farben werden bevorzugt. Eine andere belegte Position kann zur erneuten Prüfung übernommen werden. Eine Rolle aus dem Bestand zuerst einsetzen und zuordnen. Der Vorschlag löst keinen Wechsel oder Druckstart aus.
 
 ### Dateien und Druckvorbereitung
+
+Bei vorhandener Farbliste schlägt die Card anhand von Material, Farbähnlichkeit und bekanntem Restgewicht Spulen vor. Du kannst jede Auswahl ändern oder leeren. Verschiedene Farben erhalten getrennte Vorschläge. Eine abweichende Variante derselben unterstützten Familie wie PLA High Speed für PLA erfordert eine zusätzliche Bestätigung. Prüfe vorher das geslicte Profil. Für PETG statt PLA oder eine unbekannte Materialkombination gibt es keine Freigabe. Automationsaktionen akzeptieren keine abweichenden Varianten.
+
+Die Druckvorprüfung vergleicht gemeldeten Düsendurchmesser und Druckplattentyp mit eindeutigen Dateiangaben. Widersprüche sperren den Start. Fehlende Angaben sind manuell zu prüfen. Die Zusammenfassung zeigt auch den Materialbedarf und den Bestand. Die Auswahl verändert keine Druckparameter.
 
 Öffne **Dateien** als HA-Administrator in der Card des gewünschten Druckers. Die Cloud-Bibliothek gehört zum gesamten Konto. Suche und Sortierung gelten für geladene Dateien. Lade weitere Seiten bei Bedarf. HA lädt Vorschaubilder ohne Weitergabe der Cloud-Sitzung an den Browser. Die Dateiliste bleibt je Verbindung und Gerät maximal zehn Minuten im Arbeitsspeicher verfügbar.
 

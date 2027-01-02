@@ -136,6 +136,7 @@ class CertificateStep:
     _print_only = False
     _query_lights = False
     _saved = None
+    _material_profiles = False
     _preferences = False
     _queries = ()
 
@@ -144,9 +145,11 @@ class CertificateStep:
         if user_input is not None:
             self._print_only = user_input.get("print_only") is True
             self._query_lights = user_input.get("query_lights") is True
+            self._material_profiles = user_input.get("allow_material_profiles") is True
             self._preferences = user_input.get("allow_preferences") is True
             self._queries = tuple(k for k in QUERIES if user_input.get("query_" + k) is True)
-            if (self._print_only or self._query_lights or self._queries or self._preferences) and user_input.get("consent") is not True:
+            if (self._print_only or self._query_lights or self._queries or self._preferences
+                    or self._material_profiles) and user_input.get("consent") is not True:
                 return self._mqtt_form({"base": "mqtt_consent_required"})
             if user_input.get("download_package") is True:
                 self._ca_enable_mqtt = user_input.get("consent") is True
@@ -172,6 +175,10 @@ class CertificateStep:
     def _mqtt_options(self, consent, previous=None):
         options = dict(previous or {})
         options["mqtt_consent"] = consent
+        if consent and self._material_profiles:
+            options["allow_material_profiles"] = True
+        else:
+            options.pop("allow_material_profiles", None)
         if consent and self._preferences:
             options["allow_preferences"] = True
         else:
@@ -201,6 +208,7 @@ class CertificateStep:
                 vol.Required("print_only", default=saved.get("print_only") is True): bool,
                 vol.Required("query_lights", default=saved.get("query_lights") is True): bool,
                 **{vol.Required("query_" + k, default=saved.get("query_" + k) is True): bool for k in QUERIES},
+                vol.Required("allow_material_profiles", default=saved.get("allow_material_profiles") is True): bool,
                 vol.Required("allow_preferences", default=saved.get("allow_preferences") is True): bool,
             }),
             errors=errors,

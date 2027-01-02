@@ -6,7 +6,7 @@ import json
 import re
 import zlib
 
-from . import files, spools
+from . import files, materials, spools
 from .models import LABELS
 
 MIB = 1024 * 1024
@@ -139,7 +139,7 @@ def analyze(fp, name, size, model):
     for line in sample.splitlines():
         if line.startswith(b";") and len(line) <= 16384 and (m := FIELD.match(line.decode("utf8", "replace"))):
             key = re.sub("[^a-z0-9]+", "_", m[1].lower()).strip("_")
-            if key.startswith(("filament_", "estimated_", "paint_", "printer_", "print_time", "model_printing", "time", "total_filament")):
+            if key.startswith(("filament_", "estimated_", "paint_", "printer_", "nozzle_diameter", "curr_bed_type", "build_plate_type", "print_time", "model_printing", "time", "total_filament")):
                 values[key] = m[2].strip()
     raw = values.get("printer_model") or values.get("printer_settings_id")
     target = _printer(raw) if raw else None
@@ -155,4 +155,4 @@ def analyze(fp, name, size, model):
     except (ValueError, RecursionError, TypeError):
         paints, grams, meters, reason = [], None, None, "metadata"
     return dict(name=name, size=size, folder=False, paints=paints, grams=grams, meters=meters,
-                seconds=_seconds(values), reason=reason, target=target, _image=_picture(sample))
+                _requirements=materials.requirements(values), seconds=_seconds(values), reason=reason, target=target, _image=_picture(sample))

@@ -416,6 +416,40 @@ def main():
         assert "RGB 255, 255, 240" in first.locator(".fed").get_attribute("aria-label")
         assert trays.last.locator(".unknown").count() == 1
         assert not trays.locator("button,img").count()
+        modal = page.locator("dialog")
+        page.evaluate("""() => {
+          window.profileCalls=[];
+          const slots=[1,2,3,4].map(n=>({display_slot:n,local_slot:n,spool_loaded:true,
+            color:[12,20,30],material_type:"PLA",box_id:-1}));
+          const values={material:"PLA",brand:"anycubic",colors:[[12,20,30,255]],color:[12,20,30],icon:0};
+          display("de","online",{device_profile:{model:"Kobra X",technology:"fdm"},
+            workbench:{slot_profiles:{"-1/3":values,"-1/4":values}},
+            filament:{material_rack_spools:{source:"internal",box_id:-1,spool_info:slots}}});
+          card.hass={...card.source,user:{is_admin:true},callWS:async data=>{
+            profileCalls.push(data);
+            if(data.action==="apply")return {verified:true};
+            return {values,profiles:{anycubic:["PLA","PLA High Speed"],generic:["PETG"]},reference:{"PLA High Speed":220},
+                revision:data.slot===3?"demo":null,reason:"locked",roll:{remaining:532,price:18,used:40,capacity:750}};
+          }};
+        }""")
+        trays.first.locator('[data-ace="0-3"]').click()
+        modal.locator(".materialForm select").first.wait_for()
+        assert "532 g" in modal.inner_text() and "40 g" in modal.inner_text()
+        modal.locator("select").nth(1).select_option("PLA High Speed")
+        assert "220 °C" in modal.inner_text()
+        modal.locator("select").nth(2).select_option("gradient")
+        modal.locator(".tintList input[type=text]").last.fill("#0077aa")
+        assert modal.locator(".view").evaluate("el=>el.scrollWidth<=el.clientWidth")
+        modal.locator("button.primary").click()
+        assert page.evaluate("profileCalls.length===1")
+        modal.locator("button.primary").click()
+        assert page.evaluate("profileCalls[1].box===-1 && profileCalls[1].slot===3 && profileCalls[1].profile.colors[1][2]===170")
+        page.keyboard.press("Escape")
+        trays.first.locator('[data-ace="0-4"]').click()
+        modal.locator("select").last.select_option("clear")
+        assert "Vorschau" in modal.inner_text() and not modal.locator("button.primary").count()
+        assert modal.locator(".view").evaluate("el=>el.scrollWidth<=el.clientWidth")
+        page.keyboard.press("Escape")
         page.evaluate("""() => {
           Object.assign(inventory.ace_spools,{source:"ace",box_id:0,auto_feed:false});
           Object.assign(inventory.secondary_ace_spools,{source:"ace",box_id:1,auto_feed:true});
@@ -861,7 +895,9 @@ def main():
             if(m.action==="preview") return {};
             if(m.action==="detail") return {...item,file_id:12,model:"Kobra X",mapped:true,seconds:5490,grams:26.3,
               dimensions:[58,58,27],material:"PLA",paints:[{material:"PLA",color:[25,178,180],grams:26.3}],
-              slots:[slot(1,[25,178,180]),slot(2,[239,171,56]),slot(4,[90,122,244]),slot(5,[215,87,120])],
+              checks:{nozzle:{current:0.4,expected:0.4,state:"match"},plate:{current:"low_temperature_plate",state:"unknown"}},
+              suggestions:[5],slots:[slot(1,[25,178,180]),{...slot(2,[239,171,56]),material:"PETG",matches:["blocked"]},
+                slot(4,[90,122,244]),{...slot(5,[215,87,120]),material:"PLA High Speed",matches:["variant"]}],
               options:["auto_leveling","flow_calibration","vibration_compensation","camera_timelapse"]};
             if(m.action==="review" && m.slots[0]===1) return {...item,model:"Kobra X",source:"cloud",slots:m.slots,
               options:m.options,estimate:{shortage:true,grams:26.3,rows:[{slot:1,material:"PLA",after:-5,grams:26.3,
@@ -885,6 +921,14 @@ def main():
         modal.locator(".fileRow").first.click()
         modal.locator(".spoolChoice button").first.wait_for()
         assert "Cloud-Datei-ID 12" in modal.inner_text()
+        assert modal.locator(".spoolChoice button").nth(1).is_disabled()
+        assert modal.locator(".spoolChoice button").last.get_attribute("aria-pressed") == "true"
+        assert "Druckvorprüfung" in modal.inner_text() and "Profil prüfen" in modal.inner_text()
+        assert modal.locator(".view").evaluate("el=>el.scrollWidth<=el.clientWidth")
+        modal.locator(".variantNote input").check()
+        assert not modal.locator("button.primary").is_disabled()
+        modal.locator(".autoMap button").click()
+        assert modal.locator("button.primary").is_disabled()
         assert modal.locator("button.primary").is_disabled()
         modal.locator(".spoolChoice button").first.click()
         modal.locator("button.primary").click()

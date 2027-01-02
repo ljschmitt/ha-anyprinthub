@@ -353,6 +353,57 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(rows[2]["reason"], "format")
             self.assertIsNone(files.directory_report(dict(body, code=400)))
 
+    def test_slicer_preflight_and_color_mapping(self):
+        from custom_components.anyprinthub import files, materials, spools
+        from custom_components.anyprinthub.capabilities import Profile
+        from custom_components.anyprinthub.models import Model
+        from custom_components.anyprinthub.snapshot import Reading
+        profile = Profile(Model("20030", "Kobra X", "fdm"))
+        raw = {"id": 8, "gcode_id": 9, "old_filename": "Sample.gcode", "printer_names": ["Kobra X 0.4 nozzle"],
+               "slice_param": {"curr_bed_type": "Textured PEI Plate", "paint_infos": [
+                   {"paint_index": n, "material_type": "PLA", "paint_color": color, "filament_used": 10}
+                   for n, color in enumerate([[255, 255, 255], [42, 42, 42], [20, 200, 40]])]}}
+        item = files.cloud_item(raw, 1, profile.model)
+        values = {"spool:x": True, "spool:-1:0": spools.Slot(5, "PETG", (42, 42, 42), None),
+                  "spool:-1:1": spools.Slot(5, "PLA", (255, 255, 255), None),
+                  "spool:0:0": spools.Slot(5, "PLA High Speed", (48, 48, 48), None),
+                  "spool:0:2": spools.Slot(5, "PLA High Speed", (20, 190, 50), None),
+                  "nozzle_diameter": Reading("0.4"), "build_plate_type": Reading("textured_pei_plate")}
+        view = files.preparation(profile, values, item)
+        self.assertTrue(all(c["state"] == "match" for c in view["checks"].values()))
+        chosen = materials.suggestions(item["paints"], view["slots"])
+        self.assertEqual(chosen, [2, 4, 6])
+        with self.assertRaises(ValueError):
+            files.start_order("1", "cloud", "/", item, view, chosen, {})
+        with self.assertRaises(ValueError):
+            files.start_order("1", "cloud", "/", item, view, [2, 1, 6], {}, variants=True)
+        sent = files.start_order("1", "cloud", "/", item, view, chosen, {}, variants=True)
+        self.assertEqual([x["ams_index"] for x in sent["ams_info"]["ams_box_mapping"]], [-3, 0, 2])
+        self.assertEqual([x["material_type"] for x in sent["ams_info"]["ams_box_mapping"]], ["PLA"] * 3)
+        view["slots"][-1]["remaining_g"] = 1
+        self.assertIsNone(materials.suggestions(item["paints"], view["slots"])[-1])
+        for key, new in (("nozzle_diameter", "0.6"), ("build_plate_type", "low_temperature_plate")):
+            conflict = files.preparation(profile, {**values, key: Reading(new)}, item)
+            self.assertEqual(conflict["reason"], "hardware")
+        for material in ("PLA-CF", "PLA Wood", "PLA+ unknown", "PETG", "ABS"):
+            self.assertEqual(materials.match("PLA", material), "blocked")
+        self.assertEqual(materials.match("PLA", "PLA +"), "variant")
+
+    def test_profile_wire_format_and_bounds(self):
+        from custom_components.anyprinthub import materials
+        data = {"colors": [[0, 0, 0, 0]], "icon": 0, "brand": "generic", "material": "PETG"}
+        order = materials.selection(-1, 4, data)["multi_color_box"][0]
+        self.assertEqual(order["id"], -1)
+        self.assertEqual(order["slots"][0]["index"], 3)
+        self.assertEqual(order["slots"][0]["material_name"], "Generic")
+        for wrong in ({"icon": True}, {"icon": 1}, {"colors": [[False, 1, 1, 255]]}, {"colors": [[1, 2, 3, 0]]},
+                      {"colors": [[0, 0, 256, 255]]}, {"brand": "unknown"}, {"material": "PLA"}, {"extra": True}):
+            with self.assertRaises(ValueError):
+                materials.selection(-1, 4, {**data, **wrong})
+        for box, slot in ((True, 1), (-2, 1), (0, 0), (0, 5)):
+            with self.assertRaises(ValueError):
+                materials.selection(box, slot, data)
+
     def test_file_kobra_x_mapping_start_options_and_model_conflict(self):
         from custom_components.anyprinthub import files, spools
         from custom_components.anyprinthub.capabilities import Profile
@@ -478,6 +529,16 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(CloudError):
             await self.api.control("cancel_print", "5", "9")
         self.assertEqual(self.http.request.call_count, 4)
+
+    async def test_profile_order_keeps_rack_address(self):
+        from custom_components.anyprinthub import materials
+        self.api.token = "session"
+        self.http.request.side_effect = [response({"code": 1})]
+        data = materials.selection(-1, 3, {"colors": [[0, 0, 0, 255]], "brand": "anycubic", "icon": 0, "material": "PLA"})
+        await self.api.set_slot_profile("5", data)
+        self.http.request.assert_called_once()
+        self.assertEqual(self.http.request.call_args.kwargs["json"],
+                         {"printer_id": 5, "order_id": 1211, "data": data})
 
     async def test_ace_wire_requests_are_explicit_and_never_replayed(self):
         self.api.token = "session"
