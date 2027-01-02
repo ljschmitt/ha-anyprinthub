@@ -104,12 +104,12 @@ def native_camera(browser, script, origin="https://example.test/"):
         assert "HTTPS" not in modal.inner_text() and "Apps öffnen" not in modal.inner_text()
         assert page.evaluate("!probes && !calls.length")
         play.click()
-        modal.get_by_text("Apps öffnen").wait_for()
+        modal.get_by_role("button", name="Kamera-App installieren").wait_for()
         assert "HTTPS" in modal.inner_text() and "Nabu Casa" in modal.inner_text()
-        assert modal.locator("a").get_attribute("href") == "/config/apps/available"
+        assert page.evaluate("probes===1 && !calls.length")
         page.evaluate("receiverState='stopped'")
         play.click()
-        modal.get_by_text("Starte AnyPrintHub Camera", exact=False).wait_for()
+        modal.get_by_role("button", name="Kamera-App starten").wait_for()
         page.evaluate("receiverState='ready'")
         play.click()
         modal.get_by_text("AnyPrintHub Camera bereit", exact=False).wait_for()
@@ -278,19 +278,19 @@ def native_camera(browser, script, origin="https://example.test/"):
     page.close()
 
 
-def dashboard(browser):
+def dashboard(browser, origin="https://example.test/"):
     """Serve the actual sidebar modules. Block every non-fixture request."""
     page = browser.new_page(viewport={"width": 1200, "height": 780})
     page.set_default_timeout(4000)
     errors = []
     page.on("pageerror", lambda exc: errors.append(exc.name))
     page.route("**/*", lambda route: route.abort())
-    page.route("https://example.test/", lambda r: r.fulfill(
+    page.route(origin, lambda r: r.fulfill(
         content_type="text/html", body="<!doctype html><style>html,body{margin:0;height:100%;overflow:hidden}</style>"))
     for name in ("panel.js", "anyprinthub-card.js"):
         page.route("**/"+name+"*", lambda route: route.fulfill(content_type="text/javascript",
                    path=Path("custom_components/anyprinthub") / route.request.url.split("/")[-1].split("?")[0]))
-    page.goto("https://example.test/")
+    page.goto(origin)
     for asset in ("kobra-3.webp","kobra-x.webp"):
         page.route("**/"+asset, lambda route: route.fulfill(content_type="image/webp",
                    path=Path("custom_components/anyprinthub") / route.request.url.split("/")[-1].split("?")[0]))
@@ -340,6 +340,12 @@ def dashboard(browser):
           if(m.type==="anyprinthub/files"&&m.action==="cloud") return {items:[],space:{total_bytes:100000,used_bytes:5000}};
           throw Error("Unexpected request");
         }};
+      window.probes=0;
+      source.fetchWithAuth=async (path,options)=>{
+        if(path!=="/api/anyprinthub/camera" || options.method) throw Error();
+        probes++;
+        return Response.json({state:"missing"});
+      };
       const demo=source.states["sensor.two"].attributes;
       source.states["sensor.one"].attributes.friendly_name="Anycubic Kobra 3 Combo V2 AnyPrintHub Anycubic Kobra 3 Combo V2";
       demo.friendly_name="Anycubic Kobra X AnyPrintHub Anycubic Kobra X";
@@ -385,6 +391,57 @@ def dashboard(browser):
     fit()
     page.locator(".tile .open").last.click()
     page.locator(".screen .poster").wait_for()
+    if origin.startswith("http:"):
+        assert page.evaluate("!probes && !calls.length")
+        page.locator(".cameraControls button.play").click()
+        install = page.get_by_role("button", name="Kamera-App installieren")
+        install.wait_for()
+        assert "Nabu Casa" in page.locator(".receiverHint").inner_text()
+        for width in (1300, 768, 320):
+            page.set_viewport_size({"width":width,"height":800})
+            fit()
+            assert install.evaluate("""button=>{
+              const rect=button.getBoundingClientRect(), text=document.createRange();
+              text.selectNodeContents(button.lastChild);
+              return text.getClientRects().length===1 && rect.height>=44 &&
+                button.nextElementSibling.getBoundingClientRect().top>=rect.bottom &&
+                button.parentElement.scrollWidth<=button.parentElement.clientWidth;
+            }""")
+        assert page.evaluate("probes===1 && !calls.length")
+        page.evaluate("""() => {
+          const slug="990d50b7_anyprinthub_camera", repository="990d50b7";
+          const sourceURL="https://github.com/ljschmitt/ha-anyprinthub#feature/anyprinthub-v2-migration";
+          window.bad=true;
+          let added=false, installed=false, started=false;
+          source.fetchWithAuth=async()=>Response.json({state:started?"ready":installed?"stopped":"missing"});
+          source.callWS=async m=>{
+            calls.push(m);
+            if(m.type!=="supervisor/api") throw Error();
+            if(m.endpoint==="/addons") return {addons:installed?[{slug,state:"stopped"}]:[]};
+            if(m.endpoint==="/store") return {repositories:added?[{slug:repository}]:[]};
+            if(m.endpoint==="/store/repositories" && m.data.repository===sourceURL) {added=true;return {};}
+            if(m.endpoint==="/store/repositories/"+repository && added)
+              return {slug:repository,source:bad?"https://example.invalid/other":sourceURL};
+            if(m.endpoint==="/store/addons/"+slug) return {slug,repository,available:true,installed};
+            if(m.endpoint==="/store/addons/"+slug+"/install"){installed=true;return {};}
+            if(m.endpoint==="/addons/"+slug+"/start"){started=true;return {};}
+            throw Error();
+          };
+        }""")
+        install.click()
+        page.get_by_text("Einrichtung nicht abgeschlossen", exact=False).wait_for()
+        assert page.evaluate("calls.filter(c=>c.method==='post').length===1")
+        page.evaluate("bad=false")
+        install.click()
+        page.get_by_text("AnyPrintHub Camera bereit", exact=False).wait_for()
+        assert page.evaluate("calls.every(c=>c.type==='supervisor/api')")
+        assert page.evaluate("calls.filter(c=>c.method==='post').map(c=>c.endpoint)") == [
+            "/store/repositories", "/store/addons/990d50b7_anyprinthub_camera/install",
+            "/addons/990d50b7_anyprinthub_camera/start"]
+        assert page.get_by_role("button", name="Livebild starten").is_visible()
+        assert not errors, errors
+        page.close()
+        return
     assert "Kobra X" in page.locator(".overviewBox").inner_text()
     assert page.locator(".selection select option:checked").inner_text() == "Anycubic Kobra X"
     assert page.locator(".overviewBox .identity strong").inner_text() == "Anycubic Kobra X"
@@ -1241,6 +1298,7 @@ def main():
         native_camera(browser, script)
         native_camera(browser, script, "http://example.test/")
         dashboard(browser)
+        dashboard(browser, "http://example.test/")
         browser.close()
         print("Card render, updates, offline, editor, duplicate load and narrow viewport passed")
 

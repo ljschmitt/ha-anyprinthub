@@ -1,5 +1,38 @@
 // The integration serves this module. It needs no separate resources or packages.
 const tag = "anyprinthub-card";
+// Use HA's admin-only Supervisor API. Never take a repository or app ID from printer data.
+const cameraSource = "https://github.com/ljschmitt/ha-anyprinthub#feature/anyprinthub-v2-migration";
+const cameraRepo = "990d50b7";
+const cameraApp = cameraRepo + "_anyprinthub_camera";
+let cameraSetup;
+async function setupCameraApp(hass, install, progress) {
+  if (!hass.user?.is_admin) throw Error();
+  const api = (endpoint, method="get", data={}) => hass.callWS({
+    type:"supervisor/api", endpoint, method, data, timeout:endpoint.endsWith("/install") ? 3600 : 90
+  });
+  const installed = async () => {
+    const {addons} = await api("/addons");
+    return addons.find(a=>a.slug==="local_anyprinthub_camera") || addons.find(a=>a.slug===cameraApp);
+  };
+  let app = await installed();
+  if (install && !app) {
+    const {repositories} = await api("/store");
+    if (!repositories.some(r=>r.slug===cameraRepo))
+      await api("/store/repositories","post",{repository:cameraSource});
+    const repo = await api("/store/repositories/"+cameraRepo);
+    if (repo.source!==cameraSource || repo.slug!==cameraRepo) throw Error();
+    const item = await api("/store/addons/"+cameraApp);
+    if (item.slug!==cameraApp || item.repository!==cameraRepo || !item.available || item.installed) throw Error();
+    progress("install");
+    await api("/store/addons/"+cameraApp+"/install","post");
+    app = await installed();
+    if (app?.slug!==cameraApp) throw Error();
+  }
+  if (!app) throw Error();
+  if (app.slug===cameraApp && (await api("/store/repositories/"+cameraRepo)).source!==cameraSource) throw Error();
+  progress("start");
+  if (app.state!=="started") await api("/addons/"+app.slug+"/start","post");
+}
 const sources = hass => Object.values(hass?.states ?? {}).filter(
   s => s.entity_id.startsWith("sensor.") && s.attributes.anyprinthub === true
 );
@@ -2498,45 +2531,99 @@ class AnyPrintHubCard extends HTMLElement {
     let control, timer, video, legacy = false;
     const localHTTP = location.protocol === "http:" && !window.isSecureContext &&
       ["Kobra X","Kobra 3"].includes(device.model) && typeof this.source.fetchWithAuth === "function";
-    const receiverHint = add(panel,"div");
+    const receiverHint = add(panel,"aside");
+    receiverHint.className = "receiverHint";
+    receiverHint.setAttribute("aria-live","polite");
     receiverHint.hidden = true;
     const probe = new AbortController();
     let receiver = false;
-    const detectReceiver = async () => {
-      start.disabled = true;
-      receiverHint.hidden = false;
-      receiverHint.textContent = tr("Kamera-Add-on wird geprüft …","Checking camera add-on …");
-      let state = "unavailable";
+    const activeView = () => !probe.signal.aborted && this.modal === modal;
+    const checkApp = async () => {
       try {
         const reply = await this.source.fetchWithAuth("/api/anyprinthub/camera",
           {signal:probe.signal,cache:"no-store"});
-        if (reply.ok) state = (await reply.json()).state;
-      } catch { /* No automatic camera request on discovery failure. */ }
-      if (probe.signal.aborted || this.modal !== modal) return;
+        if (reply.ok) return (await reply.json()).state;
+      } catch { /* Never start the camera after a failed check. */ }
+      return "unavailable";
+    };
+    const setup = async install => {
+      if (!activeView() || !this.source.user?.is_admin) return;
+      start.disabled = true;
+      const progress = step => {
+        if (!activeView()) return;
+        receiverHint.textContent = ({
+          source:tr("Home Assistant prüft die App-Quelle …","Home Assistant is checking the app source …"),
+          install:tr("Kamera-App wird installiert. Das kann einige Minuten dauern.","Installing the camera app. This may take several minutes."),
+          start:tr("Kamera-App wird gestartet …","Starting the camera app …")
+        })[step];
+      };
+      progress("source");
+      let failed = false;
+      try {
+        cameraSetup ??= setupCameraApp(this.source,install,progress).finally(()=>{cameraSetup=null;});
+        await cameraSetup;
+      } catch { failed = true; }
+      if (!activeView()) return;
+      let state = await checkApp();
+      for (let i=0; !failed && state!=="ready" && i<10 && activeView(); i++) {
+        await new Promise(resolve=>setTimeout(resolve,1500));
+        if (activeView()) state = await checkApp();
+      }
+      if (activeView()) showApp(state,state!=="ready");
+    };
+    const showApp = (state,failed=false) => {
       receiver = state === "ready";
       start.disabled = false;
-      receiverHint.textContent = ({
-        ready:tr("AnyPrintHub Camera bereit. Das Livebild wird im LAN über HTTP unverschlüsselt übertragen.",
-          "AnyPrintHub Camera ready. HTTP video is unencrypted on your LAN."),
-        missing:tr("Für HTTP den Ordner anyprinthub_camera nach local_apps kopieren. Dann die Apps neu laden und AnyPrintHub Camera installieren.",
-          "For HTTP, copy anyprinthub_camera to local_apps. Reload local apps and install AnyPrintHub Camera."),
-        stopped:tr("Starte AnyPrintHub Camera unter Einstellungen → Apps.",
-          "Start AnyPrintHub Camera under Settings → Apps."),
-        unsupported:tr("Ohne HA Supervisor bitte HTTPS verwenden.","Use HTTPS without HA Supervisor.")
-      })[state] || tr("Kamera-Add-on nicht bereit oder ausgelastet.","Camera add-on unavailable or busy.");
-      if (!receiver) add(receiverHint,"p",tr(
-        "Ohne App kannst du Home Assistant über deine HTTPS-Adresse öffnen, zum Beispiel über Nabu Casa. Öffne dort AnyPrintHub und starte das Livebild.",
-        "Without the app, open Home Assistant at your HTTPS address, for example via Nabu Casa. Open AnyPrintHub there and start live view."));
-      if (!receiver && state !== "unsupported") {
-        const link = add(receiverHint,"a",tr("Apps öffnen","Open apps"));
-        link.href = state === "missing" ? "/config/apps/available" : "/config/apps";
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
+      receiverHint.replaceChildren();
+      if (receiver) {
+        add(receiverHint,"b",tr("AnyPrintHub Camera bereit. Das Livebild wird im Heimnetz über HTTP unverschlüsselt übertragen.",
+          "AnyPrintHub Camera ready. HTTP video is unencrypted on your LAN."));
+        action(tr("Livebild starten","Start live view"),"play");
+        return;
       }
-      if (!receiver) {
-        action(tr("Erneut prüfen","Check again"),"refill");
-        start.onclick = () => void detectReceiver();
-      } else action(tr("Livebild starten","Start live view"),"play");
+      action(tr("Erneut prüfen","Check again"),"refill");
+      start.onclick = () => void detectReceiver();
+      const canInstall = state === "missing";
+      const stopped = state === "stopped";
+      const message = failed ? tr("Einrichtung nicht abgeschlossen. Prüfe den App-Status in Home Assistant.",
+        "Setup incomplete. Check the app status in Home Assistant.") :
+        canInstall ? tr("Livebild über HTTP einrichten","Set up HTTP live view") :
+        stopped ? tr("Die Kamera-App ist installiert und gestoppt.","The camera app is installed but stopped.") :
+        state==="unsupported" ? tr("Für das Livebild brauchst du HTTPS.","Live view requires HTTPS.") :
+        tr("Kamera-App nicht erreichbar. Prüfe den App-Status.","Camera app unavailable. Check its status.");
+      add(receiverHint,"b",message);
+      if ((canInstall || stopped) && this.source.user?.is_admin) {
+        add(receiverHint,"p",canInstall ?
+          tr("Home Assistant lädt die App aus dem AnyPrintHub-Projekt auf GitHub und startet sie. Die Kamera bleibt aus.",
+            "Home Assistant adds the AnyPrintHub repository from GitHub, installs the app and starts it. The camera stays off.") :
+          tr("Starte die App hier. Die Kamera bleibt aus.","Start the app here. The camera stays off."));
+        const button = add(receiverHint,"button",canInstall ? tr("Kamera-App installieren","Install camera app") :
+          tr("Kamera-App starten","Start camera app"));
+        button.type = "button";
+        button.className = "setupCamera";
+        button.prepend(icon(canInstall?"cube":"play"));
+        button.onclick = () => void setup(canInstall);
+      }
+      if (failed || (!canInstall && !stopped && state!=="unsupported")) {
+        const link = add(receiverHint,"a",tr("Apps öffnen","Open apps"));
+        link.href="/config/apps";
+        link.target="_blank";
+        link.rel="noopener noreferrer";
+      }
+      add(receiverHint,"p",tr("Ohne App kannst du Home Assistant über Nabu Casa oder deine HTTPS-Adresse öffnen und dort das Livebild starten.",
+        "Use HTTPS without the app. Open Home Assistant via Nabu Casa or another HTTPS address and start live view there."));
+    };
+    const detectReceiver = async () => {
+      start.disabled = true;
+      receiverHint.hidden = false;
+      receiverHint.textContent = tr("Kamera-App wird geprüft …","Checking camera app …");
+      if (cameraSetup) {
+        receiver = false;
+        void setup(false);
+        return;
+      }
+      const state = await checkApp();
+      if (activeView()) showApp(state);
     };
     const shots=add(panel,"div");
     shots.hidden=true;
@@ -3531,11 +3618,21 @@ class AnyPrintHubCard extends HTMLElement {
       dialog[data-action=native] section div { display:flex; align-items:center; gap:8px; }
       dialog[data-action=native] section div[hidden] { display:none; }
       dialog[data-action=native] section.cameraControls { margin-top:0; font-size:.88rem; }
+      .receiverHint { grid-column:1/-1; min-width:0; margin-top:12px; padding:12px 14px;
+        border-radius:12px; background:color-mix(in srgb,var(--primary-color,#1688ab) 8%,transparent); }
+      dialog[data-action=native] .cameraControls:has(.setupCamera) button.play.refill {
+        background:var(--secondary-background-color,#8882); color:var(--primary-text-color); }
+      dialog .view .receiverHint button.setupCamera { display:flex; align-items:center; justify-content:center;
+        min-height:44px; gap:8px; padding:8px 12px; margin:10px 0; border-radius:10px; font-weight:600;
+        color:white; background:#096d87; }
+      .receiverHint button.setupCamera svg { width:18px; flex:none; }
+      .receiverHint a { display:flex; width:fit-content; align-items:center; gap:8px; min-height:44px;
+        color:var(--primary-color,#1688ab); font-weight:600; }
+      .receiverHint a::after { content:"↗"; }
       :host([data-workspace=native]) dialog .view { container-type:inline-size; }
       @container(min-width:480px) {
         .cameraControls { display:grid; grid-template-columns:1fr auto; column-gap:18px; align-items:center; }
         .cameraControls p { grid-column:1; }
-        .cameraControls a { color:var(--primary-color); margin-inline-start:.5em; }
         dialog .view .cameraControls button.play { grid-area:1/2/3/3; margin-top:0; padding:0 16px; }
         .cameraControls>div:not(:first-child),.cameraControls .chooseModel { grid-column:1/-1; }
       }

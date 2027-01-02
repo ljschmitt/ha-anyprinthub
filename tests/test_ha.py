@@ -2168,8 +2168,9 @@ async def test_camera_receiver_discovery(hass):
     components = hass.config.components
     components.add("hassio")
     try:
+        store = AsyncMock()
         with patch("homeassistant.components.hassio.get_supervisor_client",
-                   return_value=SimpleNamespace(addons=addons)), patch.object(relay.aiohttp, "ClientSession") as client:
+                   return_value=SimpleNamespace(addons=addons, store=store)), patch.object(relay.aiohttp, "ClientSession") as client:
             addons.list.return_value = [SimpleNamespace(slug="untrusted_anyprinthub_camera")]
             assert await relay.discover(hass) == ("missing", None)
             addons.list.return_value = [info]
@@ -2186,6 +2187,14 @@ async def test_camera_receiver_discovery(hass):
             response.content_length = len(relay.READY)
             response.read = AsyncMock(return_value=relay.READY)
             assert await relay.discover(hass) == ("ready", f"http://{info.ip_address}:8100")
+            info.slug = relay.STORE_SLUG
+            store.repository_info.return_value = SimpleNamespace(source="https://example.invalid/other")
+            addons.addon_info.reset_mock()
+            assert await relay.discover(hass) == ("unavailable", None)
+            addons.addon_info.assert_not_called()
+            store.repository_info.return_value = SimpleNamespace(source=relay.SOURCE)
+            assert await relay.discover(hass) == ("ready", f"http://{info.ip_address}:8100")
+            store.repository_info.assert_awaited_with(relay.REPOSITORY)
             response.status = 302
             assert await relay.discover(hass) == ("unavailable", None)
     finally:

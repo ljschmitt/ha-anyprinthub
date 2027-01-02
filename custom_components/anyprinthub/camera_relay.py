@@ -13,12 +13,15 @@ from . import DOMAIN
 from .cloud import CloudError
 
 SLUG = "local_anyprinthub_camera"
+SOURCE = "https://github.com/ljschmitt/ha-anyprinthub#feature/anyprinthub-v2-migration"
+REPOSITORY = "990d50b7"
+STORE_SLUG = f"{REPOSITORY}_anyprinthub_camera"
 NETWORK = IPv4Network("172.30.32.0/23")
 READY = b"anyprinthub-agora-v1"
 
 
 async def discover(hass):
-    """Only trust the exact local app and its Supervisor-assigned internal address."""
+    """Prefer a local installation. Verify the full repository source for store apps."""
     if "hassio" not in hass.config.components:
         return "unsupported", None
     try:
@@ -28,11 +31,20 @@ async def discover(hass):
         return "unsupported", None
     try:
         async with asyncio.timeout(4):
-            addons = get_supervisor_client(hass).addons
-            if not any(item.slug == SLUG for item in await addons.list()):
+            client = get_supervisor_client(hass)
+            installed = {item.slug for item in await client.addons.list()}
+            if SLUG in installed:
+                slug = SLUG
+            elif STORE_SLUG in installed:
+                if (await client.store.repository_info(REPOSITORY)).source != SOURCE:
+                    return "unavailable", None
+                slug = STORE_SLUG
+            else:
                 return "missing", None
-            info = await addons.addon_info(SLUG)
-            if info.slug != SLUG or info.state != "started":
+            info = await client.addons.addon_info(slug)
+            if info.slug != slug:
+                return "unavailable", None
+            if info.state != "started":
                 return "stopped", None
             ip = IPv4Address(info.ip_address)
             if ip not in NETWORK or ip <= NETWORK[2] or ip == NETWORK.broadcast_address:

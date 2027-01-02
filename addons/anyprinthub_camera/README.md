@@ -4,16 +4,18 @@ Experimentelle, optionale HA-App für die Druckerkameras von Kobra 3 und Kobra X
 
 ## Einrichtung
 
-1. Die passende AnyPrintHub-Integration mit Kameraerkennung installieren. Die App ist ein separates Paket.
-2. Den Ordner `anyprinthub_camera` aus dem lokalen Quellpaket nach `local_apps` kopieren. Der [HA-Leitfaden](https://contributors.home-assistant.io/apps/first-app/) beschreibt den Zugriff auf diesen Ordner. Das Ergebnis ist `local_apps/anyprinthub_camera/config.yaml`. Ältere Systeme zeigen dafür die Freigabe `addons`.
-3. Unter **Einstellungen → Apps** die verfügbaren Apps neu laden, unter lokalen Apps **AnyPrintHub Camera** installieren und manuell starten. Der lokale Build benötigt Internet, freien Speicher und Zeit für den Compiler. Ein automatischer Start nach Neustarts lässt sich in HA separat aktivieren.
-4. Über lokales HTTP als Admin auf **Livebild starten** klicken. Fehlt die App, wird jetzt der Einrichtungshinweis angezeigt. Nach der Einrichtung **Erneut prüfen** wählen und das Livebild ausdrücklich starten. Erst **Livebild starten** fordert die Kamera beim Anbieter an. Schließen, Druckerwechsel oder ein ausgeblendeter Tab beenden die Wiedergabe. Die Erkennung selbst sendet keinen Druckerbefehl.
+1. In AnyPrintHub als Administrator über lokales HTTP beim Kobra 3 oder Kobra X **Livebild starten** wählen.
+2. Fehlt die App, **Kamera-App installieren** wählen. Home Assistant fügt die [Projektquelle](https://github.com/ljschmitt/ha-anyprinthub/tree/feature/anyprinthub-v2-migration) hinzu, baut die App auf dem HA-Gerät und startet sie. Der Build benötigt Internet, freien Speicher und einige Minuten Zeit. Bei einer gestoppten App **Kamera-App starten** wählen.
+3. Auf **AnyPrintHub Camera bereit** warten. Wenn du zwischendurch die Ansicht geschlossen hast, prüfe unter **Einstellungen → Apps** den Status. **Erneut prüfen** öffnet keine Kamera.
+4. Zum Ansehen **Livebild starten** wählen. Schließen, Druckerwechsel oder ein ausgeblendeter Tab beenden die Wiedergabe. Den automatischen App-Start nach einem Neustart kannst du in den HA-App-Einstellungen aktivieren.
+
+Eine bereits manuell unter `local_apps` installierte App hat Vorrang. Beim Entfernen der App bleibt die Projektquelle im App-Katalog, bis du sie dort entfernst.
 
 Die App hat keine eigene Weboberfläche. Ohne HA Supervisor oder bei Problemen HA über HTTPS öffnen. Die App kann unter **Einstellungen → Apps** gestoppt und entfernt werden. Andere Druckerfunktionen sind davon unabhängig.
 
 ## Datenweg und Grenzen
 
-- AnyPrintHub prüft den Eintrag `local_anyprinthub_camera` beim Supervisor und die Bereitschaft an der zugewiesenen internen Adresse. Andere App-Namen oder frei eingegebene URLs werden nicht verwendet. Kein freigegebener Hostport, kein Zugriff auf HA-Konfiguration oder Geräte. Der interne Dienst akzeptiert nur die [Gateway-Adresse von HA Core](https://github.com/home-assistant/supervisor/blob/main/supervisor/docker/homeassistant.py).
+- AnyPrintHub prüft den lokalen Eintrag `local_anyprinthub_camera` oder `990d50b7_anyprinthub_camera` mit der vollständigen Projektquelle beim Supervisor und die Bereitschaft an der zugewiesenen internen Adresse. Andere App-Namen oder frei eingegebene URLs werden nicht verwendet. Kein freigegebener Hostport, kein Zugriff auf HA-Konfiguration oder Geräte. Der interne Dienst akzeptiert nur die [Gateway-Adresse von HA Core](https://github.com/home-assistant/supervisor/blob/main/supervisor/docker/homeassistant.py).
 - Der Browser erhält für den Stream eine einmalige, zwölf Sekunden gültige Freigabe. HA prüft Adminrechte, Drucker und Ansicht erneut. Erst beim authentisierten Abruf fordert HA die Sitzung an. Die Zugangsdaten des Videokanals bleiben auf der Serverseite. Die App übergibt sie per Pipe an einen eigenen kurzlebigen Prozess. SDK-Arbeitsdaten liegen im RAM. Es gibt keine Aufzeichnung.
 - Der native Empfänger nutzt die C-Schnittstelle des Agora RTC Server SDK 4.4.33.5. Die beiden Downloads entsprechen den Linux-Paketen des [Agora-Installers 2.4.12](https://pypi.org/project/agora-python-server-sdk/2.4.12/). Der Build prüft ihre SHA-256-Werte. Die proprietären Bibliotheken sind nicht im Quellpaket enthalten. Nutzungs- und Weitergaberechte sind vor einer Veröffentlichung zu klären.
 - Unterstützt sind AES-128-GCM2 und AES-256-GCM2 mit 32 Byte Salt sowie H.264 Annex B. Bei fehlender Drucker-UID wird der erste Videopublisher gebunden. FFmpeg übernimmt das Verpacken in fragmentiertes MP4 mit `-c:v copy`. Die erste gemeldete Bildrate wird übernommen, ersatzweise 15 fps. Maximal zwei gleichzeitige Empfänger, einer je Drucker. Kein automatischer Neuversuch.
@@ -21,7 +23,7 @@ Die App hat keine eigene Weboberfläche. Ohne HA Supervisor oder bei Problemen H
 
 ## English
 
-Copy the local source package folder `anyprinthub_camera` to `local_apps`, reload available apps in **Settings → Apps**, install **AnyPrintHub Camera** and start it manually. Click **Start live view** over local HTTP as an administrator. If prompted, finish setup, select **Check again** and explicitly start live view. Only **Start live view** requests a camera session. HTTP video is unencrypted on the LAN. Use HTTPS for direct playback without this app. No physical camera has been tested.
+Over local HTTP, select **Start live view** as an administrator. Choose **Install camera app** to add the AnyPrintHub GitHub repository, build and start the app via Supervisor. This may take several minutes. Use **Start camera app** for an existing stopped app. A manually installed local copy takes priority. Only **Start live view** requests a camera session after setup. HTTP video is unencrypted on the LAN. Use HTTPS for direct playback without this app. No physical camera has been tested.
 
 ## Offline-Test
 
