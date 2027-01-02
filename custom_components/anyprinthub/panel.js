@@ -1,5 +1,5 @@
 // Home Assistant sidebar. All interactive workflows are owned by the shared card.
-import {add, filamentColor, icon, jobLabels, label, printerArt, sources} from "./anyprinthub-card.js";
+import {add, filamentColor, icon, jobLabels, label, printerArt, printerTitle, sources} from "./anyprinthub-card.js";
 
 function part(parent,kind,cls,text="") {
   const node=add(parent,kind,text);
@@ -18,8 +18,7 @@ const finite=Number.isFinite;
 const online=p=>p.state==="online";
 const running=p=>online(p) && !["finished","failed","cancelled"].includes(p.attributes.job_state) &&
   (!!p.attributes.job_state || finite(p.attributes.progress) || p.attributes.work_state==="busy");
-const title=p=>(p.attributes.friendly_name||"").replace(/^AnyPrintHub\s+/i,"")
-  .replace(/\s+(?:Druckerstatus|Printer status)$/i,"") || p.attributes.device_profile?.model || "AnyPrintHub";
+const title=p=>printerTitle(p.attributes);
 const fmt=(h,n,d=1)=>finite(n)?n.toLocaleString(h.language,{maximumFractionDigits:d}):"—";
 function loaded(p) {
   return online(p)?Object.values(p.attributes.filament||{}).flatMap(g=>g.spool_info||[])
@@ -141,6 +140,7 @@ class AnyPrintHubPanel extends HTMLElement {
       if(this.options!==signature) {
         this.options=signature;
         this.selection.replaceChildren();
+        this.selection.append(icon("cube"));
         const select=add(this.selection,"select");
         select.setAttribute("aria-label",t("Drucker auswählen","Select printer"));
         const names=list.map(title);
@@ -245,12 +245,16 @@ class AnyPrintHubPanel extends HTMLElement {
     card.hass=this.source;
     if(view) card.mountWorkspace(view);
     this.cards.push(card);
+    return card;
   }
   page(p) {
     const main=this.content,a=p.attributes,t=this.tr;
     this.aside=null;
     if(this.tab==="printer") {
-      const col=part(main,"div","column");
+      const detail=this.card(part(main,"section","detail"),p);
+      // Keep video and the animated canvas mounted across status updates.
+      const col=part(detail,"div","column");
+      col.slot="preview";
       if(this.source.user?.is_admin && online(p) && a.native_camera?.revision) {
         this.card(part(col,"section","paper"),p,"native");
       } else {
@@ -259,7 +263,6 @@ class AnyPrintHubPanel extends HTMLElement {
       const shortcuts=part(col,"div","quick paper");
       for(const [id,glyph,text] of this.tabs(p).slice(2))
         button(shortcuts,"",glyph,text,()=>this.go(id));
-      this.card(part(main,"section","detail"),p);
     } else if(this.tab==="stats") {
       this.charts=part(main,"section","column");
       this.statistics(p);
@@ -445,6 +448,10 @@ const styles=`
   p,small,.model {color:var(--muted);font-size:13px;}
   p {margin:6px 0 12px;}
   .selection {gap:10px;flex-wrap:wrap;max-width:100%;}
+  .top:has(select) {justify-content:flex-start;gap:12px 22px;}
+  .selection:has(select) {position:relative;min-width:0;}
+  .selection svg {position:absolute;left:13px;width:19px;height:19px;color:var(--accent);pointer-events:none;}
+  .selection select {padding:0 12px 0 42px;max-width:min(100%,360px);min-height:44px;text-overflow:ellipsis;}
   select {min-width:180px;max-width:100%;padding:0 12px;background:var(--surface);border:1px solid var(--border);font-weight:600;}
   .summary,.badge {gap:7px; color:var(--accent);font-size:13px;font-weight:600;}
   .summary::before,.badge::before {content:"";width:8px;height:8px;border-radius:50%;background:var(--jade);flex:none;}
@@ -493,7 +500,9 @@ const styles=`
   .empty {grid-column:1/-1;text-align:center;padding:56px 18px;}
   .empty svg {width:44px;height:44px;margin-bottom:12px;color:var(--accent);}
   .column {gap:16px;}
-  .printer {grid-template-columns:1.15fr 1fr;}
+  .printer {display:block;}
+  .printer .detail {border:0;background:transparent;box-shadow:none;}
+  .printer .column {gap:12px;min-width:0;}
   .files,.reel {grid-template-columns:minmax(230px, .75fr) 2fr;}
   aside .frame {aspect-ratio:1.65;border-radius:16px 16px 0 0;}
   .fallback .frame {aspect-ratio:16/9;}
@@ -556,6 +565,7 @@ const styles=`
     .tab {flex:1;flex-direction:column;gap:3px;font-size:12px;min-height:54px;padding:4px 0;}
     .scroller {margin-bottom:calc(60px + env(safe-area-inset-bottom));}
     .top {margin-bottom:15px;}
+    .selection:has(select),.selection select {width:100%;max-width:100%;}
     .content {gap:14px;}
     .quick button {font-size:13px;}
     .side,.block {padding:15px;}

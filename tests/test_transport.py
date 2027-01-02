@@ -62,6 +62,33 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(preview(io.BytesIO(b"G20\n"+source), "part.gcode"))
         self.assertIsNone(preview(io.BytesIO(source), "bad.gcode.gz"))
 
+    def test_preview_layer_tags_and_tool_changes_follow_sampled_extrusions(self):
+        import base64
+        import io
+        import struct
+        from unittest.mock import patch
+        from custom_components.anyprinthub import toolpath
+
+        prime = b"M83\nG1 X8 E1\n"
+        data = (b"; CHANGE_LAYER\n; layer num/total_layer_count: 1/2\nG0 Z0.2\n"
+                b"G1 X3 E1\nG1 Y2 E1\nT1\nG1 X6 E1\n; CHANGE_LAYER\n"
+                b"; layer num/total_layer_count: 2/2\nG0 Z0.4\nG1 X5 E1\nT0\nG1 X7 E1\nG1 X4 E1\n")
+        for limit in (3, 32_000):
+            animation = {}
+            with patch.object(toolpath, "LIMIT", limit):
+                paths = toolpath.preview(io.BytesIO(prime + data), "sample.gcode", animation)
+            tags = list(struct.iter_unpack("<HB", base64.b64decode(animation["tags"])))
+            self.assertEqual(len(base64.b64decode(paths)), 24*len(tags))
+            expected = [(1, 0), (1, 0), (1, 1), (2, 1), (2, 0), (2, 0)]
+            self.assertEqual(tags, expected[1::2] if limit == 3 else expected)
+            self.assertEqual(animation["layers"], 2)
+            self.assertFalse(animation["inferred"])
+        z_only = b"M83\nG0 Z0.2\nG1 X1 E1\nG0 Z1\nG0 Z0.2\nG1 X2 E1\nG0 Z0.4\nG1 X3 E1\n"
+        meta = {}
+        self.assertTrue(toolpath.preview(io.BytesIO(z_only), "sample.gcode", meta))
+        self.assertTrue(meta["inferred"])
+        self.assertEqual(meta["layers"], 2)
+
     def test_camera_support_is_passive_and_model_specific(self):
         from custom_components.anyprinthub.camera_session import support
         from custom_components.anyprinthub.capabilities import detect

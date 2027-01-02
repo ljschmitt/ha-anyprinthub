@@ -218,6 +218,12 @@ Beim passiven HA-Test waren der Seitenleisteneintrag und der Frontend-Pfad errei
 
 Nach dem Neustart waren V2, Cloud und bestätigte MQTT-Abonnements für Kobra X und Kobra 3 verfügbar. Beide lieferten neue Berichte. Beide meldeten die Videofunktion, aber keinen eindeutigen Anschlussstatus der Kamera. HA lieferte Card, Viewer und Agora-Modul mit den geprüften Paket-Hashes. Ein isolierter Browser zeigte mit gefilterten Statusdaten beide Leerlaufansichten ohne Kamerastart. Die lokale Dateianalyse in HA erzeugte für beide Modelle 64 Segmente aus einer synthetischen Datei. Die Zuordnung zu einem laufenden Druck und beide Videotransporte wurden nur simuliert. Ein realer Kameratest benötigt die ausdrückliche Freigabe für den Startbefehl.
 
+### Druckanimation
+
+Die Card nutzt die bestehende auftragsgebundene Vorschau. Pro abgetasteter Extrusionsbahn werden Schicht und Werkzeug mitgeführt. Vorrang haben Slicer-Markierungen, sonst wird aus der Z-Höhe geschätzt. Bei fehlender Schicht oder abweichender Schichtzahl kann der gemeldete Prozentwert die Position im Bahnverlauf annähern. Die simulierte Düse bewegt sich nur innerhalb des aktuellen Abschnitts. Es gibt keine gemessenen XYZ-Positionen, keine zusätzlichen Druckerabrufe und keinen automatischen Kamerastart. Beim Direktdruck stammen die Farben aus der bestätigten Slotwahl, sonst aus der Datei oder der Standardpalette.
+
+Lokale Tests prüfen Schichtmarkierungen, Werkzeugwechsel, Ausdünnung, Auftragswechsel, Pause, Schicht- und Prozentmodus, Abschluss und das responsive Dashboard. Reale Firmware-Zählweise, Farbfolge und Synchronität über längere Drucke bleiben am Gerät zu prüfen. Ohne zugehörigen G-Code bleibt die Bildvorschau verfügbar. Für den Drucker selbst liegen nur Standbilder vor.
+
 ### Upload und Dateiverwaltung
 
 Die Card sendet begrenzte Binärblöcke authentifiziert an HA. Sie benötigt Adminrechte und Rechte für die Druckerentität. Der temporäre Dateihandle gehört einer Sitzung. G-Code und signierte URLs bleiben außerhalb von Entitäten und SQLite. Dateiauswahl und Analyse lösen keinen Anbieter-Upload aus. Das Objektziel ist auf HTTPS bei S3 begrenzt. Die Integration folgt keinen Weiterleitungen und sendet dorthin keine Cloud-Anmeldeheader. Bei Übertragungsfehlern versucht sie, die Reservierung freizugeben. Ohne eindeutige Quittung keine automatische Wiederholung.

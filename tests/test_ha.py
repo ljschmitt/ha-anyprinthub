@@ -3021,7 +3021,10 @@ async def test_upload_and_delete_are_explicit_and_scoped(hass, app, hass_ws_clie
         with patch.object(Cloud, "projects", return_value={pid: job}):
             await rt._sync_account()
             view = rt.files.job_preview(pid)
-            geometry = (await request("object", key=view["key"]))["paths"]
+            scene = await request("object", key=view["key"])
+            geometry = scene["paths"]
+            assert scene["animation"]["layers"] >= 1
+            assert scene["animation"]["tags"] not in str(rt.snapshot(pid))
             assert geometry and geometry not in str(rt.snapshot(pid))
             assert not rt.files.job_preview(other)
             job["id"] = 456

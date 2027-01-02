@@ -80,7 +80,9 @@ class Transfer:
             result = await self.rt.hass.async_add_executor_job(gcode.analyze, self.fp, self.name, self.size, model)
             self.check()
             if not result["reason"] and model.technology == "fdm":
-                result["_paths"] = await self.rt.hass.async_add_executor_job(toolpath.preview, self.fp, self.name)
+                animation = result["_animation"] = {}
+                result["_paths"] = await self.rt.hass.async_add_executor_job(toolpath.preview, self.fp, self.name, animation)
+                animation["colors"] = {str(p["index"]): p["color"] for p in result["paints"] if p.get("color")}
                 self.check()
             self.phase = "ready"
             return result

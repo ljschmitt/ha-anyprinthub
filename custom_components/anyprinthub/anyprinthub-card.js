@@ -5,6 +5,12 @@ const sources = hass => Object.values(hass?.states ?? {}).filter(
 );
 const german = hass => (hass?.language || "en").startsWith("de");
 const label = (hass, de, en) => german(hass) ? de : en;
+export function printerTitle(a) {
+  const name=(a.friendly_name||"").replace(/^AnyPrintHub\s+/i,"")
+    .replace(/\s+(?:Druckerstatus|Printer status)$/i,"").trim();
+  const parts=name.split(/\s+AnyPrintHub\s+/i);
+  return (parts.length===2 && parts[0]===parts[1]?parts[0]:name) || a.device_profile?.model || "AnyPrintHub";
+}
 
 
 // Approximate color names aid navigation. The swatch and its tooltip retain exact RGB.
@@ -318,8 +324,108 @@ class AnyPrintHubEditor extends HTMLElement {
   }
 }
 
+// The printer reports layers, not a live XYZ position. Interpolate only inside
+// the last confirmed layer (or a single percentage interval), then wait.
+function printCursor(data, meta, tr) {
+  const count=data.length/6, tags=meta?.tags ? atob(meta.tags) : "";
+  const layers=new Uint16Array(count), tools=new Uint8Array(count);
+  const lengths=new Float64Array(count+1);
+  let z=-Infinity, n=0;
+  if (tags && tags.length!==count*3) throw Error();
+  for(let i=0;i<count;i++){
+    const k=6*i;
+    if(tags) {
+      n=tags.charCodeAt(3*i)+256*tags.charCodeAt(3*i+1);
+      if(!n || n>meta.layers || (i && n<layers[i-1])) throw Error();
+      tools[i]=tags.charCodeAt(3*i+2);
+    } else if(data[k+5]>z+.005) {
+      z=data[k+5]; n++;
+    }
+    layers[i]=n;
+    lengths[i+1]=lengths[i]+Math.hypot(data[k+3]-data[k],data[k+4]-data[k+1],data[k+5]-data[k+2]);
+  }
+  const total=tags?meta.layers:n;
+  if(!Number.isInteger(total) || total<n || total>65535) throw Error();
+  const colors=new Map();
+  for(const tool of new Set(tools)){
+    const c=meta?.colors?.[tool];
+    if(Array.isArray(c) && c.length===3 && c.every(x=>Number.isInteger(x)&&x>=0&&x<=255)) colors.set(tool,c);
+  }
+  function boundary(table, target) {
+    let l=0,r=count;
+    while(l<r){
+      const m=(l+r)>>1;
+      if(table[m]<target) l=m+1; else r=m;
+    }
+    return l;
+  }
+  let elapsed=0, duration=30000, previous=0, key="", lastLayerAt, lastLayer;
+  const cursor={tools,colors,start:0,end:0,running:false,done:false,
+    update(a){
+      const layer=a.job_current_layer, reported=a.job_total_layers, p=a.progress;
+      const pct=Number.isFinite(p) && p>=0 && p<=100;
+      const valid=Number.isInteger(layer) && layer>0 && layer<=total &&
+        (!reported || reported===total);
+      const phase=a.job_phase || a.job_state;
+      const done=a.job_state==="finished";
+      const printing=a.job_state==="printing" && phase==="printing";
+      const prep=["preheating","leveling","downloading","checking","slicing"].includes(a.job_state);
+      let start=0,end=0, estimate=false, label="", next="", ms=30000;
+      const now=performance.now();
+      if(done) {
+        start=end=count; next="done";
+      } else if(!prep && valid) {
+        start=boundary(layers,layer);
+        end=boundary(layers,layer+1);
+        estimate=!tags || meta.inferred;
+        next="L"+layer;
+        label=tr("Schicht ","Layer ")+layer+" / "+total;
+        if(lastLayer!==layer) {
+          if(lastLayer+1===layer && lastLayerAt) ms=now-lastLayerAt;
+          else if(a.job_time_remaining>0) ms=a.job_time_remaining*60000/(total-layer+1);
+          lastLayerAt=now; lastLayer=layer;
+        }
+      } else if(a.job_state==="paused" && key.startsWith("L")) {
+        start=cursor.start; end=cursor.end; next=key; label=cursor.label; estimate=cursor.estimate;
+      } else if(!prep && pct) {
+        start=Math.floor(count*p/100);
+        end=Math.min(count,Math.floor(count*(p+1)/100));
+        next="P"+p; estimate=true;
+        if(a.job_time_remaining>0) ms=a.job_time_remaining*60000/Math.max(1,100-p);
+      } else if(!prep && !pct && key && !cursor.done) {
+        // Partial telemetry or a pause without counters must not rewind the model.
+        start=cursor.start; end=cursor.end; next=key; label=cursor.label; estimate=cursor.estimate;
+      }
+      const running=printing && start<end && (valid || pct);
+      if(key!==next){
+        elapsed=0; duration=Math.max(3000,Math.min(180000,ms)); key=next;
+      }
+      if(!running || !cursor.running) previous=0;
+      const status=jobLabels(tr)[a.job_state==="paused"?"paused":phase] || tr("Vorschau","Preview");
+      const percent=done?100:pct?p:null;
+      const text=[status,label,percent!==null?percent+" %":"",estimate?tr("geschätzt","estimated"):""].filter(Boolean).join(" · ");
+      const changed=cursor.text!==text || cursor.running!==running || cursor.start!==start || cursor.end!==end;
+      Object.assign(cursor,{start,end,running,done,text,label,estimate,percent});
+      return changed;
+    },
+    advance(now, motion){
+      if(!motion || !cursor.running) previous=0;
+      else {
+        if(previous) elapsed+=Math.min(150,now-previous);
+        previous=now;
+      }
+      const {start,end}=cursor;
+      const distance=lengths[start]+(lengths[end]-lengths[start])*Math.min(1,elapsed/duration);
+      const i=Math.max(start,Math.min(end-1,boundary(lengths,distance)-1));
+      const t=(distance-lengths[i])/(lengths[i+1]-lengths[i] || 1);
+      return {i,t,more:motion && cursor.running && elapsed<duration};
+    }
+  };
+  return cursor;
+}
+
 // Orthographic projection of sampled extrusion paths. No macros or printer instructions.
-function paths3D(parent, encoded, tr) {
+function paths3D(parent, encoded, tr, live=null) {
   const bytes = Uint8Array.from(atob(encoded), c=>c.charCodeAt(0));
   if (!bytes.length || bytes.length%24 || bytes.length>32000*24) throw Error();
   const data = new Float32Array(bytes.buffer);
@@ -338,47 +444,106 @@ function paths3D(parent, encoded, tr) {
   canvas.setAttribute("aria-label",tr("3D-Druckvorschau. Ziehen oder Pfeiltasten zum Drehen, Doppelklick zum Zurücksetzen.",
     "3D print preview. Drag or use arrow keys to rotate, double-click to reset."));
   const ctx=canvas.getContext("2d");
-  let yaw=.62, tilt=.5, zoom=1, drag, frame;
-  function paint() {
-    frame = null;
-    const density=Math.min(2,window.devicePixelRatio || 1);
-    const w=canvas.width=Math.round(canvas.clientWidth*density), h=canvas.height=Math.round(canvas.clientHeight*density);
-    if (!w || !h) return;
-    const scale=zoom*Math.min(w*.92,h*1.04)/size;
+  // Composite moving details over a cached projection. A frame draws just
+  // the new trace, even on a large file with thousands of completed lines.
+  const cursor=live && printCursor(data,live.animation,tr);
+  const scene=document.createElement("canvas"), base=scene.getContext("2d");
+  let yaw=.62, tilt=.5, zoom=1, drag, frame, lastPaint=0, dirty=true, drawn=0, project, width, density;
+  let motion=!matchMedia("(prefers-reduced-motion: reduce)").matches, visible=true;
+  const shade=(i,depth=0)=>{
+    const color=cursor?.colors.get(cursor.tools[i]);
+    if(!color) return "hsl("+(186-12*depth)+" 70% "+(56+20*depth)+"%)";
+    return "rgb("+color.map(x=>Math.round(x*(.86+.14*depth)+Math.max(0,30-x)*(.9+.5*depth))).join(",")+")";
+  };
+  function trace(c,i,t=1) {
+    const k=6*i, a=project(data[k],data[k+1],data[k+2]), b=project(data[k+3],data[k+4],data[k+5]);
+    const tip=[a[0]+t*(b[0]-a[0]),a[1]+t*(b[1]-a[1])];
+    c.moveTo(...a); c.lineTo(...tip);
+    return tip;
+  }
+  function build() {
+    density=Math.min(2,window.devicePixelRatio || 1,1800/Math.max(1,canvas.clientWidth));
+    const w=scene.width=canvas.width=Math.round(canvas.clientWidth*density);
+    const h=scene.height=canvas.height=Math.round(canvas.clientHeight*density);
+    if(!w || !h) return;
+    const scale=zoom*Math.min(w*.92,h*.97)/size;
     const cx=Math.cos(yaw), sx=Math.sin(yaw), cy=Math.cos(tilt), sy=Math.sin(tilt);
-    function project(x,y,z) {
-      return [w/2+(x*cx-y*sx)*scale,h*.52+((x*sx+y*cx)*sy-z*cy)*scale];
+    project=(x,y,z)=>[w/2+((x-mid[0])*cx-(y-mid[1])*sx)*scale,
+      h*.53+(((x-mid[0])*sx+(y-mid[1])*cx)*sy-(z-mid[2])*cy)*scale];
+    const bed=(x,y)=>project(mid[0]+x*size,mid[1]+y*size,lo[2]);
+    base.lineWidth=density*.75;
+    base.strokeStyle="#84bdd463"; base.fillStyle="#203649";
+    base.beginPath();
+    for(const [x,y] of [[-.5,-.5],[.5,-.5],[.5,.5],[-.5,.5]]) base.lineTo(...bed(x,y));
+    base.closePath(); base.fill(); base.stroke();
+    base.strokeStyle="#88b9d52b"; base.beginPath();
+    for(let i=-4;i<=4;i++){
+      base.moveTo(...bed(i/10,-.5)); base.lineTo(...bed(i/10,.5));
+      base.moveTo(...bed(-.5,i/10)); base.lineTo(...bed(.5,i/10));
     }
-    const floor=-span[2]/2;
-    ctx.lineWidth=density*.7;
-    ctx.strokeStyle="#88b9d530";
+    base.stroke();
+    const bands=new Map(), ghost=new Path2D();
+    drawn=cursor?cursor.start:data.length/6;
+    for(let i=0;i<data.length/6;i++){
+      if(i>=drawn){trace(ghost,i);continue;}
+      const k=6*i;
+      const depth=((data[k]-mid[0])*sx+(data[k+1]-mid[1])*cx)*cy+(data[k+2]-mid[2])*sy;
+      const bin=Math.round(depth*28/size), id=bin*256+(cursor?.tools[i]||0);
+      if(!bands.has(id)) bands.set(id,{path:new Path2D(),color:shade(i,bin/14)});
+      trace(bands.get(id).path,i);
+    }
+    width=Math.max(1.35*density,Math.min(3*density,.55*scale));
+    base.strokeStyle="#bbe7ff38"; base.lineWidth=density; base.stroke(ghost);
+    base.lineCap="round"; base.lineWidth=width;
+    for(const key of [...bands.keys()].sort((a,b)=>a-b)){
+      const {path,color}=bands.get(key);
+      base.strokeStyle=color; base.stroke(path);
+    }
+    dirty=false;
+  }
+  function paint(now) {
+    frame=null;
+    if(!visible) return;
+    if(!dirty && now-lastPaint<40){frame=requestAnimationFrame(paint);return;}
+    lastPaint=now;
+    if(dirty) build();
+    if(dirty) return;
+    const moving=cursor && cursor.end>cursor.start;
+    const pos=moving && cursor.advance(now,motion);
+    if(moving){
+      base.lineWidth=width*1.35;
+      while(drawn<pos.i){
+        base.beginPath(); base.strokeStyle=shade(drawn,1);
+        trace(base,drawn++); base.stroke();
+      }
+    }
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    ctx.drawImage(scene,0,0);
+    if(!moving) return;
+    ctx.save();
+    ctx.strokeStyle=shade(pos.i,1); ctx.lineWidth=width*1.6; ctx.lineCap="round";
+    ctx.shadowColor="#66fff1"; ctx.shadowBlur=6*density;
     ctx.beginPath();
-    for(let i=-5;i<=5;i++){
-      const n=size*i/10, edge=size*.5;
-      ctx.moveTo(...project(n,-edge,floor)); ctx.lineTo(...project(n,edge,floor));
-      ctx.moveTo(...project(-edge,n,floor)); ctx.lineTo(...project(edge,n,floor));
-    }
+    const [x,y]=trace(ctx,pos.i,pos.t);
     ctx.stroke();
-    const bands=Array.from({length:32},()=>new Path2D());
-    for (let i=0;i<data.length;i+=6) {
-      const x=data[i]-mid[0], y=data[i+1]-mid[1], z=data[i+2]-mid[2];
-      const u=data[i+3]-mid[0], v=data[i+4]-mid[1], t=data[i+5]-mid[2];
-      const depth=((x+u)*sx+(y+v)*cx)*cy+(z+t)*sy;
-      const path=bands[Math.max(0,Math.min(31,Math.floor(16+16*depth/size)))];
-      path.moveTo(...project(x,y,z));
-      path.lineTo(...project(u,v,t));
-    }
-    ctx.lineWidth=Math.max(1.25*density,Math.min(3*density,.55*scale));
-    ctx.lineCap="round";
-    bands.forEach((band,i)=>{
-      ctx.strokeStyle="hsl("+(206-i*.95)+" 75% "+(31+i*1.45)+"%)";
-      ctx.stroke(band);
-    });
+    ctx.translate(x,y); ctx.scale(density,density);
+    ctx.beginPath();ctx.arc(0,0,3.2,0,Math.PI*2);ctx.fillStyle="#fff6bb";ctx.fill();
+    ctx.shadowBlur=0;
+    const metal=ctx.createLinearGradient(-9,0,9,0);
+    metal.addColorStop(0,"#6b3b0d"); metal.addColorStop(.38,"#ffdf95"); metal.addColorStop(1,"#b86418");
+    ctx.fillStyle=metal;ctx.beginPath();
+    ctx.moveTo(-7,-12);ctx.lineTo(-1,-2);ctx.lineTo(1,-2);ctx.lineTo(7,-12);ctx.fill();
+    ctx.fillRect(-9,-17,18,6);ctx.fillStyle="#a5bfce";ctx.fillRect(-6,-23,12,6);
+    ctx.fillStyle="#354e65";ctx.fillRect(-11,-28,22,6);
+    ctx.fillStyle=shade(pos.i,1);ctx.fillRect(-9,-26,18,2);
+    ctx.restore();
+    if(pos.more) frame=requestAnimationFrame(paint);
   }
   const render=()=>{
-    tilt=Math.max(-1.5,Math.min(1.5,tilt));
+    tilt=Math.max(.08,Math.min(1.5,tilt));
     zoom=Math.max(.6,Math.min(3,zoom));
-    if(!frame) frame=requestAnimationFrame(paint);
+    dirty=true;
+    if(!frame && visible) frame=requestAnimationFrame(paint);
   };
   canvas.onpointerdown=e=>{
     canvas.setPointerCapture(e.pointerId);
@@ -391,7 +556,10 @@ function paths3D(parent, encoded, tr) {
     tilt=drag[3]+(e.clientY-drag[1])*.012;
     render();
   };
-  canvas.onwheel=e=>{e.preventDefault();zoom*=e.deltaY<0?1.12:.89;render();};
+  canvas.onwheel=e=>{
+    if(live && !e.ctrlKey && !e.shiftKey) return;
+    e.preventDefault();zoom*=e.deltaY<0?1.12:.89;render();
+  };
   canvas.ondblclick=()=>{yaw=.62;tilt=.5;zoom=1;render();};
   canvas.onkeydown=e=>{
     if(!["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","+","-","Home"].includes(e.key))return;
@@ -404,8 +572,53 @@ function paths3D(parent, encoded, tr) {
   };
   const observer=new ResizeObserver(render);
   observer.observe(canvas);
+  const viewport=new IntersectionObserver(([entry])=>{
+    visible=entry.isIntersecting;
+    if(visible) render();
+  });
+  viewport.observe(canvas);
+  let tools, readout;
+  const dispose=()=>{
+    observer.disconnect(); viewport.disconnect(); cancelAnimationFrame(frame);
+    canvas.remove(); tools?.remove(); readout?.remove();
+    scene.width=scene.height=0;
+  };
+  if(live){
+    tools=add(parent,"div"); tools.className="pathTools";
+    function tool(text,label,click) {
+      const button=add(tools,"button",text);
+      button.type="button"; button.ariaLabel=button.title=label; button.onclick=click;
+      return button;
+    }
+    tool("+",tr("Vergrößern","Zoom in"),()=>{zoom*=1.24;render();});
+    tool("−",tr("Verkleinern","Zoom out"),()=>{zoom/=1.24;render();});
+    tool("↺",tr("Ansicht zurücksetzen","Reset view"),canvas.ondblclick);
+    readout=add(parent,"div"); readout.className="pathInfo";
+    const text=add(readout,"b"), bar=add(readout,"progress");
+    bar.max=100;
+    bar.ariaLabel=tr("Druckfortschritt","Print progress");
+    const toggle=tool("",tr("Nur die Animation anhalten oder fortsetzen","Pause or resume the animation only"),()=>{
+      motion=!motion; sync();render();
+    });
+    function sync(){
+      toggle.setAttribute("aria-pressed",String(motion));
+      toggle.textContent=motion?"Ⅱ":"▶";
+    }
+    sync();
+    dispose.update=a=>{
+      if(!cursor.update(a)) return;
+      text.textContent=cursor.text;
+      bar.hidden=cursor.percent===null;
+      bar.value=cursor.percent??0;
+      live.caption.textContent=cursor.done?tr("✓ Fertig","✓ Finished"):tr("3D · Simulation","3D · Simulation");
+      live.caption.classList.toggle("complete",cursor.done);
+      toggle.hidden=!cursor.running;
+      render();
+    };
+    dispose.update(live.attributes);
+  }
   render();
-  return ()=>{observer.disconnect();cancelAnimationFrame(frame);canvas.remove();};
+  return dispose;
 }
 
 const jobLabels = tr => ({
@@ -742,7 +955,8 @@ class AnyPrintHubCard extends HTMLElement {
     }
     if (Object.hasOwn(states,w.extruder)) chip("nozzle","Extruder",tr(...states[w.extruder]));
     if (w.channel!=null) chip("reel",tr("Kanalindex","Channel index"),w.channel);
-    if (w.filament) chip("reel","Filament",w.filament==="on"?tr("Erkannt","Detected"):tr("Fehlt","Missing"));
+    if (w.filament) chip("reel",tr("Filament im Extruder","Filament in extruder"),
+      w.filament==="on"?tr("Erkannt","Detected"):tr("Nicht erkannt","Not detected"));
     if (!items.length) return;
     const group=add(card,"section");
     group.className="wbStrip";
@@ -2201,6 +2415,7 @@ class AnyPrintHubCard extends HTMLElement {
     stage.className = "screen";
     const caption = add(stage,"span");
     const panel = add(body,"section");
+    panel.className="cameraControls";
     const line = add(panel,"div");
     line.append(icon("camera"));
     add(line,"b",device.model);
@@ -2245,13 +2460,24 @@ class AnyPrintHubCard extends HTMLElement {
       }
       if (a.native_camera.job!==armedJob || ["cancelled","failed"].includes(a.job_state)) arm.checked=false;
       label.hidden=!a.native_camera.job || !["printing","paused","preheating","leveling"].includes(a.job_state);
-      if (option.job !== state.attributes.native_camera.job ||
+      if (dispose && !a.native_camera.job && (a.job_state==="finished" ||
+          (!a.job_state && a.last_job_result==="finished" && a.work_state!=="busy"))) {
+        if(!completion) {
+          dispose.update({...a,job_state:"finished",job_phase:"finished"});
+          option=a.native_camera;
+          cache=null;
+          completion=setTimeout(()=>void poster(),15000);
+        }
+        return;
+      }
+      if (option.job !== state.attributes.native_camera.job || completion ||
+          (dispose && ["cancelled","failed"].includes(a.job_state)) ||
           (!option.job && (state.attributes.job_state !== this.last?.attributes.job_state ||
             state.attributes.work_state !== this.last?.attributes.work_state))) {
         option = state.attributes.native_camera;
         cache = null;
         if (!control || control.signal.aborted) queueMicrotask(() => { if (this.modal===modal) void poster(); });
-      }
+      } else dispose?.update(a);
     };
     const stop = () => {
       clearTimeout(timer);
@@ -2265,9 +2491,12 @@ class AnyPrintHubCard extends HTMLElement {
         video = null;
       }
     };
-    let dispose, cache, reading;
+    let dispose, cache, reading, completion;
     const request = (action,data) => this.source.callWS({type:"anyprinthub/files",entity_id,action,...data});
     const cleanup = () => {
+      clearTimeout(completion);
+      completion=null;
+      caption.classList.remove("complete");
       dispose?.();
       dispose = null;
       reading?.abort();
@@ -2287,6 +2516,9 @@ class AnyPrintHubCard extends HTMLElement {
     const poster = async () => {
       cleanup();
       const state = this.source.states[entity_id];
+      status.textContent = (option.detected ? tr("Kamera erkannt.","Camera detected.") :
+        tr("Kamerastatus unbekannt.","Camera status unknown.")) + " " +
+        tr("Start öffnet die Kamera am Drucker über die Cloud.","Start opens the printer camera via the cloud.");
       const active = (option.job || state.attributes.job_state || state.attributes.work_state==="busy") &&
         !["finished","cancelled","failed"].includes(state.attributes.job_state);
       const job = active && this.shadowRoot.querySelector("button.zoom img");
@@ -2298,16 +2530,19 @@ class AnyPrintHubCard extends HTMLElement {
       stage.dataset.state = "idle";
       if (!active || !option.job) return;
       const task = reading = new AbortController();
-      const draw = paths => {
-        if (task.signal.aborted || !paths) return;
+      const draw = result => {
+        if (task.signal.aborted || !result?.paths) return;
         stage.replaceChildren(caption);
-        dispose = paths3D(stage,paths,tr);
-        caption.textContent = tr("3D · Ziehen zum Drehen","3D · Drag to rotate");
-        cache = paths;
+        dispose = paths3D(stage,result.paths,tr,{caption,animation:result.animation,
+          attributes:this.source.states[entity_id].attributes});
+        cache = result;
+        const colors=result.animation?.mapped?tr("Slotfarben","Slot colors"):
+          Object.keys(result.animation?.colors||{}).length?tr("Dateifarben","File colors"):tr("Standardfarbe","Default color");
+        status.textContent=colors+" · "+tr("Ziehen zum Drehen. Düsenposition simuliert.","Drag to rotate. Nozzle position simulated.");
       };
       try {
-        const paths = cache || (await request("object",{key:option.job})).paths;
-        if (paths) { draw(paths); return; }
+        const result = cache || await request("object",{key:option.job});
+        if (result.paths) { draw(result); return; }
       } catch { /* Local file selection remains available. */ }
       if (task.signal.aborted) return;
       const pick = iconButton(panel,"upload",tr("G-Code für 3D-Vorschau auswählen","Choose G-code for 3D preview"),()=>file.click());
@@ -2334,9 +2569,8 @@ class AnyPrintHubCard extends HTMLElement {
           if (task.signal.aborted) return;
           const result = await request("inspect",{key,preview_job:option.job});
           if (task.signal.aborted) return;
-          draw(result.paths);
+          draw(result);
           pick.remove();
-          status.textContent = tr("Lokale Vorschau · Start öffnet die Druckerkamera.","Local preview · Start opens the printer camera.");
         } catch {
           if (!task.signal.aborted) status.textContent = tr("Keine passenden Druckbahnen gefunden.","No matching toolpaths found.");
         } finally {
@@ -2354,9 +2588,6 @@ class AnyPrintHubCard extends HTMLElement {
       start.replaceChildren(icon(key),text);
     };
     poster();
-    status.textContent = (option.detected ? tr("Kamera erkannt.","Camera detected.") :
-      tr("Kamerastatus unbekannt.","Camera status unknown.")) + " " +
-      tr("Start öffnet die Kamera am Drucker über die Cloud.","Start opens the printer camera via the cloud.");
     action(tr("Livebild starten","Start live view"),"play");
     const begin = async () => {
       if (start.disabled || document.hidden || !canUse(this.source.states[entity_id])) return;
@@ -2400,7 +2631,13 @@ class AnyPrintHubCard extends HTMLElement {
         caption.textContent = "Live";
         status.textContent = "";
         action(tr("Livebild beenden","Stop live view"),"stop");
-        start.onclick = () => this.dismiss();
+        start.onclick = () => {
+          if(!option.job) return this.dismiss();
+          stop();
+          action(tr("Livebild starten","Start live view"),"play");
+          status.textContent="";
+          void poster();
+        };
       };
       wait(tr("Videomodul wird geladen …","Loading video module …"),20000);
       try {
@@ -3060,6 +3297,24 @@ class AnyPrintHubCard extends HTMLElement {
       .fileHero.objectPreview small { position:absolute; bottom:0; color:white; background:#0b1528ad; pointer-events:none; }
       .pathView { width:100%; height:100%; position:absolute; inset:0; cursor:grab; touch-action:none; }
       .pathView:active { cursor:grabbing; }
+      .screen:has(.pathView) { min-height:264px; }
+      .screen .pathView { inset:39px 0 42px; height:calc(100% - 81px); }
+      .screen .complete { color:#80f6c2; }
+      .pathTools,.pathInfo { position:absolute; z-index:1; background:#0b1528de; color:#f2fbff; }
+      .pathTools { display:flex; top:9px; right:9px; border-radius:12px; }
+      .screen .pathTools button { display:grid; place-items:center; padding:0; color:inherit; font-size:1.2rem;
+        margin:0; min-width:0; width:38px; min-height:38px; border-radius:10px; background:transparent; }
+      .pathTools button[hidden] { display:none; }
+      .screen .pathTools button:hover,.screen .pathTools button[aria-pressed=true] { background:#4ba99e50; color:#a4f6ed; }
+      .pathInfo { bottom:10px; left:12px; right:12px; padding:8px 11px; border-radius:10px;
+        font-size:.8rem; font-variant-numeric:tabular-nums; pointer-events:none; }
+      .pathInfo progress:not([hidden]) { display:block; width:100%; height:5px; margin:5px 0 0; accent-color:#65e8c9; }
+      .screen:has(.pathView) { container-type:inline-size; }
+      @container(max-width:335px) {
+        .screen .pathTools { top:5px; right:5px; }
+        .screen .pathTools button { width:34px; }
+        .screen:has(.pathView)>span { left:5px; padding:5px 6px; font-size:.68rem; }
+      }
       .screen > span { z-index:1; pointer-events:none; }
       dialog .view button.chooseModel { display:flex; align-items:center; justify-content:center; gap:8px;
         min-height:40px; font-size:.9rem; }
@@ -3076,6 +3331,15 @@ class AnyPrintHubCard extends HTMLElement {
       dialog.full .screen { flex:1 1 auto; aspect-ratio:auto; }
       dialog[data-action=native] section { padding:14px 18px max(16px,env(safe-area-inset-bottom)); }
       dialog[data-action=native] section div { display:flex; align-items:center; gap:8px; }
+      dialog[data-action=native] section div[hidden] { display:none; }
+      dialog[data-action=native] section.cameraControls { margin-top:0; font-size:.88rem; }
+      :host([data-workspace=native]) dialog .view { container-type:inline-size; }
+      @container(min-width:480px) {
+        .cameraControls { display:grid; grid-template-columns:1fr auto; column-gap:18px; align-items:center; }
+        .cameraControls p { grid-column:1; }
+        dialog .view .cameraControls button.play { grid-area:1/2/3/3; margin-top:0; padding:0 16px; }
+        .cameraControls>div:not(:first-child),.cameraControls .chooseModel { grid-column:1/-1; }
+      }
       dialog[data-action=native] section div svg { color:var(--primary-color,#1688ab); width:20px; }
       dialog[data-action=native] section p { margin:7px 0 4px; line-height:1.45; }
       dialog[data-action=native] button.play:not([hidden]) { display:flex; justify-content:center; align-items:center;
@@ -3134,18 +3398,59 @@ class AnyPrintHubCard extends HTMLElement {
       :host([data-workspace]) dialog .library { padding-block:14px 20px; }
       :host([data-workspace]) dialog[data-action=history] .view { padding-top:8px; }
       :host([data-detail]) .actions { display:none; }
+      :host([data-detail]) { display:block; container-type:inline-size; }
+      :host([data-detail]) ha-card { background:none; box-shadow:none; padding:0; border:0; }
+      .printerDesk,.rackRow,.infoRow { display:grid; gap:16px; align-items:start; min-width:0; }
+      .printerDesk { grid-template-columns:minmax(0,1.12fr) minmax(0,1fr); }
+      .rackRow,.infoRow { grid-column:1/-1; grid-template-columns:repeat(auto-fit,minmax(min(100%,395px),1fr)); }
+      .rackRow:empty { display:none; }
+      .overviewBox,.rackRow>section,.infoRow>details {
+        margin:0; min-width:0; padding:16px; border:1px solid var(--divider-color);
+        border-radius:17px; background:var(--ha-card-background); box-shadow:var(--shadow); }
+      .infoRow>details { padding:5px 16px; }
+      .infoRow>details[open] { padding-bottom:16px; }
+      .infoRow>details:only-child { grid-column:1/-1; }
+      .rackRow .conditions { margin:0 0 0 auto; font-size:.8rem; }
+      .rackRow .slots { gap:8px; }
+      .rackRow .slot { background:var(--secondary-background-color); }
+      .rackRow .materials:only-child .slots { gap:12px; }
+      .rackRow .materials:only-child .slot { display:grid; grid-template-columns:auto 1fr; align-content:center; align-items:center; }
+      .rackRow .materials:only-child .spool { grid-area:1/1/6/2; width:54px; margin:4px 8px; }
+      @container(max-width:820px) {
+        .printerDesk,.rackRow,.infoRow { grid-template-columns:minmax(0,1fr); gap:12px; }
+        .rackRow .materials:only-child .slot { display:block; }
+        .rackRow .materials:only-child .spool { margin:0 auto 6px; width:min(94%,62px); }
+        .rackRow .slots,.rackRow .materials:only-child .slots { gap:5px; }
+        .overviewBox,.rackRow>section { padding:12px; }
+      }
+      :host([data-detail]) .identity .model { width:60px; }
+      :host([data-detail]) .metrics { gap:7px; grid-template-columns:repeat(auto-fit,minmax(min(116px,100%),1fr)); }
+      :host([data-detail]) .metrics>div { padding:10px; border-radius:12px; background:var(--secondary-background-color,#8881); }
+      :host([data-detail]) .metrics dd { margin:5px 0 0; }
+      :host([data-detail]) .hardwareGrid { grid-template-columns:repeat(auto-fit,minmax(min(236px,100%),1fr)); }
+      :host([data-detail]) .equipment .hardware { border:0; margin-top:4px; }
+      :host([data-detail]) .equipment .hardware h4:first-child { display:none; }
       details dl { margin-top:8px; grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr)); }
     `;
-    const card = document.createElement("ha-card");
+    const shell = document.createElement("ha-card");
     const guideOpen = root.querySelector("details.guide")?.open === true;
+    const equipmentOpen = root.querySelector("details.equipment")?.open === true;
+    const detail=this.hasAttribute("data-detail");
     const expanded = root.querySelector("details.connection")?.open === true;
     const profileOpen = root.querySelector("details.profile")?.open === true;
     const focused = root.activeElement?.closest("details")?.className;
     const focusButton = root.activeElement?.closest("ha-card button")?.className;
     if (this.modal) {
       root.querySelector("style").replaceWith(style);
-      root.querySelector("ha-card").replaceWith(card);
-    } else root.replaceChildren(style, card);
+      root.querySelector("ha-card").replaceWith(shell);
+    } else root.replaceChildren(style, shell);
+    const desk=detail?add(shell,"div"):null;
+    if(desk){
+      desk.className="printerDesk";
+      add(desk,"slot").name="preview";
+    }
+    const card=desk?add(desk,"div"):shell;
+    if(desk) card.className="overviewBox";
     if (!state?.attributes?.anyprinthub) {
       add(card, "span", tr("Kein AnyPrintHub-Drucker verfügbar", "No AnyPrintHub printer available"));
       return;
@@ -3170,7 +3475,7 @@ class AnyPrintHubCard extends HTMLElement {
     } else head.append(icon("cube"));
     const name = add(head,"div");
     name.className = "name";
-    add(name, "strong", (a.friendly_name || "AnyPrintHub").replace(/^AnyPrintHub /, ""));
+    add(name, "strong", printerTitle(a));
     const status = on ? "Online" : state.state === "offline" ? "Offline" : tr("Nicht verfügbar", "Unavailable");
     add(head, "span", status).className = on ? "status online" : "status";
     const number = new Intl.NumberFormat(german(this.source) ? "de" : "en", {maximumFractionDigits: 2});
@@ -3323,7 +3628,7 @@ class AnyPrintHubCard extends HTMLElement {
         ["print_count", "Drucke", "Prints"], ["total_print_time", "Druckzeit", "Print time"],
         ["total_material_used", "Material", "Material"], ["nozzle_diameter", "Durchmesser", "Diameter"]
       ].filter(([key]) => Number.isFinite(a[key])
-        && (active || a.work_state !== "free" || !["print_count","total_print_time","total_material_used"].includes(key))
+        && ((active && !detail) || (!active && a.work_state !== "free") || !["print_count","total_print_time","total_material_used"].includes(key))
         && !(key.startsWith("ace_") && groups?.ace_spools)
         && !(key.startsWith("secondary_ace_") && groups?.secondary_ace_spools));
       if (metrics.length) {
@@ -3359,12 +3664,14 @@ class AnyPrintHubCard extends HTMLElement {
       this.workbenchSection(card,a,tr,active);
       this.assistantSection(card,a,tr,guideOpen);
       this.hardwareSection(card,a,tr);
+      const rack=desk?add(desk,"div"):card;
+      if(desk) rack.className="rackRow";
       const boxSections = {};
       for (const [key, box] of [["material_rack_spools", 0], ["ace_spools", 1], ["secondary_ace_spools", 2]]) {
         const group = groups?.[key];
         if (!Array.isArray(group?.spool_info) || !group.spool_info.length) continue;
         const slots = group.spool_info.slice(0, 4);
-        const section = add(card, "section");
+        const section = add(rack, "section");
         section.className = "materials";
         const heading = add(section, "header");
         const name = box ? "ACE " + box : group.source === "external"
@@ -3381,7 +3688,7 @@ class AnyPrintHubCard extends HTMLElement {
             const k = prefix + field;
             if (Number.isFinite(a[k])) conditions.push(title + " " + number.format(a[k]) + " " + (a[k + "_unit"] || ""));
           }
-          if (conditions.length) add(section, "div", conditions.join(" · ")).className = "conditions";
+          if (conditions.length) add(desk?heading:section, "div", conditions.join(" · ")).className = "conditions";
         }
         const actions = box && group.source === "ace" && group.box_id === box-1 && a.ace_control?.boxes?.[box-1];
         const tray = add(section, "div");
@@ -3503,7 +3810,7 @@ class AnyPrintHubCard extends HTMLElement {
       for (const [prefix, box] of [["dry_status_", 1], ["secondary_dry_status_", 2]]) {
         const active = a[prefix + "is_drying"];
         if (typeof active !== "boolean") continue;
-        const row = add(boxSections[box] || card, "section");
+        const row = add(boxSections[box] || rack, "section");
         row.className = active ? "drying active" : "drying";
         const title = add(row, "h4", (boxSections[box] ? "" : "ACE " + box + " · ") + tr("Trocknung", "Drying"));
         add(title, "span", active ? tr("Aktiv", "Active") : tr("Aus", "Off"));
@@ -3522,6 +3829,18 @@ class AnyPrintHubCard extends HTMLElement {
           if (minutes % 60 || minutes === 0) duration.push(minutes % 60 + " min");
         }
         add(time, "dd", duration.join(" ") || "—");
+      }
+    }
+    if(detail && on) {
+      const hardware=card.querySelector(".hardware");
+      if(hardware && !active){
+        const equipment=add(card,"details");
+        equipment.className="equipment";
+        equipment.open=equipmentOpen;
+        const summary=add(equipment,"summary",tr("Hardware & Licht","Hardware & lighting"));
+        summary.prepend(icon("nozzle"));
+        summary.append(icon("arrow"));
+        equipment.append(hardware);
       }
     }
     const footer = add(card, "footer");
@@ -3554,9 +3873,11 @@ class AnyPrintHubCard extends HTMLElement {
       summary.prepend(icon(symbol));
       summary.append(icon("arrow"));
     };
+    const info=desk?add(desk,"div"):card;
+    if(desk) info.className="infoRow";
     const profile = a.device_profile;
     if (profile) {
-      const panel = add(card, "details");
+      const panel = add(info, "details");
       panel.className = "profile";
       panel.open = profileOpen;
       disclosure(panel, "info", tr("Geräteinformationen", "Device information"));
@@ -3650,11 +3971,11 @@ class AnyPrintHubCard extends HTMLElement {
       if (profile.unknown_functions) add(panel,"div",tr("Weitere Kennungen · ","Other codes · ") +
         profile.unknown_functions).className = "note";
     }
-    const details = add(card, "details");
+    const details = add(info, "details");
     details.className = "connection";
     details.open = expanded;
     disclosure(details, "pulse", tr("Verbindungsdiagnose", "Connection diagnostics"));
-    if (focused === "profile" || focused === "connection" || focused === "guide") {
+    if (["profile","connection","guide","equipment"].includes(focused)) {
       root.querySelector("details." + focused + " summary")?.focus({preventScroll:true});
     }
     const grid = add(details, "dl");

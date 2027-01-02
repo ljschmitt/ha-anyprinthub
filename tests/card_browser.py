@@ -131,12 +131,18 @@ def native_camera(browser, script, origin="https://example.test/"):
         coords.push(0,0,z,40,0,z, 40,0,z,40,25,z, 40,25,z,0,25,z, 0,25,z,0,0,z);
       }
       const paths=btoa(String.fromCharCode(...new Uint8Array(new Float32Array(coords).buffer)));
+      const tags=btoa(Array.from({length:160},(_,i)=>String.fromCharCode(1+(i>>2),0,i<80?0:1)).join(""));
+      const animation={tags,layers:40,mapped:true,colors:{0:[234,110,52],1:[42,205,190]}};
+      window.report=patch=>{
+        const s=card.source.states["sensor.test"];
+        card.hass={...card.source,states:{"sensor.test":{...s,attributes:{...s.attributes,...patch}}}};
+      };
       window.objectRequests=0;
       card.hass={...ordinary,states:{"sensor.test":{...current,attributes:{...current.attributes,
-        job_name:"Fixture.gcode",job_state:"printing",native_camera:{revision:"one",job:"object"}}}},
+        job_name:"Fixture.gcode",job_state:"preheating",native_camera:{revision:"one",job:"object"}}}},
         callWS:async msg=>{
           if(msg.type!=="anyprinthub/files" || msg.action!=="object")throw Error();
-          objectRequests++;return {paths};
+          objectRequests++;return {paths,animation};
         }};
     }""")
     button.click()
@@ -146,7 +152,30 @@ def native_camera(browser, script, origin="https://example.test/"):
     before = canvas.evaluate("el=>el.toDataURL()")
     canvas.press("ArrowRight")
     page.wait_for_function("img=>card.shadowRoot.querySelector('canvas').toDataURL()!==img", arg=before)
+    assert "Vorheizen" in modal.inner_text() and "Slotfarben" in modal.inner_text()
+    assert not modal.get_by_text("Foto speichern").is_visible()
+    page.evaluate("report({job_state:'printing',job_current_layer:21,job_total_layers:40,progress:35,job_time_remaining:1})")
+    assert "Schicht 21 / 40" in modal.inner_text() and "geschätzt" not in modal.inner_text()
+    page.wait_for_timeout(160)
+    first = canvas.evaluate("el=>el.toDataURL()")
+    page.wait_for_timeout(260)
+    assert canvas.evaluate("el=>el.toDataURL()") != first
+    page.evaluate("report({job_state:'paused'})")
+    page.wait_for_timeout(150)
+    paused = canvas.evaluate("el=>el.toDataURL()")
+    page.wait_for_timeout(220)
+    assert "Pausiert" in modal.inner_text() and canvas.evaluate("el=>el.toDataURL()") == paused
+    page.evaluate("report({job_state:'printing',job_current_layer:22})")
+    assert "Schicht 22 / 40" in modal.inner_text()
+    modal.locator(".pathTools button").first.click()
+    modal.locator(".pathTools [aria-pressed]").click()
+    assert modal.locator(".pathTools [aria-pressed]").get_attribute("aria-pressed") == "false"
+    page.evaluate("report({job_current_layer:null,progress:62})")
+    assert "62 %" in modal.inner_text() and "geschätzt" in modal.inner_text()
+    page.evaluate("report({job_state:'finished',work_state:'free',native_camera:{revision:'one'}})")
+    assert "✓ Fertig" in modal.inner_text() and "100 %" in modal.inner_text()
     assert page.evaluate("objectRequests===1 && calls.length===0")
+    page.evaluate("report({job_state:'cancelled',last_job_result:'cancelled'})")
     page.evaluate("card.hass=ordinary")
     modal.get_by_text("Modellansicht").wait_for()
     assert canvas.count() == 0
@@ -260,6 +289,11 @@ def dashboard(browser):
           if(m.type==="anyprinthub/files"&&m.action==="cloud") return {items:[],space:{total_bytes:100000,used_bytes:5000}};
           throw Error("Unexpected request");
         }};
+      const demo=source.states["sensor.two"].attributes;
+      source.states["sensor.one"].attributes.friendly_name="Anycubic Kobra 3 Combo V2 AnyPrintHub Anycubic Kobra 3 Combo V2";
+      demo.friendly_name="Anycubic Kobra X AnyPrintHub Anycubic Kobra X";
+      demo.workbench={filament:"off",extruder:"idle"};
+      demo.filament.material_rack_spools={source:"rack",spool_info:demo.filament.ace_spools.spool_info};
       window.panel=document.createElement("anyprinthub-panel");
       panel.hass=source;
       // The HA host is a block without an explicit height.
@@ -286,7 +320,12 @@ def dashboard(browser):
     fit()
     page.locator(".tile .open").last.click()
     page.locator(".screen .poster").wait_for()
-    assert "Kobra X" in page.locator(".detail ha-card").inner_text()
+    assert "Kobra X" in page.locator(".overviewBox").inner_text()
+    assert page.locator(".selection select option:checked").inner_text() == "Anycubic Kobra X"
+    assert page.locator(".overviewBox .identity strong").inner_text() == "Anycubic Kobra X"
+    assert page.locator(".rackRow .materials").count() == 2
+    assert "Filament im Extruder" in page.locator(".overviewBox .wbStrip").inner_text()
+    assert page.locator(".infoRow details").count() == 2
     page.set_viewport_size({"width": 1200, "height": 510})
     scroller = page.locator(".scroller")
     assert scroller.evaluate("s=>s.scrollHeight>s.clientHeight && s.getBoundingClientRect().bottom<=innerHeight+1")
@@ -300,7 +339,7 @@ def dashboard(browser):
     assert page.evaluate("calls.length===0")
     fit()
     page.locator("select").first.select_option("sensor.one")
-    assert "Planetengetriebe" in page.locator(".detail ha-card").inner_text()
+    assert "Planetengetriebe" in page.locator(".overviewBox").inner_text()
     nav.locator("[data-tab=reel]").click()
     page.locator(".rollRow").first.wait_for()
     fit()

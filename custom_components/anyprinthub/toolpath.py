@@ -13,21 +13,28 @@ WORD = re.compile(rb"([XYZEIJ])([-+]?(?:[0-9]{1,10}(?:\.[0-9]{0,10})?|\.[0-9]{1,
 MOVE = re.compile(rb"^G0?([0123])(?=[XYZEFIJ \t]|$)")
 
 
-def _paths(stream):
+LAYER = re.compile(rb"^;\s*(LAYER_CHANGE|CHANGE_LAYER|LAYER\s*:\s*-?\d+|LAYER NUM/TOTAL_LAYER_COUNT\s*:\s*\d+)\b")
+
+
+def _paths(stream, animation):
     position = dict.fromkeys(b"XYZE", 0.0)
     relative = extrusion = False
     count, stride, segments = 0, 1, []
+    tool, layer, marker, last_z = 0, 0, None, None
     size = 0
     deadline = time.monotonic() + 18
 
     def add(a, b):
-        nonlocal count, stride
+        nonlocal count, stride, layer, last_z
         if a == b:
             return
+        if marker is None and (last_z is None or b[2] > last_z + .005):
+            layer += 1
+            last_z = b[2]
         count += 1
         if count % stride:
             return
-        segments.append((*a, *b))
+        segments.append((*a, *b, layer, tool))
         if len(segments) >= 2 * LIMIT:
             segments[:] = segments[1::2]
             stride *= 2
@@ -40,7 +47,21 @@ def _paths(stream):
             return None
         if len(raw) > 1024:
             continue
-        line = raw.partition(b";")[0].strip().upper()
+        line = raw.strip().upper()
+        if line.startswith(b";"):
+            if match := LAYER.match(line):
+                kind = match[1].split(b":")[0].strip()
+                if marker is None:
+                    # Ignore priming lines before the first slicer layer marker.
+                    marker, layer, count, stride = kind, 0, 0, 1
+                    segments.clear()
+                if marker == kind:
+                    layer += 1
+            continue
+        line = line.partition(b";")[0].strip()
+        if line.startswith(b"T") and re.fullmatch(rb"T\d{1,4}", line):
+            tool = min(255, int(line[1:]))
+            continue
         if not line.startswith((b"G", b"M")):
             continue
         command = line.split(maxsplit=1)[0]
@@ -95,17 +116,20 @@ def _paths(stream):
         return None
     if len(segments) > LIMIT:
         segments = segments[::2]
-    packed = b"".join(struct.pack("<6f", *s) for s in segments)
+    if animation is not None and 0 < layer <= 65535:
+        tags = b"".join(struct.pack("<HB", s[6], s[7]) for s in segments)
+        animation.update(tags=base64.b64encode(tags).decode("ascii"), layers=layer, inferred=marker is None)
+    packed = b"".join(struct.pack("<6f", *s[:6]) for s in segments)
     return base64.b64encode(packed).decode("ascii")
 
 
-def preview(fp, name):
+def preview(fp, name, animation=None):
     """Keep only a small sample of extrusion segments, never the source file."""
     try:
         fp.seek(0)
         if name.lower().endswith(".gz"):
             with gzip.GzipFile(fileobj=fp) as stream:
-                return _paths(stream)
-        return _paths(fp)
+                return _paths(stream, animation)
+        return _paths(fp, animation)
     except (OSError, EOFError, ValueError, zlib.error):
         return None

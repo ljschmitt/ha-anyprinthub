@@ -252,6 +252,7 @@ class FileManager:
             self.upcoming.pop(pid, None)
             if (pending["name"] == context[2] and str(job.get("file_id") or pending["file"]) == str(pending["file"])):
                 self.objects[pid]["data"] = pending["data"]
+                self.objects[pid]["animation"] = pending.get("animation")
         return self.objects.get(pid, {})
 
     async def transfer_action(self, identity, msg, authorize):
@@ -298,7 +299,8 @@ class FileManager:
                         or view["context"][2] != item["name"] or not authorize()):
                     raise ValueError
                 view["data"] = item["_paths"]
-                return {"paths": view["data"]}
+                view["animation"] = item.get("_animation")
+                return {"paths": view["data"], "animation": view["animation"]}
             finally:
                 await tx.close()
         browser = Browser("upload", dict(rt._routes.get(pid) or {}), more=False)
@@ -314,7 +316,7 @@ class FileManager:
             view = self.job_preview(pid)
             if not view or view["key"] != msg.get("key"):
                 raise ValueError
-            return {"paths": view["data"]}
+            return {"paths": view["data"], "animation": view.get("animation")}
         if action in ("begin", "inspect", "save", "progress", "abort"):
             return await self.transfer_action(identity, msg, authorize)
         b = self.browsers.get(identity)
@@ -423,7 +425,12 @@ class FileManager:
                 await rt.api.file_order(payload)
                 self.upcoming.pop(pid, None)
                 if b.source == "upload" and item.get("_paths"):
+                    animation = dict(item.get("_animation") or {})
+                    mapping = (payload.get("ams_info") or {}).get("ams_box_mapping", [])
+                    if mapping:
+                        animation.update(colors={str(m["paint_index"]): m["ams_color"] for m in mapping}, mapped=True)
                     self.upcoming[pid] = dict(route=route, name=item["name"], data=item["_paths"],
+                                              animation=animation,
                                               file=payload["data"]["file_id"], expires=time.monotonic()+300)
                 rt.rolls.remember(pid, item, payload)
                 return {"accepted": True}
