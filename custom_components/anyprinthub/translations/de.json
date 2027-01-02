@@ -94,6 +94,10 @@
         },
         "confirmed": {
           "name": "Umbenennung bestätigen"
+        },
+        "undo": {
+          "name": "Vorherige ID wiederherstellen",
+          "description": "Nur mit passender lokaler Zuordnung und freier ursprünglicher ID."
         }
       }
     },
@@ -742,7 +746,6 @@
         "data": {
           "download_package": "CA bei Bedarf aus dem Slicer-Paket laden",
           "consent": "MQTT für Live-Daten aktivieren",
-          "print_only": "MQTT beim Druck verbinden (15 Minuten Nachlauf)",
           "allow_material_profiles": "Kobra X – Materialprofile am Drucker ändern (nur Admins, mit Bestätigung)",
           "allow_preferences": "Änderungen an Druckassistent, KI und Spülmenge erlauben (nur Admins, mit Bestätigung)",
           "query_lights": "Lichtstatus beim Verbinden abfragen (sendet Druckerbefehl 1232, schaltet kein Licht)",
@@ -751,7 +754,13 @@
           "query_fans": "Lüfter je nach Druckphase abfragen",
           "query_calibration": "Kalibrierungsstatus abfragen",
           "query_extruder": "Extruder und Filamentsensor abfragen",
-          "query_material": "ACE und Halter automatisch abfragen (etwa alle 3 Minuten)"
+          "query_material": "ACE und Halter automatisch abfragen (etwa alle 3 Minuten)",
+          "mqtt_mode": "MQTT-Verbindung",
+          "file_names": "Dateinamen in HA-Sensoren anzeigen"
+        },
+        "data_description": {
+          "mqtt_mode": "Aktive Modi erfordern die MQTT-Freigabe. Bei Druck und Trocknung bleibt die Verbindung 15 Minuten länger bestehen.",
+          "file_names": "Optional. Bis zu 100 Namen je Quelle, sichtbar für Sensorleser und ggf. im HA-Verlauf."
         }
       }
     },
@@ -800,7 +809,6 @@
         "data": {
           "download_package": "CA bei Bedarf aus dem Slicer-Paket laden",
           "consent": "MQTT für Live-Daten aktivieren",
-          "print_only": "MQTT beim Druck verbinden (15 Minuten Nachlauf)",
           "allow_material_profiles": "Kobra X – Materialprofile am Drucker ändern (nur Admins, mit Bestätigung)",
           "allow_preferences": "Änderungen an Druckassistent, KI und Spülmenge erlauben (nur Admins, mit Bestätigung)",
           "query_lights": "Lichtstatus beim Verbinden abfragen (sendet Druckerbefehl 1232, schaltet kein Licht)",
@@ -809,7 +817,13 @@
           "query_fans": "Lüfter je nach Druckphase abfragen",
           "query_calibration": "Kalibrierungsstatus abfragen",
           "query_extruder": "Extruder und Filamentsensor abfragen",
-          "query_material": "ACE und Halter automatisch abfragen (etwa alle 3 Minuten)"
+          "query_material": "ACE und Halter automatisch abfragen (etwa alle 3 Minuten)",
+          "mqtt_mode": "MQTT-Verbindung",
+          "file_names": "Dateinamen in HA-Sensoren anzeigen"
+        },
+        "data_description": {
+          "mqtt_mode": "Aktive Modi erfordern die MQTT-Freigabe. Bei Druck und Trocknung bleibt die Verbindung 15 Minuten länger bestehen.",
+          "file_names": "Optional. Bis zu 100 Namen je Quelle, sichtbar für Sensorleser und ggf. im HA-Verlauf."
         }
       }
     },
@@ -1205,6 +1219,17 @@
       },
       "filament_low": {
         "name": "Filament knapp"
+      }
+    }
+  },
+  "selector": {
+    "mqtt_mode": {
+      "options": {
+        "always": "Immer",
+        "print": "Nur beim Drucken",
+        "drying": "Beim Drucken oder Trocknen",
+        "online": "Solange ein Drucker online ist",
+        "never": "Aus · nur Cloud"
       }
     }
   }

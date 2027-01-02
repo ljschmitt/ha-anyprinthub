@@ -1,6 +1,7 @@
 """Native HA actions, with explicit administrative operations for migration and resin."""
 
 import re
+import sqlite3
 
 import voluptuous as vol
 
@@ -10,7 +11,7 @@ from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import ServiceValidationError, Unauthorized
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
-from . import DOMAIN, ace, file_actions, hardware, spools
+from . import DOMAIN, ace, archive, file_actions, hardware, spools
 
 # Keep the V1 action and value names. Only HA's single-device picker selects a target.
 ACTIONS = {
@@ -106,6 +107,7 @@ async def _ace_action(call, runtime, pid, authorized):
 
 RESIN_ACTIONS = {"change_print_" + key: key for key in hardware.RESIN_LIMITS}
 COMPAT = {
+    "printer_status": "current_status",
     "aux_fan_speed_pct": "print_aux_fan_speed", "box_fan_level": "print_box_fan_speed",
     "curr_hotbed_temp": "hotbed_temperature", "curr_nozzle_temp": "nozzle_temperature",
     "dry_status_is_drying": "drying_active", "dry_status_remaining_time": "drying_remaining_time",
@@ -134,20 +136,70 @@ def migration_plan(hass, runtime, pid, device_id, prefix):
     return sorted(rows, key=lambda row: row["source"])
 
 
-def migrate(hass, runtime, pid, data):
+def _renames(path, scope, change=None):
+    """Keep local rollback receipts, scoped to the same HA registry entry."""
+    if not change and not path.exists():
+        return {}
+    with archive._database(path) as db:
+        if not change and not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='entity_renames'").fetchone():
+            return {}
+        db.execute("""CREATE TABLE IF NOT EXISTS entity_renames(
+            scope TEXT, uid TEXT, original TEXT, target TEXT, PRIMARY KEY(scope,uid,target))""")
+        if change:
+            db.execute("INSERT OR REPLACE INTO entity_renames VALUES(?,?,?,?)", (scope, *change))
+        return {(uid, target): original for uid, original, target in db.execute(
+            "SELECT uid,original,target FROM entity_renames WHERE scope=?", (scope,))}
+
+
+async def migrate(hass, runtime, pid, data, authorized):
     prefix = data["prefix"]
     if not re.fullmatch("[a-z0-9]+(?:_[a-z0-9]+)*", prefix):
         raise _invalid("migration_invalid")
-    plan = migration_plan(hass, runtime, pid, data["device_id"], prefix)
+    registry = er.async_get(hass)
+    scope = runtime.history.scopes[pid]
+
+    async def receipts(change=None):
+        try:
+            result = await runtime.history._db(_renames, scope, change)
+        except (OSError, sqlite3.Error):
+            raise _invalid("migration_invalid") from None
+        if not authorized():
+            raise Unauthorized
+        return result
+
+    def preview(saved):
+        plan = migration_plan(hass, runtime, pid, data["device_id"], prefix)
+        for row in plan:
+            entity = registry.async_get(row["source"])
+            original = saved.get((entity.id, row["source"]))
+            if original:
+                row["original"] = original
+                row["can_restore"] = not (registry.async_get(original) or hass.states.get(original))
+        return plan
+
+    saved = await receipts()
+    plan = preview(saved)
     if data["dry_run"]:
         return {"dry_run": True, "entities": plan}
-    # Require the exact pair from the preview and recheck availability in this loop turn.
-    pair = {"source": data.get("source"), "target": data.get("target"), "state": "available"}
-    if data.get("confirmed") is not True or pair not in plan:
+    source, target = data.get("source"), data.get("target")
+    row = next((r for r in plan if r["source"] == source), None)
+    if data.get("confirmed") is not True or not row or not target:
         raise _invalid("migration_invalid")
-    registry = er.async_get(hass)
-    registry.async_update_entity(pair["source"], new_entity_id=pair["target"])
-    return {"dry_run": False, "previous": pair["source"], "current": pair["target"]}
+    if data.get("undo"):
+        if not row.get("can_restore") or target != row["original"]:
+            raise _invalid("migration_invalid")
+    else:
+        if row["state"] != "available" or target != row["target"]:
+            raise _invalid("migration_invalid")
+        entity = registry.async_get(source)
+        # Write before the rename. A receipt is usable only for this exact
+        # registry entry at its new ID. Recheck all live state after I/O.
+        await receipts((entity.id, source, target))
+        if registry.async_get(source) is not entity or row not in preview(saved):
+            raise _invalid("migration_invalid")
+    registry.async_update_entity(source, new_entity_id=target)
+    return {"dry_run": False, "previous": source, "current": target}
 
 
 def register(hass):
@@ -163,7 +215,7 @@ def register(hass):
             if user is None or not user.is_admin:
                 raise Unauthorized(context=call.context)
             if call.service == "migrate_entity_ids":
-                return migrate(hass, runtime, pid, call.data)
+                return await migrate(hass, runtime, pid, call.data, authorized)
             key = RESIN_ACTIONS[call.service]
             field = "layers" if key == "bottom_layers" else "time"
             value = hardware.resin_number(key, call.data[field])
@@ -233,7 +285,7 @@ def register(hass):
                                      supports_response=SupportsResponse.OPTIONAL)
     hass.services.async_register(DOMAIN, "migrate_entity_ids", handle, schema=vol.Schema({
         **device, vol.Required("prefix"): vol.All(str, vol.Length(min=1, max=64)),
-        vol.Optional("dry_run", default=True): bool, vol.Optional("confirmed"): bool,
+        vol.Optional("dry_run", default=True): bool, vol.Optional("undo", default=False): bool, vol.Optional("confirmed"): bool,
         vol.Optional("source"): str, vol.Optional("target"): str,
     }), supports_response=SupportsResponse.ONLY)
     for name in ("start_printer_diagnostics", "export_printer_diagnostics"):

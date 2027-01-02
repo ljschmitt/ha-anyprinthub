@@ -206,6 +206,7 @@ async def websocket_spools(hass, connection, msg):
 @websocket_api.websocket_command({
     vol.Required("type"): "anyprinthub/files",
     vol.Required("entity_id"): cv.entity_id,
+    vol.Optional("plate"): vol.All(int, vol.Range(min=1, max=32)),
     vol.Optional("preview_job"): vol.All(str, vol.Length(min=1, max=48)),
     vol.Required("action"): vol.In(("object", "cloud", "more", "directory", "verify", "preview", "detail", "review", "start",
                                     "begin", "inspect", "save", "progress", "abort", "delete_review", "delete")),

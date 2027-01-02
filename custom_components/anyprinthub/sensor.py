@@ -65,7 +65,7 @@ class SpoolSensor(PrinterEntity):
 
 
 class FileCount(Monitor, SensorEntity):
-    """Report only counts, never record file names or paths in HA history."""
+    """Report root counts and, only with explicit opt-in, a bounded list of file names."""
     _attr_icon = "mdi:folder-outline"
 
     def _refresh(self):

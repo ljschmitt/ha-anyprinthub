@@ -133,6 +133,9 @@ class FileManager:
             "folders": sum(item["folder"] for item in browser.items.values()),
             "more": browser.more, "updated": int(time.time()),
         }
+        if self.rt.entry.options.get("file_names") is True:
+            names = [item["name"] for item in browser.items.values() if not item["folder"]]
+            self.counts[pid, browser.source].update(file_names=names[:100], truncated=len(names) > 100)
         self.rt._notify()
 
     async def refresh_root(self, pid, source):
@@ -420,9 +423,11 @@ class FileManager:
                                                expires=time.monotonic() + 3600)
             return {"saved": True}
         try:
-            if tx.name.lower().endswith(".gcode.3mf") and not msg.get("preview_job"):
+            if "plate" in msg and (msg.get("preview_job") or not tx.name.lower().endswith(".3mf")):
                 raise ValueError
-            item = await tx.inspect(rt.profile(pid).model)
+            item = await tx.inspect(rt.profile(pid).model, msg.get("plate"))
+            if tx.phase == "preview" and not msg.get("preview_job"):
+                return dict(public(item), preview_only=True, paths=item.get("_paths"), image=item.get("_image"))
         except (ValueError, OSError):
             await tx.close()
             raise

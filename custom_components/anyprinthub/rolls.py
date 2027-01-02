@@ -10,7 +10,7 @@ import time
 
 from . import archive, files, materials, spools
 
-ACTIONS = ("list", "create", "edit", "assign", "detach", "consume", "archive", "restore")
+ACTIONS = ("list", "stock", "create", "edit", "assign", "detach", "consume", "archive", "restore")
 MAX_ROLLS = 500
 
 
@@ -166,7 +166,7 @@ def change(db, account, state, scope, machine, msg, date):
     rolls = state["rolls"]
     action = msg["action"]
     rid = msg.get("roll")
-    if action == "create":
+    if action in ("create", "stock"):
         if len(rolls) >= MAX_ROLLS:
             raise ValueError
         rid = secrets.token_hex(5)
@@ -192,9 +192,14 @@ def change(db, account, state, scope, machine, msg, date):
                 unbind(other)
         bind(roll, scope, slot)
         state.get("review", {}).get(scope, {}).pop(slot["bay"], None)
-    if action in ("create", "edit"):
-        roll.setdefault("reported_material", roll["material"])
-        roll.setdefault("reported_color", roll["color"])
+    if action == "stock":
+        if "slot" in msg or "roll" in msg:
+            raise ValueError
+        roll.update(material=label(msg["material"]), color=None, tag=None)
+    if action in ("stock", "create", "edit"):
+        if roll.get("scope") is not None:
+            roll.setdefault("reported_material", roll["material"])
+            roll.setdefault("reported_color", roll["color"])
         profile(rolls, rid, msg)
         capacity = amount(msg["capacity"])
         remaining = amount(msg["remaining"], capacity)
@@ -537,7 +542,7 @@ class Inventory:
             current, number = locations.get(rid, (r["scope"], None))
             locked = bool(machines.get(current, {}).get("busy")) or any(
                 rid in v["entries"] for v in state["active"].values())
-            inventory.append(dict(item, id=rid, tagged=bool(r.get("tag")), locked=locked,
+            inventory.append(dict(item, id=rid, stored=not r["scope"] and rid not in self.in_use, tagged=bool(r.get("tag")), locked=locked,
                                   slot=number if current == scope else None, other=bool(current and current != scope)))
         return dict(revision=revision, rolls=inventory, slots=slots, stats=totals,
                     busy=machines[scope]["busy"], last=self.last.get(scope))

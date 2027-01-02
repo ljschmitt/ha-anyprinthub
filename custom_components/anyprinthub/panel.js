@@ -287,12 +287,26 @@ class AnyPrintHubPanel extends HTMLElement {
     this.cards.push(card);
     return card;
   }
+  layout(entity,save) {
+    const key="anyprinthub.layout."+this.source.user?.id+"."+entity;
+    try {
+      if(save) localStorage.setItem(key,JSON.stringify(save));
+      const data=JSON.parse(localStorage.getItem(key));
+      return Array.isArray(data)?data.filter(v=>["preview","shortcuts","hardware","spools","info"].includes(v)):[];
+    }catch{return save?null:[];}
+  }
+  applyLayout(entity) {
+    if(this.tab!=="printer" || entity!==this.selected) return;
+    const card=this.content.querySelector("anyprinthub-card[data-detail]");
+    if(card) card.setAttribute("data-hide",this.layout(entity).join(" "));
+  }
   page(p) {
     const main=this.content,a=p.attributes,t=this.tr;
     this.aside=null;
     if(this.tab==="printer") {
       const detail=this.card(part(main,"section","detail"),p);
       // Keep video and the animated canvas mounted across status updates.
+      this.applyLayout(p.entity_id);
       const col=part(detail,"div","column");
       col.slot="preview";
       if(this.source.user?.is_admin && online(p) && a.native_camera?.revision) {
@@ -358,6 +372,7 @@ class AnyPrintHubPanel extends HTMLElement {
     const body=part(dialog,"div","prefBody");
     const sections=[
       ["printers","printer",t("Drucker","Printers"),t("Drucker auswählen und verwalten","Select and manage printers")],
+      ["layout","grid",t("Darstellung","Appearance"),t("Druckeransicht anpassen","Customize printer view")],
       ["camera","camera",t("Kamera","Camera"),t("App-Status, Version und Updates","App status, version and updates")],
       ["filament","reel",t("Filament","Filament"),t("Verbrauch und Einstellungen je Rolle","Usage and individual spool settings")],
       ["cost","euro",t("Kosten","Costs"),t("Material, Leistung und Strompreis","Material, power and electricity rates")],
@@ -402,7 +417,7 @@ class AnyPrintHubPanel extends HTMLElement {
         return btn;
       };
       const open=()=>{dialog.close();this.go("printer",selected);};
-      const perPrinter=["cost","diagnostics","migration","filament"].includes(key);
+      const perPrinter=["layout","cost","diagnostics","migration","filament"].includes(key);
       if(perPrinter && current) {
         const label=part(page,"label","prefPrinter",t("Drucker","Printer"));
         const select=add(label,"select");
@@ -424,8 +439,8 @@ class AnyPrintHubPanel extends HTMLElement {
         field(t("Version","Version"),version || "—");
         field("Build",build || "—");
         part(page,"h3","prefGroup",t("Neu in diesem Build","New in this build"));
-        add(page,"p",t("Das Zahnrad bündelt Drucker, Kosten und Diagnose. Die V1-Vorschau findest du als Administrator unter „Erweitert“.",
-          "Printer settings, costs and diagnostics now share one menu. Admins can preview V1 mappings under Advanced."));
+        add(page,"p",t("Passe die Druckeransicht an, verwalte Lagerrollen und prüfe den Verbindungsverlauf. Im Dateimanager kannst du 3MF-Druckplatten lokal ansehen.",
+          "Customize the printer view, track spare spools and review connectivity. Preview 3MF plates locally in Files."));
         const log=link(t("Änderungen auf GitHub","Changes on GitHub"),
           "https://github.com/ljschmitt/ha-anyprinthub/commits/feature/anyprinthub-v2-migration/");
         log.target="_blank";log.rel="noopener noreferrer";
@@ -446,6 +461,38 @@ class AnyPrintHubPanel extends HTMLElement {
           "/config/devices/device/"+encodeURIComponent(device));
         page.update=()=>page.querySelectorAll(".prefRow small").forEach((el,i)=>{
           el.textContent=online(this.source.states[list[i].entity_id])?"Online":"Offline";
+        });
+      } else if(key==="layout") {
+        const hidden=new Set(this.layout(selected));
+        const switches=part(page,"div","layoutRows");
+        const note=add(page,"p",t("Pro Drucker in diesem Browser gespeichert. Status und Druckfortschritt bleiben sichtbar.",
+          "Saved per printer in this browser. Status and print progress stay visible."));
+        const persist=()=>{
+          if(!this.layout(selected,[...hidden])){
+            note.textContent=t("Browserspeicher nicht verfügbar.","Browser storage unavailable.");return;
+          }
+          this.applyLayout(selected);
+        };
+        for(const [id,glyph,text] of [["preview","camera",t("Kamera & 3D","Camera & 3D")],
+             ["shortcuts","grid",t("Schnellzugriff","Shortcuts")],["hardware","nozzle",t("Hardware & Licht","Hardware & lighting")],
+             ["spools","reel",t("Spulen & ACE","Spools & ACE")],["info","info",t("Gerätedetails & Diagnose","Device details & diagnostics")]]){
+          if(["spools","hardware"].includes(id) && current.attributes.device_profile?.technology==="resin") continue;
+          const el=button(switches,"toggleRow",glyph,text,()=>{
+            if(id==="preview" && !hidden.has(id) && this.tab==="printer" && this.selected===selected &&
+                this.cards.some(c=>c.shadowRoot.querySelector(".screen video,.screen [data-stream]"))){
+              note.textContent=t("Beende zuerst das Livebild.","Stop live video first.");return;
+            }
+            if(hidden.has(id)) hidden.delete(id);else hidden.add(id);
+            el.setAttribute("aria-checked",String(!hidden.has(id)));
+            persist();
+          });
+          el.setAttribute("role","switch");
+          el.dataset.part=id;
+          el.setAttribute("aria-checked",String(!hidden.has(id)));
+          part(el,"i","toggleTrack");
+        }
+        button(page,"prefAction","refill",t("Alle Bereiche anzeigen","Show all sections"),()=>{
+          hidden.clear();persist();show(key);
         });
       } else if(key==="filament" && admin) {
         const inventory=add(page,"anyprinthub-card");
@@ -477,6 +524,7 @@ class AnyPrintHubPanel extends HTMLElement {
         };
         page.update();
         if(admin) {
+          this.diagnosticHistory(page,current.entity_id);
           const save=button(page,"prefAction","save",t("Diagnose herunterladen","Download diagnostics"),async()=>{
             save.disabled=true;
             try {await downloadDiagnostics(this.source,current.entity_id);}
@@ -509,6 +557,56 @@ class AnyPrintHubPanel extends HTMLElement {
     show();
     dialog.showModal();
   }
+  diagnosticHistory(page,entity_id) {
+    const t=this.tr;
+    const root=part(page,"section","historyBox");
+    const header=part(root,"div","between");
+    add(header,"b",t("Verbindungsverlauf","Connection history"));
+    const refresh=button(header,"refresh","refill","",()=>load());
+    refresh.title=t("Aktualisieren","Refresh");
+    refresh.setAttribute("aria-label",refresh.title);
+    const content=add(root,"div");
+    const names={
+      connected:t("Verbunden","Connected"),ready:t("Bereit","Ready"),starting:t("Startet","Starting"),
+      idle:t("Wartet","Standby"),disabled:t("Aus","Off"),connecting:t("Verbindet","Connecting"),
+      subscribing:t("Abos ausstehend","Awaiting subscriptions"),partial:t("Unvollständig","Partial"),
+      disconnected:t("Getrennt","Disconnected"),refused:t("Abgewiesen","Refused"),
+      timeout:t("Zeitüberschreitung","Timeout"),rate_limited:t("Wartezeit","Rate limited"),
+      printing:t("Druck","Print"),print:t("Druck","Print"),online:t("Online","Online"),
+      always:t("Immer","Always"),drying:t("Druck oder Trocknung","Printing or drying"),never:t("Aus","Off")
+    };
+    const load=async()=>{
+      content.replaceChildren();refresh.disabled=true;
+      try{
+        const result=await this.source.callWS({type:"anyprinthub/assistant",action:"diagnostics",entity_id});
+        if(!root.isConnected) return;
+        const events=result.events||[], last=events.at(-1), failed=result.queries_failed||[];
+        add(content,"small",t("Letzte 15 Minuten","Last 15 minutes")+(result.mode?" · MQTT · "+(names[result.mode]||"—"):""));
+        const statuses=[last?.cloud,last?.mqtt];
+        const has=(...keys)=>keys.some(k=>statuses.includes(k));
+        const hint=has("wrong_account","invalid_auth","credentials_error","refused")?
+          t("Prüfe die Kontoanmeldung und melde dich bei Bedarf erneut an.","Check your account and sign in again if required."):
+          has("tls_failed","tls_rejected","certificate_error")?
+          t("Prüfe die HA-Uhrzeit und das MQTT-Zertifikat in den Integrationsoptionen.","Check the HA clock and MQTT certificate in integration options."):
+          has("rate_limited")?t("Die Cloud begrenzt Anfragen. Warte den nächsten automatischen Abruf ab.","Cloud request limit reached. Wait for the next automatic refresh."):
+          has("timeout","disconnected","cannot_connect","unavailable")?t("Prüfe die Internetverbindung von HA. Der nächste Abruf erfolgt automatisch.","Check HA internet access. Retries are automatic."):
+          has("idle")?t("Der gewählte MQTT-Modus wartet auf Aktivität.","The selected MQTT mode is waiting for activity."):
+          has("partial")?t("Einige Druckerdetails fehlen. Prüfe den nächsten Abruf.","Some details are missing. Check the next refresh."):"";
+        if(hint) part(content,"p","historyHint",hint);
+        if(failed.length) add(content,"p",failed.length+t(" Statusabfragen ohne Bestätigung. Siehe Diagnoseexport."," unconfirmed status queries. See diagnostic export."));
+        const timeline=events.filter((e,i)=>!i || e.cloud!==events[i-1].cloud || e.mqtt!==events[i-1].mqtt).reverse();
+        if(!timeline.length) add(content,"p",t("Noch keine Änderungen erfasst.","No changes recorded yet."));
+        for(const e of timeline){
+          const line=part(content,"div","historyLine");
+          line.classList.toggle("ok",e.cloud==="connected" && e.mqtt==="ready");
+          add(line,"time",new Date(Date.now()-1000*e.age_s).toLocaleTimeString(this.source.language));
+          add(line,"span","Cloud · "+(names[e.cloud]||t("Prüfen","Check"))+" / MQTT · "+(names[e.mqtt]||t("Prüfen","Check")));
+        }
+      }catch{add(content,"p",t("Verlauf nicht verfügbar. Versuche es erneut.","History unavailable. Try again."));}
+      finally{refresh.disabled=false;}
+    };
+    load();
+  }
   async cameraSettings(page,field,link,refresh) {
     const t=this.tr;
     const status=field("AnyPrintHub Camera",t("Prüfe …","Checking …"));
@@ -537,8 +635,8 @@ class AnyPrintHubPanel extends HTMLElement {
   }
   migration(dialog,device) {
     const t=this.tr;
-    add(dialog,"p",t("Bei sensor.kobra_x_status gibst du kobra_x ein. Die Vorschau zeigt freie und belegte IDs. Sie ändert nichts.",
-      "For sensor.kobra_x_status enter kobra_x. Preview available and occupied IDs without changing them."));
+    add(dialog,"p",t("Wähle den bisherigen Namensanfang des Druckers oder tippe ihn ein. Bei sensor.kobra_x_current_status ist das kobra_x.",
+      "Select or type the former printer prefix. For sensor.kobra_x_current_status use kobra_x."));
     const label=add(dialog,"label",t("Bisheriges Präfix","Previous prefix"));
     const input=add(label,"input");
     input.maxLength=64;input.placeholder="kobra_x";input.autocomplete="off";
@@ -554,19 +652,101 @@ class AnyPrintHubPanel extends HTMLElement {
           service_data:{device_id:device,prefix,dry_run:true},return_response:true});
         const rows=result.response.entities;
         const names={available:t("Frei","Available"),occupied:t("Belegt","Occupied"),unchanged:t("Unverändert","Unchanged")};
-        add(out,"p",t("Einzelne freie IDs kannst du über die HA-Aktion „V1-kompatible Entitäts-IDs vorbereiten“ übernehmen. Prüfe danach deine Automationen.",
-          "Apply available IDs individually via the HA action “Prepare V1-compatible entity IDs”. Check your automations afterwards."));
-        for(const row of rows) {
-          const item=part(out,"div","mapping");
-          add(item,"b",names[row.state]);
-          add(item,"small",row.source);
-          if(row.source!==row.target) add(item,"small","→ "+row.target);
+        add(out,"p",t("Nur V2-Entitäten. Jede Änderung einzeln bestätigen. Prüfe anschließend Automationen und Dashboards.",
+          "V2 entities only. Confirm each change separately. Review automations and dashboards afterwards."));
+        const filters=part(out,"div","mapFilters");
+        const search=add(out,"input");
+        search.type="search";
+        search.placeholder=t("Entität suchen","Find entity");
+        search.setAttribute("aria-label",search.placeholder);
+        const results=add(out,"div");
+        let filter="all";
+        const matches=(row,key)=>key==="all" || (key==="undo"?row.original:row.state===key);
+        const change=(row,undo)=>{
+          const target=undo?row.original:row.target;
+          results.replaceChildren();
+          filters.hidden=search.hidden=true;
+          const prompt=part(results,"div","mapping");
+          add(prompt,"b",undo?t("Frühere ID wiederherstellen?","Restore previous ID?"):t("V2-Entität umbenennen?","Rename V2 entity?"));
+          add(prompt,"small",row.source);
+          add(prompt,"small","→ "+target);
+          add(prompt,"p",t("Verweise in YAML und Automationen können danach ins Leere zeigen. V1 bleibt unverändert.",
+            "YAML and automation references may stop working. V1 remains unchanged."));
+          const cancel=button(prompt,"prefAction","back",t("Abbrechen","Cancel"),render);
+          const apply=button(prompt,"prefAction","yes",t("Änderung bestätigen","Confirm change"),async()=>{
+            if(input.value.trim().toLowerCase()!==prefix || !prompt.isConnected) return;
+            apply.disabled=cancel.disabled=input.disabled=run.disabled=true;
+            try{
+              await this.source.callWS({type:"call_service",domain:"anyprinthub",service:"migrate_entity_ids",
+                service_data:{device_id:device,prefix,dry_run:false,source:row.source,target,confirmed:true,undo},return_response:true});
+              out.textContent=t("Geändert. Für den Rückweg die Zuordnung erneut prüfen und „Rückweg“ wählen.",
+                "Changed. Preview the mapping again and choose Restore to revert.");
+            }catch{out.textContent=t("Änderung nicht bestätigt. Bitte Zuordnung erneut prüfen.","Change unconfirmed. Preview the mapping again.");}
+            finally{input.disabled=run.disabled=false;}
+          });
+          cancel.focus();
+        };
+        const render=()=>{
+          filters.hidden=search.hidden=false;
+          results.replaceChildren();
+          for(const btn of filters.children) btn.setAttribute("aria-pressed",String(btn.dataset.filter===filter));
+          for(const row of rows){
+            if(!matches(row,filter) || ![row.source,row.target,row.original].join(" ").toLowerCase().includes(search.value.trim().toLowerCase())) continue;
+            const item=part(results,"div","mapping");
+            add(item,"b",names[row.state]);
+            add(item,"small",row.source);
+            if(row.source!==row.target) add(item,"small","→ "+row.target);
+            if(row.state==="available" && filter!=="undo") button(item,"prefAction","arrow",t("Umbenennen","Rename"),()=>change(row,false));
+            if(row.original){
+              add(item,"small",t("Vorher ","Previous ")+row.original);
+              if(row.can_restore) button(item,"prefAction","back",t("Wiederherstellen","Restore"),()=>change(row,true));
+              else add(item,"small",t("Frühere ID bereits belegt.","Previous ID already in use."));
+            }
+          }
+          if(!results.childElementCount) add(results,"p",t("Keine passenden Entitäten.","No matching entities."));
+        };
+        for(const [key,text] of Object.entries({all:t("Alle","All"),...names,undo:t("Rückweg","Restore")})){
+          const count=rows.filter(row=>matches(row,key)).length;
+          const btn=button(filters,"",null,text+" · "+count,()=>{filter=key;render();});
+          btn.dataset.filter=key;btn.disabled=!count;
         }
+        search.oninput=render;render();
       } catch {out.textContent=t("Zuordnung nicht verfügbar. Prüfe deine Adminrechte.","Mapping unavailable. Check your admin access.");}
       finally {run.disabled=input.disabled=false;}
     });
     const out=add(dialog,"div");out.role="status";
-    input.oninput=()=>out.replaceChildren();
+    const suggestions=part(dialog,"div","prefixChoices");
+    run.before(suggestions);
+    const candidates=new Map();
+    const update=()=>{
+      suggestions.replaceChildren();
+      const query=input.value.trim().toLowerCase();
+      const names=[...candidates].filter(([prefix,keys])=>keys.size>=2 && prefix.includes(query))
+        .map(([prefix])=>prefix).sort();
+      if(!names.length) return;
+      add(suggestions,"small",t("Aus V1 · Zuordnung bitte prüfen","From V1 · verify the printer"));
+      for(const value of names.slice(0,8)){
+        const b=button(suggestions,"",input.value===value?"yes":"printer",value,()=>{
+          if(input.disabled) return;
+          input.value=value;out.replaceChildren();update();run.focus();
+        });
+        b.setAttribute("aria-pressed",String(input.value===value));
+      }
+    };
+    input.oninput=()=>{out.replaceChildren();update();};
+    // Disabled devices can be absent from hass.entities. Read the HA registry
+    // only in the administrator's migration dialog. No V1 runtime dependency.
+    this.source.callWS({type:"config/entity_registry/list"}).then(rows=>{
+      if(!dialog.isConnected) return;
+      for(const row of rows){
+        if(row.platform!=="anycubic_ha_integration") continue;
+        const match=/^[a-z_]+\.([a-z0-9]+(?:_[a-z0-9]+)*)_(current_status|printer_online|print_count|total_print_time|nozzle_temperature|job_progress|mqtt_connection_active|ace_spools)$/.exec(row.entity_id);
+        if(!match || match[1].length>64) continue;
+        if(!candidates.has(match[1])) candidates.set(match[1],new Set());
+        candidates.get(match[1]).add(match[2]);
+      }
+      update();
+    }).catch(()=>{});
   }
   notifications() {
     const t=this.tr;
@@ -807,6 +987,15 @@ const styles=`
   .inbox {padding:16px 20px;width:min(460px,94vw);max-height:80dvh;background:var(--surface);color:var(--ink);
     border:1px solid var(--border);border-radius:18px;overscroll-behavior:contain;}
   .migration input {display:block;width:100%;margin-top:6px;padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--surface);color:inherit;}
+  .prefixChoices:not(:empty) {display:flex;flex-wrap:wrap;gap:6px;margin:10px 0;}
+  .prefixChoices small {width:100%;}
+  .prefixChoices button {max-width:100%;display:flex;align-items:center;gap:6px;font-size:13px;border-radius:12px;padding:8px 10px;background:var(--well);min-height:42px;text-align:start;}
+  .prefixChoices button svg {flex:none;width:16px;color:var(--accent);}
+  .prefixChoices span {min-width:0;overflow-wrap:anywhere;}
+  .mapFilters:not([hidden]) {display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;}
+  .mapFilters button {font-size:13px;border-radius:12px;padding:8px 10px;background:var(--well);min-height:40px;}
+  .mapFilters button[aria-pressed=true] {color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);}
+  .migration .mapping small {display:block;margin:4px 0;}
   .migration .mapping {padding:10px 0;border-top:1px solid var(--border);}
   .mapping small {display:block;overflow-wrap:anywhere;}
   .preferences[open] {display:flex;flex-direction:column;padding:0;width:min(480px,95vw);
@@ -835,6 +1024,20 @@ const styles=`
   .prefAction {display:flex;align-items:center;justify-content:center;gap:8px;text-align:center;min-height:44px;width:100%;
     background:var(--wash);color:var(--accent);font-weight:600;text-decoration:none;padding:10px 12px;border-radius:11px;margin:10px 0 0;}
   .prefAction + .prefAction {background:transparent;}
+  .toggleRow {width:100%;display:flex;align-items:center;text-align:start;gap:12px;padding:12px 4px;min-height:54px;border-bottom:1px solid var(--border);}
+  .toggleRow svg {color:var(--accent);flex:none;}
+  .toggleRow span {flex:1;}
+  .toggleTrack {width:40px;height:24px;border-radius:20px;display:flex;align-items:center;padding:3px;background:var(--muted);flex:none;}
+  .toggleTrack::before {content:"";width:18px;height:18px;border-radius:50%;background:var(--surface);}
+  .toggleRow[aria-checked=true] .toggleTrack {background:var(--accent);justify-content:flex-end;}
+  .historyBox {padding:10px 12px 12px;background:var(--well);border-radius:14px;margin:12px 0;}
+  .historyLine {display:grid;grid-template-columns:9px auto 1fr;gap:8px;align-items:baseline;font-size:.84rem;margin-top:12px;line-height:1.5;}
+  .historyLine::before {content:"";width:8px;height:8px;border-radius:50%;background:var(--muted);}
+  .historyLine.ok::before {background:var(--accent);}
+  .historyLine time {font-variant-numeric:tabular-nums;}
+  .historyHint {border-inline-start:3px solid var(--accent);padding-inline-start:10px;}
+  .detail anyprinthub-card[data-hide~="preview"] > .column > :not(.quick),
+  .detail anyprinthub-card[data-hide~="shortcuts"] .quick {display:none;}
   .prefSuccess {color:var(--accent);}
   .preferences .rates input,.preferences .migration input {min-height:44px;font-size:16px;}
   .preferences .rates button[type=submit] {background:var(--accent);color:var(--surface);padding-inline:20px;}

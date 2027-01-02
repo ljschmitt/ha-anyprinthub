@@ -1888,7 +1888,7 @@ class AnyPrintHubCard extends HTMLElement {
       add(wheel,"b",s.slot??"");
     };
     const settings=!!onInventoryChange;
-    let data,tab=settings?"stats":"slots",working=false;
+    let data,tab=settings?"stats":"slots",working=false,filter="all";
     const load=async(action="list",payload={})=>{
       if(working || !body.isConnected) return;
       working=true;
@@ -1929,6 +1929,10 @@ class AnyPrintHubCard extends HTMLElement {
       if(saved) add(body,"p",tr("Lokal gespeichert","Saved locally")).setAttribute("role","status");
       if(tab!=="slots" && data.slots.some(review))
         button(body,tr("Rollenwechsel prüfen","Review spool change"),()=>{tab="slots";overview();},"reel","reviewSlots");
+      const stock=data.rolls.filter(r=>!r.archived);
+      const stored=r=>r.stored??(!r.slot && !r.other);
+      const low=r=>r.remaining<=r.threshold;
+      const newStock=()=>button(body,tr("Lagerrolle anlegen","Add spare spool"),()=>form(null,null),"plus","primary");
       if(tab==="stats"){
         if(settings) {
           add(body,"h3",tr("Druckverlauf dieses Druckers","This printer’s history"));
@@ -1949,6 +1953,7 @@ class AnyPrintHubCard extends HTMLElement {
           add(body,"p",tr("Noch keine Rollen angelegt. Wähle ein belegtes Fach und gib das Restgewicht ein. Der bisherige Druckverlauf bleibt getrennt.",
             "No spools yet. Select an occupied slot and enter the remaining weight. Existing print history stays separate."));
           button(body,tr("Fach auswählen","Select slot"),()=>{tab="slots";overview();},"reel","primary");
+          newStock();
           return;
         }
         for(const [k,title] of [["day",tr("Heute","Today")],["month",tr("Dieser Monat","This month")],["all",tr("Seit Einrichtung","Since setup")]]){
@@ -1960,8 +1965,14 @@ class AnyPrintHubCard extends HTMLElement {
         add(body,"p",tr("Nur gebuchte Mengen zum damaligen Rollenpreis. ≈ enthält Slicer-Schätzungen.","Booked usage at the spool price at booking. ≈ includes slicer estimates."));
         if(data.stats.all.missing) add(body,"small",tr("* Rollen ohne Preis fehlen in den Kosten.","* Cost excludes unpriced spools."));
         add(body,"h4",tr("Aktueller Bestand","Current stock"));
-        const all=data.rolls.filter(r=>!r.archived);
-        add(body,"p",all.length+" "+tr("Spulen","spools")+" · "+grams(all.reduce((sum,r)=>sum+r.remaining,0)));
+        for(const [id,title,items] of [["stored",tr("Im Lager","In stock"),stock.filter(stored)],
+            ["all",tr("Alle Rollen","All spools"),stock],["low",tr("Wenig Material","Running low"),stock.filter(low)]]){
+          const btn=button(body,"",()=>{tab="stock";filter=id;overview();},id==="low"?"info":"reel","stockLine");
+          add(btn,"span",title+" ("+items.length+")");
+          add(btn,"b",grams(items.reduce((sum,r)=>sum+r.remaining,0)));
+          if(id==="low" && items.length) btn.classList.add("rollLow");
+        }
+        newStock();
         return;
       }
       const show=(s,r)=>{
@@ -1973,7 +1984,8 @@ class AnyPrintHubCard extends HTMLElement {
         if(r) add(info,"small",(s?r.name:r.material)+" · "+identity(r));
         else add(info,"small",review(s)?tr("Zuordnung prüfen","Check assignment"):tr("Rolle zuordnen","Assign spool")).className=review(s)?"rollLow":"rollMass";
         if(s) add(info,"small",chip(s));
-        if(tab==="stock" && r.other) add(info,"small",tr("Anderer Drucker","Other printer"));
+        if(tab==="stock") add(info,"small",r.other?tr("Anderer Drucker","Other printer"):
+          stored(r)?tr("Im Lager","In stock"):r.slot?"Slot "+r.slot:tr("Zuordnung prüfen","Check assignment"));
         if(r) {
           if(Number.isFinite(r.used)) add(info,"small",tr("Verbraucht ","Used ")+(r.used_estimated?"≈ ":"")+grams(r.used));
           const right=add(row,"span"); badge(right,r);
@@ -1989,29 +2001,42 @@ class AnyPrintHubCard extends HTMLElement {
         for(const s of data.slots) show(s,data.rolls.find(r=>r.id===s.roll));
         if(data.slots.some(s=>!s.tagged)) add(body,"p",tr("Ohne eindeutige Chip-ID bei jedem Rollenwechsel die Zuordnung prüfen.","Check assignments on every spool change when no unique tag is available."));
       } else {
-        const list=data.rolls.filter(r=>!r.archived);
+        const list=stock;
+        newStock();
         if(!list.length) {
           add(body,"p",settings?tr("Noch keine aktiven Rollen. Lege eine Rolle an einem belegten Fach an.","No active spools. Create a spool for an occupied slot."):
             tr("Lege im Tab „Drucker“ eine Rolle an einem belegten Slot an.","Create a spool on an occupied slot in the Printer tab."));
           if(settings) button(body,tr("Fach auswählen","Select slot"),()=>{tab="slots";overview();},"reel","primary");
         }
         if(list.length) {
+          const picker=add(body,"div");picker.className="stockFilter";
+          for(const [key,text] of [["all",tr("Alle","All")],["stored",tr("Lager","Stock")],["low",tr("Knapp","Low")]]){
+            const b=button(picker,text+" · "+list.filter(r=>key==="all" || (key==="stored"?stored(r):low(r))).length,
+              ()=>{filter=key;overview();});
+            b.setAttribute("aria-pressed",String(key===filter));
+          }
           const search=add(body,"input");
           search.type="search";
           search.className="rollSearch";
           search.placeholder=tr("Rolle oder Hersteller suchen","Find spool or brand");
           search.setAttribute("aria-label",search.placeholder);
           const rows=list.map(r=>{show(null,r);return body.lastElementChild;});
-          search.oninput=()=>rows.forEach((row,i)=>{
+          const empty=add(body,"p",tr("Keine passenden Rollen.","No matching spools."));
+          search.oninput=()=>{
+            rows.forEach((row,i)=>{
             const r=list[i];
-            row.hidden=![r.name,brand(r),r.material,filamentColor(r.color,tr),identity(r),"#"+r.id].join(" ").toLowerCase().includes(search.value.trim().toLowerCase());
-          });
+            row.hidden=(filter==="low" && !low(r)) || (filter==="stored" && !stored(r)) ||
+              ![r.name,brand(r),r.material,filamentColor(r.color,tr),identity(r),"#"+r.id].join(" ").toLowerCase().includes(search.value.trim().toLowerCase());
+            });
+            empty.hidden=rows.some(row=>!row.hidden);
+          };
+          search.oninput();
         }
-        const stored=data.rolls.filter(r=>r.archived);
-        if(stored.length){
+        const archived=data.rolls.filter(r=>r.archived);
+        if(archived.length){
           const details=add(body,"details");
-          add(details,"summary",tr("Archiv","Archive")+" · "+stored.length);
-          for(const r of stored) showInto(details,r);
+          add(details,"summary",tr("Archiv","Archive")+" · "+archived.length);
+          for(const r of archived) showInto(details,r);
         }
       }
     };
@@ -2091,8 +2116,9 @@ class AnyPrintHubCard extends HTMLElement {
       if(!s.linked && (!s.tagged || !r)) button(body,tr("Neue Rolle anlegen","New spool"),()=>form(s,null),"plus","primary");
     };
     const form=(s,r,usage=false)=>{
-      reset();button(body,"‹ "+tr("Zurück","Back"),()=>open(s,r));
-      add(body,"h3",usage?tr("Verbrauch nachtragen","Record usage"):r?tr("Rolle bearbeiten","Edit spool"):slotName(s));
+      const warehouse=!s && !r;
+      reset();button(body,"‹ "+tr("Zurück","Back"),()=>warehouse?overview():open(s,r));
+      add(body,"h3",usage?tr("Verbrauch nachtragen","Record usage"):r?tr("Rolle bearbeiten","Edit spool"):warehouse?tr("Neue Lagerrolle","New spare spool"):slotName(s));
       const f=add(body,"form");
       f.className="rollForm";
       let group=f;
@@ -2122,13 +2148,13 @@ class AnyPrintHubCard extends HTMLElement {
         field("grams",tr("Verbraucht (g)","Used (g)"),"",r.remaining);
         add(f,"small",tr("Wird vom Bestand abgezogen und im Verbrauch erfasst.","Deducts stock and adds to usage."));
       }else{
-        const origin=r||s;
+        const origin=r||s||{material:"PLA",color:null};
         const preview=add(f,"div");preview.className="fileHeader rollPreview";
         coil(preview,origin,r);
         const caption=add(preview,"div"), summary=add(caption,"b");
-        add(caption,"small",r?(r.tagged?tr("RFID verknüpft","RFID linked"):tr("Ohne RFID-Verknüpfung","No RFID link")):chip(s));
+        add(caption,"small",r?(r.tagged?tr("RFID verknüpft","RFID linked"):tr("Ohne RFID-Verknüpfung","No RFID link")):warehouse?tr("Im Lager · ohne Fach","In stock · no slot"):chip(s));
         section(tr("Rollenprofil","Spool profile"));
-        field("name",tr("Name","Name"),r?.name??s.material+" · "+(data.rolls.length+1),48,"text");
+        field("name",tr("Name","Name"),r?.name??origin.material+" · "+(data.rolls.length+1),48,"text");
         const code=field("code",tr("Rollen-ID","Spool ID"),r?.code,32,"text");
         code.placeholder=r?r.id.toUpperCase():tr("Automatisch","Automatic");
         code.oninput=()=>{
@@ -2198,10 +2224,11 @@ class AnyPrintHubCard extends HTMLElement {
           const input=f.elements.namedItem(k);
           if(input.type==="number") values[k]=input.value===""?null:input.valueAsNumber;
           else if(input.type==="color"){
-            if(input.dataset.chosen || (r||s).color) values[k]=input.value.slice(1).match(/../g).map(v=>parseInt(v,16));
+            if(input.dataset.chosen || (r||s)?.color) values[k]=input.value.slice(1).match(/../g).map(v=>parseInt(v,16));
             else delete values[k];
           }else values[k]=values[k].trim();
         }
+        if(warehouse){tab="stock";filter="stored";load("stock",values);return;}
         if(r) values.roll=r.id; else values.slot=s.slot;
         if(r && !usage && f.elements.remaining.dataset.weighed) values.weighed=true;
         if(!r && (s.roll || review(s))) {
@@ -2381,11 +2408,47 @@ class AnyPrintHubCard extends HTMLElement {
       button(body,tr("Jetzt hochladen","Upload now"),()=>send("save",item.key),"upload","primary");
       button(body,tr("Zurück","Back"),()=>prepare(item,detail));
     };
+    const previewPlate=(tx,item,plates=item.plates)=>{
+      if(transfer!==tx || !body.isConnected) return;
+      reset();
+      add(body,"h3",tr("3MF-Vorschau","3MF preview"));
+      add(body,"b",item.name);
+      add(body,"small",tr("Nur lokal in HA · kein Cloud-Upload oder Druck","Local preview in HA · no cloud upload or print"));
+      if(plates?.length){
+        const label=add(body,"label",tr("Druckplatte","Plate"));
+        const select=add(label,"select");
+        select.add(new Option(tr("Bitte wählen","Choose a plate"),""));
+        plates.forEach((v,i)=>select.add(new Option((i+1)+" · "+v,String(i+1))));
+        select.value=String(item.plate||"");
+        select.onchange=async()=>{
+          if(!select.value) return;
+          const plate=Number(select.value);
+          select.disabled=true;
+          add(body,"p",tr("Druckbahnen werden berechnet …","Reading toolpaths …")).role="status";
+          try{
+            const next=await request("inspect",{key:tx.key,plate});
+            previewPlate(tx,{...next,plate},plates);
+          }catch(err){await transferError(tx,err);}
+        };
+      }else if(plates) add(body,"p",tr("Keine Druckbahnen enthalten. Exportiere das Modell im Slicer als geslicte 3MF-Datei.",
+        "No toolpaths found. Export a sliced 3MF from your slicer."));
+      if(item.paths){
+        const box=add(body,"div");box.className="platePreview";
+        clearPaths=paths3D(box,item.paths,tr);
+        add(body,"small",tr("Ziehen zum Drehen","Drag to rotate"));
+      }else if(item.image){
+        const img=add(body,"img");img.alt=tr("Druckplatte","Plate");img.src="data:image/png;base64,"+item.image;
+      }
+      const facts=[item.target,Number.isFinite(item.grams)?item.grams.toLocaleString(this.source.language)+" g":"",
+        item.seconds?Math.ceil(item.seconds/60)+" min":"",...(item.paints||[]).map(p=>p.material)].filter(Boolean);
+      if(facts.length) add(body,"p",[...new Set(facts)].join(" · "));
+      button(body,tr("Zur Cloud","Back to cloud"),backCloud,"cloud");
+    };
     const analyze=async file=>{
       if(!file || transfer) return;
-      if(!/\.gcode(?:\.gz)?$/i.test(file.name) || !file.size || file.size>104857600) {
+      if(!/\.(?:gcode(?:\.gz)?|3mf)$/i.test(file.name) || !file.size || file.size>104857600) {
         const warning=body.querySelector(".dropHint");
-        if(warning) warning.textContent=tr("Nur .gcode oder .gcode.gz bis 100 MiB.","Choose .gcode or .gcode.gz up to 100 MiB.");
+        if(warning) warning.textContent=tr("Nur G-Code, G-Code.gz oder 3MF bis 100 MiB.","Choose G-code, G-code.gz or 3MF up to 100 MiB.");
         return;
       }
       const tx={size:file.size,name:file.name,controller:new AbortController()};
@@ -2398,18 +2461,19 @@ class AnyPrintHubCard extends HTMLElement {
         await this.stageFile(file,tx.key,tx.controller.signal,update);
         update(file.size,"analyzing");
         const item=await request("inspect",{key:tx.key});
+        if(item.preview_only){previewPlate(tx,item);return;}
         const detail=await request("detail",{key:tx.key});
         if(transfer===tx && body.isConnected){source="upload";prepare(item,detail);}
       } catch(err){await transferError(tx,err);}
     };
     const dropzone=()=>{
       const input=add(body,"input");
-      input.type="file";input.hidden=true;input.accept=".gcode,.gcode.gz,.gz";
+      input.type="file";input.hidden=true;input.accept=".gcode,.gcode.gz,.gz,.3mf";
       input.onchange=()=>analyze(input.files[0]);
       const zone=button(body,"",()=>input.click(),"upload","fileDrop");
       const text=add(zone,"span");
       add(text,"b",tr("G-Code wählen oder hier ablegen","Choose or drop G-code"));
-      add(text,"small",tr("Lokal in HA prüfen · bis 100 MiB","Analyze locally in HA · up to 100 MiB")).className="dropHint";
+      add(text,"small",tr("Auch 3MF-Vorschau · lokal bis 100 MiB","Includes 3MF preview · local up to 100 MiB")).className="dropHint";
       zone.ondragover=e=>{e.preventDefault();zone.classList.add("drag");};
       zone.ondragleave=()=>zone.classList.remove("drag");
       zone.ondrop=e=>{
@@ -3024,12 +3088,12 @@ class AnyPrintHubCard extends HTMLElement {
       pick.append(tr("3D aus lokaler Datei","3D from local file"));
       const file = document.createElement("input");
       file.type="file";
-      file.accept=".gcode,.gcode.gz,.gcode.3mf";
+      file.accept=".gcode,.gcode.gz,.3mf";
       file.onchange = async () => {
         const source = file.files?.[0];
         if (!source || task.signal.aborted) return;
         file.value = "";
-        if (!source.size || source.size>104857600 || !/\.gcode(?:\.gz|\.3mf)?$/i.test(source.name) ||
+        if (!source.size || source.size>104857600 || !/\.(?:gcode(?:\.gz)?|3mf)$/i.test(source.name) ||
             (state.attributes.job_name && state.attributes.job_name!==source.name)) {
           status.textContent = tr("Gleichnamigen G-Code oder G-Code-3MF mit einer Platte wählen (max. 100 MiB).","Choose matching G-code or single-plate G-code 3MF (up to 100 MiB).");
           return;
@@ -3662,6 +3726,9 @@ class AnyPrintHubCard extends HTMLElement {
         box-shadow:inset 0 0 0 2px #8995a586; }
       .rollWheel b { display:grid; place-items:center; width:23px; height:23px; border-radius:50%;
         color:var(--primary-text-color,#202c39); background:var(--card-background-color,#fff); font-size:.8rem; }
+      .stockFilter {display:flex;gap:6px;flex-wrap:wrap;}
+      dialog .library .stockFilter button {width:auto;flex:1;padding:6px 3px;font-size:.81rem;}
+      .stockLine span {flex:1;text-align:start;}
       .inventory progress { margin:18px 0 9px; }
       .rollMass { color:var(--primary-color,#1688ab); }
       .slot small.rollLow,.rollLow,dialog .inventory small.rollLow { color:var(--warning-color,#bf6415); }
@@ -3883,6 +3950,8 @@ class AnyPrintHubCard extends HTMLElement {
       .screen { position:relative; display:grid; place-items:center; background:radial-gradient(ellipse at 50% 70%,#27384a,#0c1521);
         aspect-ratio:16/9; width:100%; min-height:100px; color:#e7f2ff; overflow:hidden; }
       .screen > svg,.screen > img { position:absolute; width:76%; height:76%; object-fit:contain; }
+      .platePreview {position:relative;aspect-ratio:4/3;max-height:380px;margin-top:12px;border-radius:14px;overflow:hidden;background:#142235;}
+      .library label select {min-width:0;max-width:62%;}
       .fileHero.objectPreview { position:relative; background:#142235; min-height:96px; }
       .fileHero.objectPreview small { position:absolute; bottom:0; color:white; background:#0b1528ad; pointer-events:none; }
       .pathView { width:100%; height:100%; position:absolute; inset:0; cursor:grab; touch-action:none; }
@@ -4026,6 +4095,11 @@ class AnyPrintHubCard extends HTMLElement {
       :host([data-detail]) { display:block; container-type:inline-size; }
       :host([data-detail]) ha-card { background:none; box-shadow:none; padding:0; border:0; }
       .printerDesk,.rackRow,.infoRow { display:grid; gap:16px; align-items:start; min-width:0; }
+      :host([data-hide~="preview"]) .printerDesk {grid-template-columns:minmax(0,1fr);}
+      :host([data-hide~="preview"][data-hide~="shortcuts"]) .printerDesk>slot,
+      :host([data-hide~="hardware"]) .overviewBox>details.equipment,
+      :host([data-hide~="spools"]) .rackRow,
+      :host([data-hide~="info"]) .infoRow {display:none;}
       .printerDesk { grid-template-columns:minmax(0,1.12fr) minmax(0,1fr); }
       .rackRow,.infoRow { grid-column:1/-1; grid-template-columns:minmax(0,1fr); }
       .infoRow { grid-template-columns:repeat(auto-fit,minmax(min(100%,395px),1fr)); }
@@ -4539,7 +4613,7 @@ class AnyPrintHubCard extends HTMLElement {
     const connected = tr("verbunden", "connected");
     const issues = {
       disabled: tr("aus", "off"), connecting: tr("Verbindungsaufbau", "connecting"),
-      idle: tr("Warte auf Druckauftrag", "waiting for print"),
+      idle: tr("Warte auf Aktivität", "waiting for activity"),
       subscribing: tr("Warte auf Bestätigung", "awaiting confirmation"),
       certificate_error: tr("CA prüfen", "check CA"), invalid_auth: tr("Neu anmelden", "sign in again"),
       tls_rejected: tr("TLS-Verbindung abgelehnt", "TLS connection rejected"),

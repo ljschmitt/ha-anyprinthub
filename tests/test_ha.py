@@ -191,7 +191,7 @@ async def test_package_progress_retry_and_separate_mqtt_choice(hass, app):
         await flow.async_configure(fid, {"access_token": "fixture"})
         form = await flow.async_configure(fid, {"printers": ["1"]})
         assert form["data_schema"]({}) == {
-            "download_package": False, "consent": False, "print_only": False, "query_lights": False,
+            "download_package": False, "consent": False, "mqtt_mode": "always", "file_names": False, "query_lights": False,
             "allow_preferences": False, "allow_material_profiles": False,
             **{"query_" + key: False for key in config_flow.QUERIES},
         }
@@ -201,7 +201,7 @@ async def test_package_progress_retry_and_separate_mqtt_choice(hass, app):
         assert denied["errors"] == {"base": "mqtt_consent_required"}
         denied = await flow.async_configure(fid, {"query_lights": True})
         assert denied["errors"] == {"base": "mqtt_consent_required"}
-        denied = await flow.async_configure(fid, {"print_only": True})
+        denied = await flow.async_configure(fid, {"mqtt_mode": "print"})
         assert denied["errors"] == {"base": "mqtt_consent_required"}
         fetch.assert_not_called()
 
@@ -216,11 +216,11 @@ async def test_package_progress_retry_and_separate_mqtt_choice(hass, app):
 
         error = await submit(flow, fid, True)
         assert error["errors"] == {"base": "package_failed"}
-        assert not any(error["data_schema"]({}).values())
+        assert not any(v for k, v in error["data_schema"]({}).items() if k != "mqtt_mode")
         handshake.assert_not_called()
         rejected = await submit(flow, fid, True)
         assert rejected["errors"] == {"base": "tls_rejected"}
-        assert not any(rejected["data_schema"]({}).values())
+        assert not any(v for k, v in rejected["data_schema"]({}).items() if k != "mqtt_mode")
         entry = (await submit(flow, fid, False))["result"]
         await hass.async_block_till_done()
         assert entry.options == {"mqtt_consent": 0}
@@ -1489,6 +1489,46 @@ async def test_workbench_status_gating_and_archive(hass, app):
         rt._mqtt_event("disconnected")
         assert not rt._query_targets()
         assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_modes_and_optional_file_names(hass):
+    from types import SimpleNamespace
+    from custom_components.anyprinthub.file_manager import FileManager
+
+    rt = runtime.Runtime.__new__(runtime.Runtime)
+    options = {}
+    rt.entry = SimpleNamespace(options=options)
+    rt._busy, rt.broker, rt.manual_mqtt = set(), None, False
+    values = {"printer_online": SimpleNamespace(value="off")}
+    rt.values, rt.current = {"demo": values}, lambda _: values
+    rt._notify = lambda: None
+    assert rt._mqtt_wanted()
+    for mode in ("print", "drying", "online", "never"):
+        options["mqtt_mode"] = mode
+        assert not rt._mqtt_wanted()
+    values["printer_online"].value = "on"
+    options["mqtt_mode"] = "online"
+    assert rt._mqtt_wanted()
+    options["mqtt_mode"] = "drying"
+    assert not rt._mqtt_wanted()
+    values[runtime.DRYING_KEYS[1]] = SimpleNamespace(active=True)
+    assert rt._mqtt_wanted()
+    options["mqtt_mode"] = "print"
+    assert not rt._mqtt_wanted()
+    rt._busy.add("demo")
+    assert rt._mqtt_wanted()
+    options["mqtt_mode"] = "never"
+    assert not rt._mqtt_wanted()
+    fm = FileManager(rt)
+    listing = SimpleNamespace(source="usb", path="/", more=False, items={
+        i: dict(name=f"test{i}.gcode", folder=i==0) for i in range(104)})
+    fm.remember_count("demo", listing)
+    assert "file_names" not in fm.counts["demo", "usb"]
+    options["file_names"] = True
+    fm.remember_count("demo", listing)
+    shown = fm.counts["demo", "usb"]
+    assert shown["files"] == 103 and len(shown["file_names"]) == 100 and shown["truncated"]
+    assert shown["file_names"][0] == "test1.gcode"
 
 
 async def test_mqtt_print_only_follows_selected_cloud_printers(hass, app):
@@ -3219,6 +3259,15 @@ async def test_upload_and_delete_are_explicit_and_scoped(hass, app, hass_ws_clie
                 response = await request("inspect", count == 1, key=result["key"], preview_job=third["key"])
                 if count == 1:
                     assert response["paths"] == geometry
+            result = await request("begin", name="Test.3mf", size=len(data))
+            headers = {"X-Offset": "0", "X-Transfer": result["key"]}
+            assert (await http.post("/api/anyprinthub/transfer", data=data, headers=headers)).status == 200
+            choice = await request("inspect", key=result["key"])
+            assert choice["preview_only"] and len(choice["plates"]) == 2
+            plate = await request("inspect", key=result["key"], plate=2)
+            assert plate["paths"] == geometry and rt.files.transfer.phase == "preview"
+            await request("save", False, key=result["key"], confirmed=True)
+            await request("abort", key=result["key"])
             row["is_printing"] = 1
             await rt._sync_account()
             assert not rt.files.job_preview(pid)
@@ -3300,6 +3349,19 @@ async def test_resin_settings_and_compatibility_preview(hass, app, hass_admin_us
         await call("migrate_entity_ids", **args, confirmed=True)
         await hass.async_block_till_done()
         assert reg.async_get(pair["target"]) and not reg.async_get(pair["source"])
+        current = await call("migrate_entity_ids", prefix="tester")
+        undo = next(x for x in current["entities"] if x["source"] == pair["target"])
+        assert undo["can_restore"] and undo["original"] == pair["source"]
+        revert = dict(prefix="tester", dry_run=False, undo=True, confirmed=True, source=pair["target"])
+        with pytest.raises(HomeAssistantError):
+            await call("migrate_entity_ids", **revert, target="sensor.unrelated")
+        hass.states.async_set(pair["source"], "occupied")
+        with pytest.raises(HomeAssistantError):
+            await call("migrate_entity_ids", **revert, target=pair["source"])
+        hass.states.async_remove(pair["source"])
+        await call("migrate_entity_ids", **revert, target=pair["source"])
+        await hass.async_block_till_done()
+        assert reg.async_get(pair["source"]) and not reg.async_get(pair["target"])
         with pytest.raises(Unauthorized):
             await call("change_print_on_time", hass_read_only_user, current=2.5, time=2.75, confirmed=True)
         for val in (0, 61, True, 1.2345, "nan"):

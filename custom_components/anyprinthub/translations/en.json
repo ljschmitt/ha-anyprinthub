@@ -94,6 +94,10 @@
         },
         "confirmed": {
           "name": "Confirm rename"
+        },
+        "undo": {
+          "name": "Restore previous ID",
+          "description": "Requires a recorded mapping and an available original ID."
         }
       }
     },
@@ -742,7 +746,6 @@
         "data": {
           "download_package": "Download the CA from the Slicer package if needed",
           "consent": "Enable MQTT for live data",
-          "print_only": "Connect MQTT while printing (15 minutes extra after printing)",
           "allow_material_profiles": "Kobra X – Edit material profiles on the printer (admins only, confirmation required)",
           "allow_preferences": "Allow changes to print assistant, AI and flush volume (admins only, confirmation required)",
           "query_lights": "Query light status on connection (printer order 1232, no switching)",
@@ -751,7 +754,13 @@
           "query_fans": "Query fans based on print activity",
           "query_calibration": "Query calibration status",
           "query_extruder": "Query extruder and filament sensor",
-          "query_material": "Query ACE and spool holder automatically (about every 3 minutes)"
+          "query_material": "Query ACE and spool holder automatically (about every 3 minutes)",
+          "mqtt_mode": "MQTT connection",
+          "file_names": "Show file names in HA sensors"
+        },
+        "data_description": {
+          "mqtt_mode": "Active modes require MQTT consent. Print and drying modes stay connected for 15 extra minutes.",
+          "file_names": "Optional. Up to 100 names per source, visible to sensor readers and potentially saved in HA history."
         }
       }
     },
@@ -800,7 +809,6 @@
         "data": {
           "download_package": "Download the CA from the Slicer package if needed",
           "consent": "Enable MQTT for live data",
-          "print_only": "Connect MQTT while printing (15 minutes extra after printing)",
           "allow_material_profiles": "Kobra X – Edit material profiles on the printer (admins only, confirmation required)",
           "allow_preferences": "Allow changes to print assistant, AI and flush volume (admins only, confirmation required)",
           "query_lights": "Query light status on connection (printer order 1232, no switching)",
@@ -809,7 +817,13 @@
           "query_fans": "Query fans based on print activity",
           "query_calibration": "Query calibration status",
           "query_extruder": "Query extruder and filament sensor",
-          "query_material": "Query ACE and spool holder automatically (about every 3 minutes)"
+          "query_material": "Query ACE and spool holder automatically (about every 3 minutes)",
+          "mqtt_mode": "MQTT connection",
+          "file_names": "Show file names in HA sensors"
+        },
+        "data_description": {
+          "mqtt_mode": "Active modes require MQTT consent. Print and drying modes stay connected for 15 extra minutes.",
+          "file_names": "Optional. Up to 100 names per source, visible to sensor readers and potentially saved in HA history."
         }
       }
     },
@@ -1205,6 +1219,17 @@
       },
       "filament_low": {
         "name": "Filament low"
+      }
+    }
+  },
+  "selector": {
+    "mqtt_mode": {
+      "options": {
+        "always": "Always",
+        "print": "While printing",
+        "drying": "While printing or drying",
+        "online": "While any printer is online",
+        "never": "Off · cloud only"
       }
     }
   }

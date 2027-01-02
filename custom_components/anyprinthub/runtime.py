@@ -215,8 +215,24 @@ class Runtime:
                 registry.async_update_device(device.id, model=info["model"], model_id=info["model_id"],
                                              sw_version=info["sw_version"])
 
+    @property
+    def mqtt_mode(self):
+        options = self.entry.options
+        return options.get("mqtt_mode", "print" if options.get("print_only") else "always")
+
     def _mqtt_wanted(self):
-        if not self.entry.options.get("print_only") or self._busy or self.manual_mqtt:
+        mode = self.mqtt_mode
+        if mode == "never":
+            return False
+        if mode == "online":
+            return self.manual_mqtt or any(_value(self.current(pid), "printer_online") == "on"
+                                           for pid in self.values)
+        drying = mode == "drying" and any(
+            getattr(values.get(k), "active", False)
+            for pid in self.values if _value(values := self.current(pid), "printer_online") == "on"
+            for k in DRYING_KEYS
+        )
+        if mode == "always" or self._busy or drying or self.manual_mqtt:
             self._idle_since = None
             return True
         if self._idle_since is None:
@@ -1374,7 +1390,8 @@ class Runtime:
         self._record_status()
         now = time.monotonic()
         info = self.printer_traffic(pid, breakdown=True)
-        return {"schema": 1, "subscribed": info["mqtt_subscribed"], "reports": info["mqtt_types"],
+        return {"schema": 1, "mode": self.mqtt_mode if self.mqtt_enabled else "never",
+                "subscribed": info["mqtt_subscribed"], "reports": info["mqtt_types"],
                 "recording": self._recording(pid, now),
                 "directories": {key: state for (target, key), state in self.files.directory_state.items()
                                 if target == pid},

@@ -12,7 +12,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
         keys = {prefix + "multi_color_box_runout_refill": ace.GROUPS[box]
                 for box, prefix in enumerate(("", "secondary_"))}
         discover(hass, entry, async_add_entities, Refill, keys, keys)
-    if entry.runtime_data.mqtt_enabled and entry.options.get("print_only"):
+    if entry.runtime_data.mqtt_enabled and entry.runtime_data.mqtt_mode in ("online", "print", "drying"):
         async_add_entities([ManualMqtt(entry)])
 
 

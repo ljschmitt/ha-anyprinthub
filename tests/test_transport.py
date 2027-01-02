@@ -234,6 +234,36 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
         rolls.reconcile({"r": roll}, {"two": a})
         self.assertEqual(roll["scope"], "two")
 
+    def test_spare_stock_and_history_previews(self):
+        from custom_components.anyprinthub import archive, rolls
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "inventory.sqlite3"
+            machine = dict(slots={}, busy=False, job=None, paints=[], file=None)
+
+            def update(**msg):
+                return rolls.update(path, "example", {"a": machine}, "2025-02-02", "a", msg)
+
+            rev = update(action="list")[2]
+            profile = dict(action="stock", name="Reserve", material="PLA", capacity=1000, remaining=40,
+                           threshold=80, revision=rev, color=[12, 34, 56], manufacturer="Example")
+            with self.assertRaises(ValueError):
+                update(**profile, slot=2)
+            state, totals, rev, _ = update(**profile)
+            rid, = state["rolls"]
+            assert state["rolls"][rid]["scope"] is None and totals["all"]["grams"] == 0
+            slot = dict(slot=1, bay="ace/0/0", material="PLA", loaded=True, wire=0,
+                        color=[12, 34, 56], tag=None, fed=True, source="ace")
+            machine["slots"][1] = slot
+            state, _, rev, _ = update(action="list")
+            assert not rolls.locate(state["rolls"], "a", slot)
+            state, _, _, _ = update(action="assign", revision=rev, roll=rid, slot=1)
+            assert rolls.locate(state["rolls"], "a", slot) == rid
+            archive.save(path, [("a","job",None,{"result":"finished","name":"Example.gcode.3mf"},None)], {})
+            archive.store_picture(path, "a", "job", b"demo")
+            self.assertEqual(archive.file_preview(path,"a","example.GCODE.GZ"), "ZGVtbw==")
+            self.assertIsNone(archive.file_preview(path,"a","examples.3mf"))
+            self.assertIsNone(archive.file_preview(path,"b","example.3mf"))
+
     def test_local_spool_profile_and_change_review(self):
         from custom_components.anyprinthub import rolls
 

@@ -37,7 +37,7 @@ class UploadView(HomeAssistantView):
         return web.json_response({"received": upload.received})
 
 
-def plate_preview(fp, model):
+def plate_preview(fp, model, number=None):
     """Read one bounded print plate. Never extract archive paths or upload a 3MF."""
     try:
         # Bound central directory allocation before constructing ZipFile.
@@ -49,9 +49,13 @@ def plate_preview(fp, model):
             raise ValueError
         with zipfile.ZipFile(fp) as archive, tempfile.TemporaryFile() as plate:
             entries = [e for e in archive.infolist() if e.filename.lower().endswith(".gcode")]
-            if len(entries) != 1:
+            if len(entries) > 32 or len(archive.infolist()) > 512:
                 raise ValueError
-            item = entries[0]
+            if number is None and len(entries) != 1:
+                return {"plates": [e.filename.rsplit("/", 1)[-1][:100] for e in entries]}
+            if number is not None and (type(number) is not int or not 1 <= number <= len(entries)):
+                raise ValueError
+            item = entries[(number or 1) - 1]
             if (item.flag_bits & 1 or item.compress_type not in (zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED)
                     or not 0 < item.file_size <= min(gcode.MAX_BYTES, 200 * item.compress_size)):
                 raise ValueError
@@ -75,7 +79,7 @@ def plate_preview(fp, model):
 
 class Transfer:
     def __init__(self, rt, owner, authorize, name, size):
-        if (not files.valid_name(name) or not name.lower().endswith((*gcode.SUFFIXES, ".gcode.3mf"))
+        if (not files.valid_name(name) or not name.lower().endswith((*gcode.SUFFIXES, ".3mf"))
                 or type(size) is not int or not 0 < size <= gcode.MAX_BYTES):
             raise ValueError
         self.rt, self.owner, self.authorize = rt, owner, authorize
@@ -109,14 +113,14 @@ class Transfer:
                 raise OSError
             self.received += len(data)
 
-    async def inspect(self, model):
+    async def inspect(self, model, plate=None):
         async with self.lock:
             self.check()
-            if self.phase != "local" or self.received != self.size:
+            if self.phase not in ("local", "preview") or self.received != self.size:
                 raise ValueError
             self.phase = "analyzing"
-            if self.name.lower().endswith(".gcode.3mf"):
-                result = await self.rt.hass.async_add_executor_job(plate_preview, self.fp, model)
+            if self.name.lower().endswith(".3mf"):
+                result = await self.rt.hass.async_add_executor_job(plate_preview, self.fp, model, plate)
                 self.check()
                 self.phase = "preview"
                 return dict(result, name=self.name)

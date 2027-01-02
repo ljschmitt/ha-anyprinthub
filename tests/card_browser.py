@@ -334,6 +334,8 @@ def dashboard(browser, origin="https://example.test/"):
         states:{"sensor.one":device("sensor.one","Kobra 3",true),"sensor.two":device("sensor.two","Kobra X",false)},
         callWS:async m=>{
           calls.push(m);
+          if(m.type==="config/entity_registry/list")return ["printer_online","current_status","print_count"].map(key=>({
+            platform:"anycubic_ha_integration",entity_id:"sensor.demo_"+key}));
           if(m.type==="anyprinthub/history") return m.statistics?summary:{total:43,saved:43,sync:"ready",
             jobs:["Halter","Lager","Spulenadapter","Deckel","Clip"].map((name,i)=>({name:name+".gcode",minutes:60+i*20,
               amount:25+i,unit:"g",date:"2025-06-11T12:10:00Z",result:i===1?"cancelled":"finished"}))};
@@ -492,9 +494,20 @@ def dashboard(browser, origin="https://example.test/"):
     gear = page.get_by_role("button", name="Einstellungen", exact=True)
     gear.click()
     prefs = page.locator("dialog.preferences")
-    assert prefs.locator(".prefRow").count() == 7
+    assert prefs.locator(".prefRow").count() == 8
     assert page.evaluate("!calls.length && !probes")
     back = prefs.get_by_role("button", name="Zurück", exact=True)
+    prefs.locator("[data-section=layout]").click()
+    prefs.locator("[data-part=spools]").click()
+    assert not page.locator(".rackRow").is_visible()
+    prefs.locator("[data-part=preview]").click()
+    assert not page.locator(".detail .column > :not(.quick)").first.is_visible()
+    assert page.locator(".detail .column > .quick").is_visible()
+    prefs.locator("[data-part=shortcuts]").click()
+    assert not page.locator(".detail .column > .quick").is_visible()
+    prefs.get_by_text("Alle Bereiche anzeigen").click()
+    assert page.locator(".rackRow").is_visible()
+    back.click()
     prefs.locator("[data-section=printers]").click()
     assert "Kobra X" in prefs.locator("[aria-pressed=true]").inner_text()
     assert prefs.locator("a").get_attribute("href") == "/config/devices/device/synthetic"
@@ -528,7 +541,8 @@ def dashboard(browser, origin="https://example.test/"):
         }
         if(m.type==="anyprinthub/assistant" && m.action==="diagnostics") {
           settingsCalls.push(m.entity_id);
-          return {status:"ok"};
+          return {mode:"always",events:[{age_s:130,cloud:"connected",mqtt:"ready"},
+            {age_s:12,cloud:"connected",mqtt:"tls_failed"}]};
         }
         return original(m);
       }
@@ -540,16 +554,21 @@ def dashboard(browser, origin="https://example.test/"):
     back.click()
     prefs.locator("[data-section=diagnostics]").click()
     assert "Verbunden" in prefs.inner_text()
+    assert prefs.locator(".historyLine").count()==2
+    assert "MQTT-Zertifikat" in prefs.inner_text()
     with page.expect_download() as downloaded:
         prefs.locator(".prefAction").click()
     assert downloaded.value.suggested_filename == "anyprinthub-diagnostics.json"
-    assert page.evaluate("settingsCalls") == ["app","sensor.one"]
+    assert page.evaluate("settingsCalls") == ["app","sensor.one","sensor.one"]
     back.click()
     page.keyboard.press("Escape")
     assert gear.evaluate("el=>el.getRootNode().activeElement===el")
     gear.click()
     prefs.locator("[data-section=migration]").click()
+    page.locator(".prefixChoices button").click()
+    assert page.locator(".migration input").input_value()=="demo"
     page.locator(".migration input").fill("bad prefix")
+    assert not page.locator(".prefixChoices button").count()
     page.locator(".migration .notice").click()
     assert "Unterstriche" in page.locator(".migration").inner_text()
     page.evaluate("""() => {
@@ -557,14 +576,22 @@ def dashboard(browser, origin="https://example.test/"):
       source.callWS=async m=>{
         if(m.type!=="call_service")return original(m);
         if(m.service!=="migrate_entity_ids"||!m.service_data.dry_run) throw Error();
-        return {response:{entities:[{state:"occupied",source:"sensor.new",target:"sensor.old"}]}};
+        return {response:{entities:[{state:"occupied",source:"sensor.new",target:"sensor.old"},
+          {state:"available",source:"sensor.second",target:"sensor.free"},
+          {state:"unchanged",source:"sensor.third",target:"sensor.third",original:"sensor.previous",can_restore:true}]}};
       };
     }""")
     page.locator(".migration input").fill("demo")
     page.locator(".migration .notice").click()
-    assert "Belegt" in page.locator(".migration .mapping").inner_text()
+    assert "Belegt" in page.locator(".migration .mapping").first.inner_text()
+    prefs.locator("[data-filter=undo]").click()
+    assert prefs.locator(".mapping").count()==1
+    prefs.get_by_text("Wiederherstellen",exact=True).click()
+    assert "sensor.previous" in prefs.locator(".mapping").inner_text()
+    prefs.get_by_text("Abbrechen",exact=True).click()
     page.keyboard.press("Escape")
-    assert page.evaluate("calls.length===0")
+    assert page.evaluate("calls.length===1 && calls[0].type==='config/entity_registry/list'")
+    page.evaluate("calls.length=0")
     gear.click()
     prefs.locator("[data-section=filament]").click()
     assert "1.098 g" in prefs.locator(".inventory").inner_text()
@@ -603,6 +630,9 @@ def dashboard(browser, origin="https://example.test/"):
     }""")
     gear.click()
     prefs.locator("[data-section=filament]").click()
+    prefs.get_by_text("Lagerrolle anlegen").click()
+    assert prefs.locator("[name=material]").input_value()=="PLA"
+    prefs.get_by_text("‹ Zurück").click()
     prefs.get_by_role("button", name="Fach auswählen").click()
     prefs.locator(".rollRow").first.click()
     prefs.get_by_role("button", name="Neue Rolle anlegen").click()
@@ -1316,7 +1346,11 @@ def main():
           };
           card.source.callWS=async m=>{
             if(m.action==="begin"||m.action==="inspect"){
+              if(m.action==="begin")window.isPlate=m.name.endsWith(".3mf");
               orders.push(m);
+              if(window.isPlate && m.action==="inspect") return {preview_only:true,name:"sample.3mf",
+                ...(!m.plate?{plates:["plate_1.gcode","plate_2.gcode"]}:
+                  {paths:btoa(String.fromCharCode(...new Uint8Array(new Float32Array([0,0,0,1,1,1]).buffer))),grams:25})};
               return {key:"upload",size:3520896,name:"Planetengetriebe.gcode",grams:26.3};
             }
             if(m.action==="delete_review"){
@@ -1335,6 +1369,13 @@ def main():
         card.locator("button.files").click()
         modal.locator(".fileDrop").wait_for()
         assert modal.locator(".view").evaluate("el=>el.scrollWidth<=el.clientWidth")
+        modal.locator("input[type=file]").set_input_files({
+            "name":"sample.3mf","mimeType":"application/zip","buffer":b"synthetic"})
+        modal.locator("select").select_option("2")
+        modal.locator(".platePreview .pathView").wait_for()
+        assert "25 g" in modal.inner_text() and not modal.locator("button.primary").count()
+        assert page.evaluate("orders.at(-1).plate===2")
+        modal.get_by_text("Zur Cloud",exact=True).click()
         modal.locator(".fileRow").last.click()
         modal.get_by_text("Datei löschen", exact=True).click()
         modal.locator("button.danger").wait_for()
@@ -1404,6 +1445,11 @@ def main():
         modal.locator(".fileTabs button").last.click()
         assert "Dieser Monat" in modal.inner_text()
         assert page.evaluate("rollCalls.length===3 && rollCalls.at(-1).slot===6")
+        modal.get_by_text("Lagerrolle anlegen").click()
+        modal.locator("[name=material]").fill("PETG")
+        modal.get_by_text("Lokal speichern").click()
+        modal.get_by_text("Lokal gespeichert").wait_for()
+        assert page.evaluate("rollCalls.at(-1).action==='stock' && !rollCalls.at(-1).slot && rollCalls.at(-1).material==='PETG'")
         page.keyboard.press("Escape")
         page.evaluate("""() => {
           card.source.callWS=async m=>{

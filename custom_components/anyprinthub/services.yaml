@@ -306,6 +306,10 @@ migrate_entity_ids:
       required: true
       selector:
         text:
+    undo:
+      default: false
+      selector:
+        boolean:
     dry_run:
       default: true
       selector:

@@ -98,12 +98,27 @@ def store_picture(path, scope, key, picture):
                    (picture, scope, key))
 
 
+def _preview_name(value):
+    if not isinstance(value, str):
+        return ""
+    name = value.replace(chr(92), "/").rsplit("/", 1)[-1].strip().casefold()
+    for suffix in (".gcode.3mf", ".gcode.gz", ".gcode", ".3mf"):
+        if name.endswith(suffix):
+            return name[:-len(suffix)]
+    return name
+
+
 def file_preview(path, scope, name):
     """Illustration only. A matching name is never evidence for a print order."""
     with _database(path) as db:
+        key = _preview_name(name)
+        if not key:
+            return None
+        db.create_function("preview_name", 1, _preview_name, deterministic=True)
         row = db.execute("""SELECT picture FROM prints WHERE scope=? AND picture IS NOT NULL
-            AND json_extract(details,'$.name')=? ORDER BY stamp DESC,job DESC LIMIT 1""",
-            (scope, name)).fetchone()
+            AND preview_name(json_extract(details,'$.name'))=?
+            ORDER BY json_extract(details,'$.name')=? DESC,stamp DESC,job DESC LIMIT 1""",
+            (scope, key, name)).fetchone()
         return b64encode(row[0]).decode("ascii") if row else None
 
 
