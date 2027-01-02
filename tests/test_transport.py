@@ -234,6 +234,55 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
         rolls.reconcile({"r": roll}, {"two": a})
         self.assertEqual(roll["scope"], "two")
 
+    def test_local_spool_profile_and_change_review(self):
+        from custom_components.anyprinthub import rolls
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "temp.sqlite3"
+            slot = dict(slot=1, bay="ace/0/0", material="PLA", loaded=True, wire=0,
+                        color=[8, 9, 10], tag=None, fed=True)
+            machine = dict(slots={1: slot}, busy=False, job=None, paints=[], file="example")
+
+            def update(**msg):
+                return rolls.update(path, "test", {"a": machine}, "2025-02-02", "a", msg)
+
+            basic = dict(name="Test", capacity=1000, remaining=400, threshold=100, price=20)
+            rev = update(action="list")[2]
+            state, _, rev, _ = update(action="create", slot=1, revision=rev, **basic)
+            rid = next(iter(state["rolls"]))
+            state, _, rev, _ = update(action="edit", roll=rid, revision=rev, **basic, manufacturer="Other",
+                                      product="Test+", material="PETG", color=[90, 8, 7],
+                                      code="R-01", diameter=1.75, tare=185)
+            stock = state["rolls"]
+            self.assertEqual(rolls.locate(stock, "a", slot), rid)
+            self.assertEqual(stock[rid]["reported_material"], "PLA")
+            self.assertEqual(stock[rid]["reported_color"], [8, 9, 10])
+            self.assertEqual(rolls.allocation(stock, "a", dict(machine, paints=[dict(grams=2, material="PETG")]), None), {})
+            for bad in (dict(code="!"), dict(color=[0, 0, True]), dict(tare=-1),
+                        dict(diameter=0.1), dict(product="test\n"), dict(material=" ")):
+                with self.assertRaises(ValueError):
+                    update(action="edit", roll=rid, revision=rev, **basic, **bad)
+            slot["loaded"] = False
+            update(action="list")
+            slot["loaded"] = True
+            state, _, next_rev, _ = update(action="list")
+            self.assertIsNone(rolls.locate(state["rolls"], "a", slot))
+            self.assertEqual(state["review"]["a"][slot["bay"]], rid)
+            with self.assertRaises(ValueError):
+                update(action="assign", roll=rid, slot=1, revision=rev)
+            for code in ("r-01", rid.upper()):
+                with self.assertRaises(ValueError):
+                    update(action="create", slot=1, revision=next_rev, **basic, code=code)
+            state, _, rev, _ = update(action="assign", roll=rid, slot=1, revision=next_rev)
+            self.assertFalse(state["review"]["a"])
+            self.assertEqual(state["rolls"][rid]["color"], [90, 8, 7])
+            state, _, rev, booked = update(action="consume", roll=rid, revision=rev, grams=10)
+            self.assertEqual(booked[rid], (10, False))
+            state, _, _, booked = update(action="edit", roll=rid, revision=rev, **basic, code="")
+            self.assertEqual(booked[rid], (10, False))
+            self.assertIsNone(state["rolls"][rid]["code"])
+            self.assertEqual(state["rolls"][rid]["manufacturer"], "Other")
+
     def test_spool_multicolor_single_receipt_and_cancelled_job(self):
         from custom_components.anyprinthub import archive, rolls
         import time
@@ -246,22 +295,24 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
             def update(day="2025-02-02", msg=None, plan=None, account="test"):
                 return rolls.update(path, account, {"a": machine}, day, "a", msg, plan)
 
-            state, stats, rev = update()
+            state, stats, rev, _ = update()
             for i in (1, 2):
-                state, stats, rev = update(msg=dict(action="create", name="Demo", capacity=750, remaining=400,
+                state, stats, rev, _ = update(msg=dict(action="create", name="Demo", capacity=750, remaining=400,
                                                     threshold=50, price=20, revision=rev, slot=i))
             first, second = state["rolls"]
             machine.update(busy=True, job="job1", paints=[dict(index=i, grams=5, material="PLA") for i in range(3)])
             plan = dict(file="example", until=time.time()+180, slots=[dict(index=i, wire=i%2, roll=r)
                                                                      for i,r in enumerate([first,second,first])])
-            state, _, _ = update(plan=plan)
+            state, _, _, _ = update(plan=plan)
             machine["job"] = "job2"
-            state, _, _ = update()
+            state, _, _, _ = update()
             self.assertTrue(any(x["entries"] == {first:10, second:5} for x in state["active"].values()))
             archive.save(path, [("a","job2",None,{"result":"finished"},None)], {})
             machine["job"] = None
             update()
-            state, stats, rev = update()
+            state, stats, rev, _ = update()
+            self.assertEqual(update(msg={"action": "list"})[3], {first: (10, True), second: (5, True)})
+            self.assertEqual(update(msg={"action": "list"}, account="other")[3], {})
             self.assertEqual(state["rolls"][first]["remaining"], 390)
             self.assertEqual(stats["day"]["grams"], 15)
             self.assertEqual(stats["all"]["cost"], 0.30)
@@ -271,7 +322,7 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
             machine["job"] = "job3"
             update()
             archive.save(path, [("a","job3",None,{"result":"cancelled"},None)], {})
-            state, stats, rev = update()
+            state, stats, rev, _ = update()
             self.assertEqual(stats["all"]["grams"], 15)
             self.assertEqual(state["last"]["a"], "manual")
 

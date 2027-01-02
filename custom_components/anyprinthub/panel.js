@@ -1,6 +1,9 @@
 // Home Assistant sidebar. All interactive workflows are owned by the shared card.
-const {add, filamentColor, icon, jobLabels, label, printerArt, printerTitle, sources, printRates, printCost} =
+const {add, filamentColor, icon, jobLabels, label, printerArt, printerTitle, sources, printRates, printCost,
+  cameraAppInfo, downloadDiagnostics} =
   await import("./anyprinthub-card.js" + new URL(import.meta.url).search);
+const params=new URL(import.meta.url).searchParams;
+const version=params.get("release"), build=params.get("v")?.slice(0,6);
 
 function part(parent,kind,cls,text="") {
   const node=add(parent,kind,text);
@@ -123,10 +126,12 @@ class AnyPrintHubPanel extends HTMLElement {
       brand.setAttribute("aria-label","AnyPrintHub · "+brand.title);
       this.bell=button(bar,"alerts","bell","",()=>this.notifications());
       this.bell.setAttribute("aria-haspopup","dialog");
-      const params=new URL(import.meta.url).searchParams;
-      const version=params.get("release"), build=params.get("v");
+      const settings=button(bar,"settingsButton","cog","",()=>this.settings());
+      settings.title=t("Einstellungen","Settings");
+      settings.setAttribute("aria-label",settings.title);
+      settings.setAttribute("aria-haspopup","dialog");
       if(version && build) {
-        const badge=part(bar,"span","version","v"+version+" · "+build.slice(0,6));
+        const badge=part(bar,"span","version","v"+version+" · "+build);
         badge.title=t("Integrationsversion und Paketkennung","Integration version and package build");
       }
       const nav=add(shell,"nav");
@@ -186,6 +191,7 @@ class AnyPrintHubPanel extends HTMLElement {
       this.oldCount=a.print_count;
     }
     this.previous=list;
+    this.shadowRoot.querySelector("dialog.preferences")?.refresh?.();
   }
   overview(list) {
     const h=this.source,t=this.tr, states=jobLabels(t);
@@ -297,10 +303,6 @@ class AnyPrintHubPanel extends HTMLElement {
       const shortcuts=part(col,"div","quick paper");
       for(const [id,glyph,text] of this.tabs(p).slice(2))
         button(shortcuts,"",glyph,text,()=>this.go(id));
-      const device=this.source.entities?.[p.entity_id]?.device_id;
-      if(this.source.user?.is_admin && device) {
-        button(col,"migrationLink","info",this.tr("V1-Zuordnung prüfen","Preview V1 mapping"),()=>this.migration(p,device));
-      }
     } else if(this.tab==="stats") {
       this.charts=part(main,"section","column");
       this.statistics(p);
@@ -343,15 +345,200 @@ class AnyPrintHubPanel extends HTMLElement {
       mass.title=slot.low?t("Wenig Material","Running low"):t("Restmenge","Remaining");
     }
   }
-  migration(p,device) {
+  settings() {
+    const t=this.tr, admin=this.source.user?.is_admin;
+    const dialog=part(this.shadowRoot,"dialog","inbox preferences");
+    const heading=part(dialog,"div","prefHead");
+    const back=button(heading,"refresh","back","",()=>show());
+    back.setAttribute("aria-label",t("Zurück","Back"));
+    const name=add(heading,"h2");
+    name.id="settings-title";
+    dialog.setAttribute("aria-labelledby",name.id);
+    button(heading,"refresh","close","",()=>dialog.close()).setAttribute("aria-label",t("Schließen","Close"));
+    const body=part(dialog,"div","prefBody");
+    const sections=[
+      ["printers","printer",t("Drucker","Printers"),t("Drucker auswählen und verwalten","Select and manage printers")],
+      ["camera","camera",t("Kamera","Camera"),t("App-Status, Version und Updates","App status, version and updates")],
+      ["filament","reel",t("Filament","Filament"),t("Verbrauch und Einstellungen je Rolle","Usage and individual spool settings")],
+      ["cost","euro",t("Kosten","Costs"),t("Material, Leistung und Strompreis","Material, power and electricity rates")],
+      ["diagnostics","pulse",t("Diagnose","Diagnostics"),admin?t("Verbindung und Diagnoseexport","Connection and diagnostic export"):t("Verbindungsstatus","Connection status")],
+      ["about","info",t("Über AnyPrintHub","About AnyPrintHub"),t("Version und Änderungen","Version and changes")],
+      ["migration","history",t("Migration","Migration"),t("V1-Zuordnung prüfen","Preview V1 mapping")]
+    ];
+    let selected=this.selected, section, signature, inventoryChanged=false;
+    const identity=()=>JSON.stringify(this.previous.map(p=>[p.entity_id,title(p),p.attributes.device_profile?.technology,
+      this.source.entities?.[p.entity_id]?.device_id]));
+    const show=(key)=>{
+      const previous=section;
+      section=key;
+      signature=identity();
+      const list=key==="filament"?this.previous.filter(p=>p.attributes.device_profile?.technology==="fdm"):this.previous;
+      const current=list.find(p=>p.entity_id===selected) || list[0];
+      selected=current?.entity_id;
+      const device=this.source.entities?.[selected]?.device_id;
+      body.replaceChildren();
+      body.scrollTop=0;
+      back.hidden=!key;
+      name.textContent=key?sections.find(row=>row[0]===key)[2]:t("Einstellungen","Settings");
+      const page=part(body,"div","prefPage");
+      const link=(text,url,glyph="arrow")=>{
+        const a=part(page,"a","prefAction",text);
+        a.href=url;
+        a.append(icon(glyph));
+        return a;
+      };
+      const field=(key,value)=>{
+        const row=part(page,"div","prefField");
+        add(row,"span",key);
+        return add(row,"b",value);
+      };
+      const row=(id,glyph,text,hint,click)=>{
+        const btn=button(page,"prefRow",glyph,"",click);
+        btn.dataset.section=id;
+        const copy=add(btn,"span");
+        add(copy,"b",text);
+        add(copy,"small",hint);
+        btn.append(icon("arrow"));
+        return btn;
+      };
+      const open=()=>{dialog.close();this.go("printer",selected);};
+      const perPrinter=["cost","diagnostics","migration","filament"].includes(key);
+      if(perPrinter && current) {
+        const label=part(page,"label","prefPrinter",t("Drucker","Printer"));
+        const select=add(label,"select");
+        for(const [i,p] of list.entries()) {
+          const suffix=list.filter(x=>title(x)===title(p)).length>1 ? " · "+(i+1) : "";
+          select.add(new Option(title(p)+suffix,p.entity_id));
+        }
+        select.value=selected;
+        select.onchange=()=>{selected=select.value;show(key);};
+      }
+      if(!key) {
+        for(const [id,glyph,text,hint] of sections) {
+          if(!admin && ["migration","camera"].includes(id)) continue;
+          if(id==="filament" && (!admin || current?.attributes.device_profile?.technology!=="fdm")) continue;
+          if(id==="migration") part(page,"h3","prefGroup",t("Erweitert","Advanced"));
+          row(id,glyph,text,hint,()=>show(id));
+        }
+      } else if(key==="about") {
+        field(t("Version","Version"),version || "—");
+        field("Build",build || "—");
+        part(page,"h3","prefGroup",t("Neu in diesem Build","New in this build"));
+        add(page,"p",t("Das Zahnrad bündelt Drucker, Kosten und Diagnose. Die V1-Vorschau findest du als Administrator unter „Erweitert“.",
+          "Printer settings, costs and diagnostics now share one menu. Admins can preview V1 mappings under Advanced."));
+        const log=link(t("Änderungen auf GitHub","Changes on GitHub"),
+          "https://github.com/ljschmitt/ha-anyprinthub/commits/feature/anyprinthub-v2-migration/");
+        log.target="_blank";log.rel="noopener noreferrer";
+      } else if(key==="camera") {
+        this.cameraSettings(page,field,link,()=>show(key));
+      } else if(!current) {
+        add(page,"p",t("Kein Drucker eingerichtet.","No printer configured."));
+      } else if(key==="printers") {
+        for(const p of list) {
+          const active=selected===p.entity_id;
+          const btn=row("printer",active?"yes":"printer",title(p),online(p)?"Online":"Offline",
+            ()=>{selected=p.entity_id;show(key);});
+          btn.setAttribute("aria-pressed",String(active));
+          btn.lastChild.remove();
+        }
+        button(page,"prefAction","printer",t("Druckeransicht öffnen","Open printer view"),open);
+        if(admin && device) link(t("Gerät in HA verwalten","Manage device in HA"),
+          "/config/devices/device/"+encodeURIComponent(device));
+        page.update=()=>page.querySelectorAll(".prefRow small").forEach((el,i)=>{
+          el.textContent=online(this.source.states[list[i].entity_id])?"Online":"Offline";
+        });
+      } else if(key==="filament" && admin) {
+        const inventory=add(page,"anyprinthub-card");
+        inventory.setAttribute("data-settings","");
+        inventory.setConfig({entity:selected});
+        page.update=()=>{inventory.hass=this.source;};
+        page.update();
+        inventory.mountWorkspace("reel",()=>{inventoryChanged=true;});
+      } else if(key==="cost") {
+        const refresh=()=>{
+          if(this.tab==="stats" && this.selected===selected) this.statistics(current);
+          show(key);
+          const note=part(body.firstChild,"p","prefSuccess",t("Kosten aktualisiert","Costs updated"));
+          note.role="status";
+        };
+        this.rateForm(part(page,"div","rates"),current,printRates(this.source,selected),refresh);
+      } else if(key==="migration" && admin) {
+        if(device) this.migration(part(page,"div","migration"),device);
+        else add(page,"p",t("Kein HA-Gerät zugeordnet.","No HA device assigned."));
+      } else if(key==="diagnostics") {
+        const cloud=field("Cloud",""), mqtt=field("MQTT",""), report=field(t("Letzter MQTT-Bericht","Last MQTT report"),"");
+        page.update=()=>{
+          const a=this.source.states[selected].attributes;
+          const connected=t("Verbunden","Connected");
+          cloud.textContent=a.cloud_status==="connected"?connected:t("Nicht verbunden","Disconnected");
+          mqtt.textContent=a.mqtt_ready?connected:a.mqtt_status==="disabled"?t("Aus","Off"):t("Nicht bereit","Not ready");
+          const date=Date.parse(a.last_mqtt_report);
+          report.textContent=Number.isFinite(date)?new Date(date).toLocaleString(this.source.language):"—";
+        };
+        page.update();
+        if(admin) {
+          const save=button(page,"prefAction","save",t("Diagnose herunterladen","Download diagnostics"),async()=>{
+            save.disabled=true;
+            try {await downloadDiagnostics(this.source,current.entity_id);}
+            catch {note.textContent=t("Export fehlgeschlagen. Versuche es erneut.","Export failed. Try again.");}
+            finally {save.disabled=false;}
+          });
+          const note=add(page,"p",t("Nur dieser Drucker · ohne Namen und Kennungen","This printer only · no names or identifiers"));
+          note.role="status";
+        }
+      }
+      if(dialog.open) {
+        const focus=key===previous?page.querySelector("[aria-pressed=true],select"):page.querySelector('[data-section="'+previous+'"]');
+        (focus || back).focus({preventScroll:true});
+      }
+    };
+    dialog.refresh=()=>{
+      if(identity()!==signature) show(section);
+      else body.firstChild?.update?.();
+    };
+    dialog.onkeydown=event=>{
+      if(event.key==="Escape" && !event.defaultPrevented) {
+        event.preventDefault();
+        dialog.close();
+      }
+    };
+    dialog.onclose=()=>{
+      dialog.remove();
+      if(inventoryChanged && this.isConnected && ["reel","stats"].includes(this.tab)) this.go(this.tab);
+    };
+    show();
+    dialog.showModal();
+  }
+  async cameraSettings(page,field,link,refresh) {
     const t=this.tr;
-    const dialog=part(this.shadowRoot,"dialog","inbox migration");
-    const header=part(dialog,"div","between");
-    add(header,"h2",t("V1-Zuordnung","V1 mapping"));
-    button(header,"refresh","close","",()=>dialog.close()).setAttribute("aria-label",t("Schließen","Close"));
-    add(dialog,"b",title(p));
-    add(dialog,"p",t("Gib den bisherigen Namensteil vor dem Messwert an. Belegte IDs bleiben geschützt. Diese Vorschau ändert nichts.",
-      "Enter the previous name prefix before the measurement. Occupied IDs stay protected. This preview makes no changes."));
+    const status=field("AnyPrintHub Camera",t("Prüfe …","Checking …"));
+    status.role="status";
+    try {
+      const app=await cameraAppInfo(this.source);
+      if(!page.isConnected) return;
+      if(app) {
+        status.textContent=app.state==="started"?t("Läuft","Running"):app.state==="stopped"?t("Gestoppt","Stopped"):t("Nicht bereit","Not ready");
+        field(t("Installiert","Installed"),app.version || "—");
+        field(t("Updates","Updates"),app.update_available?t("Verfügbar","Available")+" · "+app.version_latest:
+          app.version_latest===app.version?t("Aktuell","Up to date"):t("Unbekannt","Unknown"));
+        link(t("App in HA öffnen","Open app in HA"),"/config/app/"+app.slug+"/info");
+      } else {
+        status.textContent=t("Nicht installiert","Not installed");
+        add(page,"p",t("Für lokales HTTP kannst du die App beim ersten Livebild einrichten. Über HTTPS brauchst du sie nicht.",
+          "Set up the app when opening live view over local HTTP. HTTPS works without it."));
+      }
+    } catch {
+      if(!page.isConnected) return;
+      status.textContent=t("Nicht verfügbar","Unavailable");
+      add(page,"p",t("Prüfe, ob Home Assistant Apps unterstützt. Über HTTPS funktioniert die Kamera auch ohne App.",
+        "Check whether Home Assistant supports apps. HTTPS live view works without the app."));
+    }
+    button(page,"prefAction","refill",t("Status prüfen","Check status"),refresh);
+  }
+  migration(dialog,device) {
+    const t=this.tr;
+    add(dialog,"p",t("Bei sensor.kobra_x_status gibst du kobra_x ein. Die Vorschau zeigt freie und belegte IDs. Sie ändert nichts.",
+      "For sensor.kobra_x_status enter kobra_x. Preview available and occupied IDs without changing them."));
     const label=add(dialog,"label",t("Bisheriges Präfix","Previous prefix"));
     const input=add(label,"input");
     input.maxLength=64;input.placeholder="kobra_x";input.autocomplete="off";
@@ -380,8 +567,6 @@ class AnyPrintHubPanel extends HTMLElement {
     });
     const out=add(dialog,"div");out.role="status";
     input.oninput=()=>out.replaceChildren();
-    dialog.onclose=()=>dialog.remove();
-    dialog.showModal();
   }
   notifications() {
     const t=this.tr;
@@ -441,6 +626,11 @@ class AnyPrintHubPanel extends HTMLElement {
     const settings=add(box,"details");
     settings.className="rates";
     add(settings,"summary",rates?t("Preise anpassen","Edit rates"):t("Preise einrichten","Set rates"));
+    this.rateForm(settings,p,rates,()=>this.go("stats",p.entity_id));
+  }
+  rateForm(settings,p,rates,onSaved) {
+    const t=this.tr,h=this.source;
+    const resin=p.attributes.device_profile?.technology==="resin";
     const form=add(settings,"form");
     const fields=[resin?t("Harz (€/l)","Resin (€/l)"):t("Filament (€/kg)","Filament (€/kg)"),t("Ø Leistung (W)","Avg. power (W)"),t("Strom (€/kWh)","Electricity (€/kWh)")].map((name,i)=>{
       const label=add(form,"label",name);
@@ -454,7 +644,7 @@ class AnyPrintHubPanel extends HTMLElement {
     const actions=part(form,"div","between");
     const error=add(form,"small");error.role="alert";
     const save=values=>{
-      if(printRates(h,p.entity_id,values)) this.go("stats",p.entity_id);
+      if(printRates(h,p.entity_id,values)) onSaved();
       else error.textContent=t("Browserspeicher nicht verfügbar.","Browser storage unavailable.");
     };
     const submit=add(actions,"button",t("Speichern","Save"));submit.type="submit";
@@ -592,7 +782,7 @@ const styles=`
   * {box-sizing:border-box;min-width:0;}
   .shell {height:100%;position:relative; display:flex; flex-direction:column; background:var(--primary-background-color,var(--bg)); container-type:inline-size;
   }
-  .scroller {
+  .scroller,.preferences {
     --primary-text-color:var(--ink); --secondary-text-color:var(--muted); --ha-card-background:var(--surface);
     --card-background-color:var(--surface); --divider-color:var(--border); --secondary-background-color:var(--well);
     --primary-color:var(--accent); --ha-card-border-width:0px; --ha-card-border-radius:16px;}
@@ -608,14 +798,48 @@ const styles=`
   button:focus-visible,select:focus-visible {outline:3px solid var(--jade);outline-offset:-3px;}
   svg {width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none;}
   svg.machine {stroke:none;}
-  .alerts {position:relative;flex:none;width:40px;margin-inline-start:auto;}
+  .alerts,.settingsButton {position:relative;flex:none;width:44px;border-radius:50%;}
+  .alerts {margin-inline-start:auto;}
+  .settingsButton {margin-inline-start:-16px;}
+  .toolbar :is(.alerts,.settingsButton):hover {background:color-mix(in srgb,currentColor 10%,transparent);}
+  .toolbar :is(.alerts,.settingsButton) svg {width:22px;height:22px;}
   .alerts.unread:after {content:"";position:absolute;top:8px;right:6px;border-radius:50%;width:9px;height:9px;background:var(--jade);}
   .inbox {padding:16px 20px;width:min(460px,94vw);max-height:80dvh;background:var(--surface);color:var(--ink);
     border:1px solid var(--border);border-radius:18px;overscroll-behavior:contain;}
   .migration input {display:block;width:100%;margin-top:6px;padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--surface);color:inherit;}
   .migration .mapping {padding:10px 0;border-top:1px solid var(--border);}
   .mapping small {display:block;overflow-wrap:anywhere;}
-  .migrationLink {min-height:44px;justify-content:center;gap:8px;}
+  .preferences[open] {display:flex;flex-direction:column;padding:0;width:min(480px,95vw);
+    max-height:90dvh;overflow:hidden;box-shadow:0 12px 48px #08172740;}
+  .prefHead {display:flex;align-items:center;gap:4px;padding:8px 10px 8px 20px;border-bottom:1px solid var(--border);}
+  .prefHead h2 {flex:1;font-size:19px;}
+  .prefHead button {flex:none;color:var(--muted);}
+  .prefHead button:first-child {margin-left:-12px;}
+  .prefHead [hidden] {display:none;}
+  .prefBody {overflow:auto;overscroll-behavior:contain;padding:10px 12px 14px;}
+  .prefPage {padding:4px 8px;overflow-wrap:anywhere;}
+  .prefPage:has(.prefRow) {padding:0;}
+  .prefRow {width:100%;min-height:64px;gap:14px;padding:10px;text-align:start;}
+  .prefRow svg:first-child {border-radius:12px;width:40px;height:40px;padding:9px;color:var(--accent);background:var(--wash);}
+  .prefRow span {flex:1;}
+  .prefRow small {display:block;margin-top:2px;line-height:1.35;}
+  .prefRow svg.arrow,.prefAction svg.arrow {width:18px;transform:rotate(-90deg);color:var(--muted);}
+  .prefRow[aria-pressed=true],.prefRow:hover,.prefAction:hover {background:var(--well);}
+  .prefGroup {color:var(--muted);font-size:13px;font-weight:600;margin:10px 0 0;padding:14px 0 4px;border-top:1px solid var(--border);}
+  .prefRow + .prefGroup {padding-inline:10px;}
+  .prefPrinter {display:block;color:var(--muted);font-size:13px;margin:0 0 16px;}
+  .prefPrinter select {display:block;margin-top:5px;width:100%;font-size:15px;color:var(--ink);background:var(--well);text-overflow:ellipsis;}
+  .prefField {display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:44px;padding:8px 0;}
+  .prefField span {color:var(--muted);}
+  .prefField b {text-align:end;}
+  .prefAction {display:flex;align-items:center;justify-content:center;gap:8px;text-align:center;min-height:44px;width:100%;
+    background:var(--wash);color:var(--accent);font-weight:600;text-decoration:none;padding:10px 12px;border-radius:11px;margin:10px 0 0;}
+  .prefAction + .prefAction {background:transparent;}
+  .prefSuccess {color:var(--accent);}
+  .preferences .rates input,.preferences .migration input {min-height:44px;font-size:16px;}
+  .preferences .rates button[type=submit] {background:var(--accent);color:var(--surface);padding-inline:20px;}
+  .preferences .migration .notice {color:var(--accent);background:var(--wash);min-height:44px;text-align:center;border:0;padding:0 12px;}
+  .preferences .migration .notice span {flex:none;}
   .inbox::backdrop {background:#080f1c99;}
   .notice {min-height:64px;width:100%;padding:10px 0;border-top:1px solid var(--border);margin-top:8px;gap:12px;}
   .notice span {flex:1;overflow-wrap:anywhere;}
@@ -761,6 +985,7 @@ const styles=`
   }
   @container(max-width:745px) {
     .toolbar {padding-left:4px;gap:12px;}
+    .settingsButton {margin-inline-start:-6px;}
     nav {padding-inline:0;}
     .tab {flex:1;flex-direction:column;gap:2px;font-size:clamp(10px,3.2cqw,12px);min-height:49px;padding:4px 0;}
     main {padding-bottom:calc(16px + env(safe-area-inset-bottom));}
@@ -770,6 +995,15 @@ const styles=`
     .quick button {font-size:13px;}
     .side,.block {padding:15px;}
     .summary {font-size:12px;}
+  }
+  @container(max-width:440px) {
+    .settingsButton {margin-inline-start:-4px;}
+  }
+  @container(max-width:375px) {
+    .toolbar:has(.version) {gap:3px;}
+    .brand {font-size:15px;}
+    .version {max-width:79px;font-size:10px;}
+    .settingsButton {margin-inline-start:-3px;}
   }
   @container(max-width:470px) {
     .top {gap:10px;}

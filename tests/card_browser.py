@@ -309,7 +309,8 @@ def dashboard(browser, origin="https://example.test/"):
       const slots=[[27,194,182],[255,157,49],[241,230,212],[117,124,242]].map((color,i)=>({
         slot:i+1,source:"ace",color,material:i===2?"PETG":"PLA",roll:String(i+1)}));
       const rolls=slots.map((s,i)=>({...s,id:s.roll,name:["Lagune","Mandarine","Creme","Lavendel"][i],
-        remaining:[625,85,736,285][i],estimated:true,capacity:1000,threshold:100,price:20}));
+        manufacturer:"Test brand",product:"Rapid PLA+",code:"F-"+i,diameter:1.75,tare:150,
+        remaining:[625,85,736,285][i],used:125,used_estimated:true,estimated:true,capacity:1000,threshold:100,price:20}));
       const stat=grams=>({grams,cost:grams*0.02,missing:0,estimated:true});
       const account={day:stat(32),month:stat(285),all:stat(1098)};
       const summary={results:{finished:38,cancelled:4,failed:1},totals:{count:43,minutes:6840,timed:43,
@@ -487,7 +488,67 @@ def dashboard(browser, origin="https://example.test/"):
         page.mouse.wheel(0, -500)
         page.wait_for_function("panel.scroller.scrollTop === 0")
     page.set_viewport_size({"width": 1200, "height": 780})
-    page.locator(".migrationLink").click()
+    assert not page.locator("main .migrationLink").count()
+    gear = page.get_by_role("button", name="Einstellungen", exact=True)
+    gear.click()
+    prefs = page.locator("dialog.preferences")
+    assert prefs.locator(".prefRow").count() == 7
+    assert page.evaluate("!calls.length && !probes")
+    back = prefs.get_by_role("button", name="Zurück", exact=True)
+    prefs.locator("[data-section=printers]").click()
+    assert "Kobra X" in prefs.locator("[aria-pressed=true]").inner_text()
+    assert prefs.locator("a").get_attribute("href") == "/config/devices/device/synthetic"
+    prefs.locator("[aria-pressed=false]").click()
+    assert not prefs.locator("a").count()
+    back.click()
+    prefs.locator("[data-section=cost]").click()
+    assert prefs.locator("select").input_value() == "sensor.one"
+    for i, value in enumerate(("24", "110", "0.29")):
+        prefs.locator("input").nth(i).fill(value)
+    page.evaluate("panel.hass={...source,states:{...source.states}}")
+    prefs.locator("button[type=submit]").click()
+    assert prefs.locator(".prefSuccess").is_visible()
+    prefs.locator("select").select_option("sensor.two")
+    assert prefs.locator("input").first.input_value() == ""
+    prefs.locator("select").select_option("sensor.one")
+    assert prefs.locator("input").first.input_value() == "24"
+    prefs.get_by_role("button",name="Zurücksetzen").click()
+    back.click()
+    prefs.locator("[data-section=about]").click()
+    assert "aabbcc" in prefs.inner_text() and "2.0.0-test" in prefs.inner_text()
+    back.click()
+    page.evaluate("""() => {
+      window.settingsCalls=[];
+      const original=source.callWS;
+      source.callWS=async m=>{
+        if(m.type==="supervisor/api" && m.method==="get" && m.endpoint==="/addons") {
+          settingsCalls.push("app");
+          return {addons:[{slug:"local_anyprinthub_camera",version:"0.1.0",state:"started",
+            version_latest:"0.2.0",update_available:true}]};
+        }
+        if(m.type==="anyprinthub/assistant" && m.action==="diagnostics") {
+          settingsCalls.push(m.entity_id);
+          return {status:"ok"};
+        }
+        return original(m);
+      }
+      panel.hass=source;
+    }""")
+    prefs.locator("[data-section=camera]").click()
+    assert "Verfügbar · 0.2.0" in prefs.inner_text()
+    assert prefs.locator("a").get_attribute("href") == "/config/app/local_anyprinthub_camera/info"
+    back.click()
+    prefs.locator("[data-section=diagnostics]").click()
+    assert "Verbunden" in prefs.inner_text()
+    with page.expect_download() as downloaded:
+        prefs.locator(".prefAction").click()
+    assert downloaded.value.suggested_filename == "anyprinthub-diagnostics.json"
+    assert page.evaluate("settingsCalls") == ["app","sensor.one"]
+    back.click()
+    page.keyboard.press("Escape")
+    assert gear.evaluate("el=>el.getRootNode().activeElement===el")
+    gear.click()
+    prefs.locator("[data-section=migration]").click()
     page.locator(".migration input").fill("bad prefix")
     page.locator(".migration .notice").click()
     assert "Unterstriche" in page.locator(".migration").inner_text()
@@ -504,6 +565,52 @@ def dashboard(browser, origin="https://example.test/"):
     assert "Belegt" in page.locator(".migration .mapping").inner_text()
     page.keyboard.press("Escape")
     assert page.evaluate("calls.length===0")
+    gear.click()
+    prefs.locator("[data-section=filament]").click()
+    assert "1.098 g" in prefs.locator(".inventory").inner_text()
+    assert "39 von 43" in prefs.locator(".inventory").inner_text()
+    prefs.get_by_role("button", name="Rollen",exact=True).click()
+    assert "Verbraucht ≈ 125 g" in prefs.locator(".rollRow").first.inner_text()
+    prefs.locator(".rollSearch").fill("Test brand")
+    assert prefs.locator(".rollRow:visible").count()==4
+    prefs.locator(".rollSearch").fill("F-0")
+    assert prefs.locator(".rollRow:visible").count()==1
+    prefs.locator(".rollRow").first.click()
+    prefs.get_by_role("button", name="Rolle bearbeiten").click()
+    assert prefs.locator("[name=remaining]").input_value()=="625"
+    assert prefs.locator("[name=price]").input_value()=="20"
+    assert prefs.locator("[name=threshold]").input_value()=="100"
+    assert prefs.locator("[name=manufacturer]").input_value()=="Test brand"
+    assert prefs.locator("[name=manufacturer]").evaluate("el=>el.list.options.length>5")
+    prefs.locator("[name=code]").fill("f-1")
+    assert not prefs.locator("[name=code]").evaluate("el=>el.checkValidity()")
+    prefs.locator("[name=code]").fill("my-1")
+    prefs.locator(".rollForm summary").click()
+    prefs.locator(".rollForm details input").fill("789")
+    prefs.locator(".weighApply").click()
+    assert prefs.locator("[name=remaining]").input_value()=="639"
+    assert page.evaluate("calls.length===2 && calls[0].action==='list' && calls[1].statistics===true")
+    page.keyboard.press("Escape")
+    page.evaluate("calls.length=0")
+    page.set_viewport_size({"width":320,"height":555})
+    page.evaluate("""() => {
+      panel.hass={...source,callWS:async m=>{
+        if(m.type==="anyprinthub/spools" && m.action==="list")
+          return {rolls:[],slots:[{slot:1,source:"rack",material:"PLA"}],stats:{all:{grams:0}}};
+        if(m.type==="anyprinthub/history" && m.statistics)return {totals:{count:0}};
+        throw Error();
+      }};
+    }""")
+    gear.click()
+    prefs.locator("[data-section=filament]").click()
+    prefs.get_by_role("button", name="Fach auswählen").click()
+    prefs.locator(".rollRow").first.click()
+    prefs.get_by_role("button", name="Neue Rolle anlegen").click()
+    assert prefs.locator("[name=capacity]").input_value()=="1000"
+    assert prefs.locator(".prefBody").evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+    page.keyboard.press("Escape")
+    page.evaluate("panel.hass=source")
+    page.set_viewport_size({"width":1200,"height":780})
     fit()
     page.locator("select").first.select_option("sensor.one")
     assert "Planetengetriebe" in page.locator(".overviewBox").inner_text()
@@ -555,6 +662,11 @@ def dashboard(browser, origin="https://example.test/"):
     assert not page.locator(".rackRow .materials").count()
     nav.locator("[data-tab=stats]").click()
     assert "Harz (€/l)" in page.locator(".rates").text_content()
+    gear.click()
+    assert not prefs.locator("[data-section=filament]").count()
+    prefs.locator("[data-section=cost]").click()
+    assert "Harz (€/l)" in prefs.inner_text()
+    page.keyboard.press("Escape")
     assert not page.locator(".bill").count()
     fit()
     assert page.evaluate("""calls.every(m=>!m.confirmed && (m.type==='anyprinthub/history' ||
@@ -568,6 +680,13 @@ def dashboard(browser, origin="https://example.test/"):
     page.locator(".brand").click()
     assert nav.locator("[data-tab=overview]").get_attribute("aria-current") == "page"
     assert page.locator(".tile").count()==1 and "Offline" in page.locator(".tile").inner_text()
+    page.set_viewport_size({"width":320,"height":520})
+    page.get_by_role("button",name="Settings",exact=True).click()
+    assert not prefs.locator("[data-section=migration],[data-section=camera],[data-section=filament]").count()
+    prefs.locator("[data-section=diagnostics]").click()
+    assert not prefs.locator(".prefAction").count()
+    assert prefs.locator(".prefBody").evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+    page.keyboard.press("Escape")
     assert not page.locator("progress").count()
     page.evaluate("panel.hass={...source,language:'en',states:{}}")
     assert "No printers available" in page.locator("main").inner_text()
@@ -725,7 +844,7 @@ def main():
         trays.last.locator("button.slot").click()
         assert not modal.locator("img").count()
         modal.locator("select").select_option("PETG")
-        assert "Rolle & Restmenge" in modal.inner_text()
+        assert "Rolle, Hersteller & Restmenge" in modal.inner_text()
         modal.locator(".palette button").first.click()
         assert "Weiß" in modal.locator(".customColor").inner_text()
         assert modal.evaluate("(el) => el.scrollWidth <= el.clientWidth && el.querySelector('.view').scrollWidth <= el.querySelector('.view').clientWidth")
@@ -754,7 +873,7 @@ def main():
           };
         }""")
         trays.last.locator("button.slot").click()
-        modal.get_by_text("Spool & balance").click()
+        modal.get_by_text("Spool, brand & balance").click()
         modal.get_by_text("New spool").wait_for()
         assert "ACE 2 · Bay 2 · Slot 9" in modal.inner_text()
         page.keyboard.press("Escape")
@@ -1264,11 +1383,19 @@ def main():
         assert "Wenig Material" in modal.inner_text()
         assert modal.locator(".view").evaluate("el=>el.scrollWidth<=el.clientWidth")
         modal.locator(".rollRow").first.click()
-        modal.get_by_text("Restmenge und Preis ändern").click()
+        modal.get_by_text("Rolle bearbeiten").click()
+        assert modal.locator("input[name=color]").input_value()=="#1bc2b6"
+        modal.locator("input[name=manufacturer]").fill("Free brand")
+        modal.locator("input[name=product]").fill("Rapid PLA+")
+        modal.locator("input[name=code]").fill("001")
+        modal.locator("input[name=color]").fill("#aabbcc")
         modal.locator("input[name=remaining]").fill("245.5")
         modal.get_by_text("Lokal speichern").click()
         modal.get_by_text("Lokal gespeichert").wait_for()
         assert page.evaluate("rollCalls.at(-1).remaining===245.5 && rollCalls.at(-1).confirmed")
+        assert page.evaluate("""()=>{const r=rollCalls.at(-1);return r.manufacturer==='Free brand' &&
+          r.product==='Rapid PLA+' && r.code==='001' && r.diameter===1.75 && r.tare===null &&
+          r.material==='PLA' && r.color.join(',')==='170,187,204'}""")
         modal.locator(".rollRow").last.click()
         modal.get_by_text("Neue Rolle anlegen").click()
         modal.locator("input[name=capacity]").fill("750")
@@ -1277,6 +1404,23 @@ def main():
         modal.locator(".fileTabs button").last.click()
         assert "Dieser Monat" in modal.inner_text()
         assert page.evaluate("rollCalls.length===3 && rollCalls.at(-1).slot===6")
+        page.keyboard.press("Escape")
+        page.evaluate("""() => {
+          card.source.callWS=async m=>{
+            if(m.type!=="anyprinthub/spools" || m.action!=="list") throw Error();
+            return {slots:[{slot:1,source:"internal",material:"PLA",color:[27,194,182],previous:"1"},
+              {slot:2,source:"ace",material:"PLA",tagged:true,ambiguous:true}],
+              rolls:[{name:"Lagune",material:"PLA",id:"1",color:[27,194,182],remaining:300,capacity:750,threshold:100}]};
+          };
+        }""")
+        card.locator("button.reel").click()
+        modal.locator(".rollRow").last.click()
+        assert "mehreren Fächern" in modal.inner_text() and not modal.locator(".rollRow").count()
+        modal.get_by_text("‹ Übersicht").click()
+        modal.locator(".rollRow").first.click()
+        assert "Bisher Lagune" in modal.inner_text()
+        modal.locator(".rollRow").first.click()
+        assert "Rolle zuordnen?" in modal.inner_text() and modal.get_by_role("button", name="Bestätigen").is_visible()
         page.keyboard.press("Escape")
         card.locator("button.live").click()
         assert modal.locator("test-stream").count() == 1

@@ -5,6 +5,28 @@ const cameraSource = "https://github.com/ljschmitt/ha-anyprinthub#feature/anypri
 const cameraRepo = "990d50b7";
 const cameraApp = cameraRepo + "_anyprinthub_camera";
 let cameraSetup;
+export async function cameraAppInfo(hass) {
+  if (!hass.user?.is_admin) throw Error();
+  const get=endpoint=>hass.callWS({type:"supervisor/api",endpoint,method:"get",timeout:10});
+  const {addons}=await get("/addons");
+  const local=addons.find(a=>a.slug==="local_anyprinthub_camera");
+  const app=local || addons.find(a=>a.slug===cameraApp);
+  if (!app) return null;
+  if (!local && (await get("/store/repositories/"+cameraRepo)).source!==cameraSource) throw Error();
+  return app;
+}
+
+export async function downloadDiagnostics(hass,entity_id) {
+  if (!hass.user?.is_admin) throw Error();
+  const report=await hass.callWS({type:"anyprinthub/assistant",action:"diagnostics",entity_id});
+  const blob=new Blob([JSON.stringify(report,null,2)],{type:"application/json"});
+  const link=document.createElement("a");
+  link.href=URL.createObjectURL(blob);
+  link.download="anyprinthub-diagnostics.json";
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),10000);
+}
+
 async function setupCameraApp(hass, install, progress) {
   if (!hass.user?.is_admin) throw Error();
   const api = (endpoint, method="get", data={}) => hass.callWS({
@@ -166,6 +188,7 @@ export function printCost(rates,quantity,minutes) {
 }
 
 const artwork = {
+  cog: "M10 2h4l.5 2.5 2 .9 2.2-1.3 2.1 3.5-2 1.6.2 2.2 2.5 1-.9 4-2.7-.1-1.4 1.7.7 2.5-3.7 1.5-1.4-2.2H10l-1.6 2-3.6-1.9.9-2.5-1.3-1.8-2.6-.1-.5-4 2.5-.8.5-2.1-1.8-1.8 2.4-3.2 2.2 1.4 2-.7Z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0",
   bell: "M5 10a7 7 0 0 1 14 0v4l2 3H3l2-3zM10 20q2 3 4 0",
   euro: "M19 5a8 9 0 1 0 0 14M3 10h12M3 14h10",
   plus:"M4 12h16M12 4v16", chevron:"m9 6 6 6-6 6",
@@ -1342,7 +1365,7 @@ class AnyPrintHubCard extends HTMLElement {
       if(primary) b.classList.add("primary");
       return b;
     };
-    const openRoll=()=>button("reel",tr("Rolle & Restmenge","Spool & balance"),()=>this.spoolView(tr,slot.display_slot));
+    const openRoll=()=>button("reel",tr("Rolle, Hersteller & Restmenge","Spool, brand & balance"),()=>this.spoolView(tr,slot.display_slot));
     const stale=tr("Belegung geändert. Bitte öffne das Fach erneut.","Slot changed. Please reopen it.");
     let invalid=false;
     modal.onState=()=>{ if(!current()){ invalid=true;message(stale); } };
@@ -1432,7 +1455,7 @@ class AnyPrintHubCard extends HTMLElement {
         select.value=selected;select.onchange=()=>change(select.value);
         return select;
       };
-      dropdown(tr("Hersteller","Manufacturer"),[["anycubic","Anycubic"],["generic","Generic · PETG"]],brand,value=>{
+      dropdown(tr("Druckerprofil","Printer preset"),[["anycubic","Anycubic"],["generic","Generic · PETG"]],brand,value=>{
         brand=value;if(!profiles[brand].includes(material))material=profiles[brand][0];render();
       });
       const types=profiles[brand].map(x=>[x,x]);
@@ -1690,7 +1713,7 @@ class AnyPrintHubCard extends HTMLElement {
       add(desc,"strong",slot.material_type || tr("Spule","Spool"));
       add(desc,"div",slot.fed ? tr("Eingezogen","Fed") : tr("Belegt","Occupied"));
       if(this.source.user?.is_admin && slot.material_type)
-        button(body,"reel",tr("Rolle & Restmenge","Spool & balance"),()=>this.spoolView(tr,slot.display_slot));
+        button(body,"reel",tr("Rolle, Hersteller & Restmenge","Spool, brand & balance"),()=>this.spoolView(tr,slot.display_slot));
       for (const [action,key,label] of [["finish","yes",tr("Einzug abschließen","Finish feeding")],
         ["feed","down",tr("Einziehen","Feed")],["retract","up",tr("Zurückziehen","Retract")]]) {
         if (actions[action]?.includes(n)) button(body,key,label,() =>
@@ -1749,7 +1772,7 @@ class AnyPrintHubCard extends HTMLElement {
   }
 
   // Embed the same views in the sidebar without opening a blocking dialog.
-  mountWorkspace(action) {
+  mountWorkspace(action, onInventoryChange=null) {
     const tr = (de,en) => label(this.source,de,en);
     const state = this.source.states[this.config.entity];
     if (!state?.attributes?.anyprinthub || (action !== "history" && !this.source.user?.is_admin)) return;
@@ -1757,7 +1780,7 @@ class AnyPrintHubCard extends HTMLElement {
     this.setAttribute("data-workspace",action);
     const a = state.attributes;
     if (action === "files") this.fileView(tr);
-    if (action === "reel" && a.device_profile?.technology === "fdm") this.spoolView(tr);
+    if (action === "reel" && a.device_profile?.technology === "fdm") this.spoolView(tr,null,onInventoryChange);
     if (action === "history") this.historyView(tr,jobLabels(tr),new Intl.NumberFormat(this.source.language,{maximumFractionDigits:2}));
     if (action === "native" && a.native_camera?.revision && state.state === "online")
       this.nativeView(tr,a.device_profile,a.native_camera);
@@ -1813,7 +1836,9 @@ class AnyPrintHubCard extends HTMLElement {
     body.className = "view";
     this.shadowRoot.append(modal);
     if (this.workspace === action) {
-      modal.show();
+      // Only the outer settings dialog should handle Escape.
+      if(this.hasAttribute("data-settings")) modal.open=true;
+      else modal.show();
       modal.onkeydown = event => {
         if (event.key === "Escape" && modal.classList.contains("full")) top.querySelector("button.expand").click();
       };
@@ -1824,7 +1849,7 @@ class AnyPrintHubCard extends HTMLElement {
     return body;
   }
 
-  spoolView(tr,focusSlot=null) {
+  spoolView(tr,focusSlot=null,onInventoryChange=null) {
     const entity_id=this.config.entity;
     const body=this.openView("reel",tr("Spulenverwaltung","Spool manager"),tr);
     body.classList.add("library","inventory");
@@ -1834,13 +1859,27 @@ class AnyPrintHubCard extends HTMLElement {
     const source=s=>s.source==="ace"?"ACE":s.source==="external"?tr("Extern","External"):tr("Intern","Internal");
     const slotName=s=>(s.source==="ace"?(s.box==null?"ACE":"ACE "+(s.box+1)+tr(" · Fach "," · Bay ")+s.local_slot)+" · Slot ":source(s)+" ")+
       s.slot+" · "+s.material+" · "+filamentColor(s.color,tr);
+    const identity=r=>"#"+(r.code||r.id.toUpperCase());
+    const brand=r=>[r.manufacturer,r.product].filter(Boolean).join(" · ");
+    const chip=s=>s.ambiguous?tr("RFID mehrfach gemeldet","Duplicate RFID"):
+      s.tagged?tr("RFID erkannt","RFID detected"):tr("Keine RFID gemeldet","No RFID reported");
+    const review=s=>s.previous || s.ambiguous || (s.linked && !s.roll);
     const button=(parent,text,click,symbol,cls="")=>{
       const b=add(parent,"button",text);
       b.type="button"; b.className=cls; b.onclick=click;
       if(symbol) b.prepend(icon(symbol));
       return b;
     };
-    const reset=()=>{body.replaceChildren();body.scrollTop=0;};
+    const reset=()=>{
+      const focused=settings && body.contains(this.shadowRoot.activeElement);
+      body.replaceChildren();
+      body.scrollTop=0;
+      if(focused) {
+        body.tabIndex=-1;
+        body.focus({preventScroll:true});
+        body.scrollIntoView({block:"nearest"});
+      }
+    };
     const coil=(node,s,r)=>{
       const wheel=add(node,"span"); wheel.className="rollWheel";
       if(s.color) wheel.title=filamentColor(s.color,tr)+" · RGB "+s.color.join(", ");
@@ -1848,7 +1887,8 @@ class AnyPrintHubCard extends HTMLElement {
       wheel.style.setProperty("--level",(r?100*r.remaining/r.capacity:100)+"%");
       add(wheel,"b",s.slot??"");
     };
-    let data,tab="slots",working=false;
+    const settings=!!onInventoryChange;
+    let data,tab=settings?"stats":"slots",working=false;
     const load=async(action="list",payload={})=>{
       if(working || !body.isConnected) return;
       working=true;
@@ -1858,6 +1898,7 @@ class AnyPrintHubCard extends HTMLElement {
         const req={type:"anyprinthub/spools",entity_id,action,...payload};
         if(action!=="list") Object.assign(req,{revision:data.revision,confirmed:true});
         data=await this.source.callWS(req);
+        if(action!=="list") onInventoryChange?.();
         if(!body.isConnected) return;
         const selected=data.slots.find(s=>s.slot===focusSlot);
         focusSlot=null;
@@ -1879,20 +1920,44 @@ class AnyPrintHubCard extends HTMLElement {
     const overview=(saved=false)=>{
       reset();
       const nav=add(body,"div"); nav.className="fileTabs";
-      for(const [k,v,iconName] of [["slots",tr("Drucker","Printer"),"ace"],["stock",tr("Bestand","Inventory"),"reel"],["stats",tr("Verbrauch","Usage"),"pulse"]]){
+      const tabs=[["slots",settings?tr("Fächer","Slots"):tr("Drucker","Printer"),"ace"],
+        ["stock",settings?tr("Rollen","Spools"):tr("Bestand","Inventory"),"reel"],["stats",tr("Verbrauch","Usage"),"pulse"]];
+      for(const [k,v,iconName] of settings?tabs.reverse():tabs){
         const b=button(nav,v,()=>{tab=k;overview();},iconName);
         b.setAttribute("aria-pressed",String(k===tab));
       }
       if(saved) add(body,"p",tr("Lokal gespeichert","Saved locally")).setAttribute("role","status");
+      if(tab!=="slots" && data.slots.some(review))
+        button(body,tr("Rollenwechsel prüfen","Review spool change"),()=>{tab="slots";overview();},"reel","reviewSlots");
       if(tab==="stats"){
+        if(settings) {
+          add(body,"h3",tr("Druckverlauf dieses Druckers","This printer’s history"));
+          const amount=add(body,"p",tr("Verbrauch wird geladen …","Loading usage …"));
+          this.source.callWS({type:"anyprinthub/history",entity_id,statistics:true}).then(({totals})=>{
+            if(!amount.isConnected) return;
+            amount.replaceChildren();
+            if(!totals.weighed) {
+              amount.textContent=tr("Noch keine Materialangaben im Verlauf.","No material data in history yet.");
+              return;
+            }
+            add(amount,"b",(totals.estimated?"≈ ":"")+grams(totals.grams));
+            amount.append(" · "+totals.weighed+tr(" von "," of ")+totals.count+tr(" Drucken"," prints"));
+          }).catch(()=>{amount.textContent=tr("Verlauf nicht verfügbar.","History unavailable.");});
+        }
         add(body,"h3",tr("Alle Drucker dieses Kontos","All printers on this account"));
+        if(settings && !data.rolls.length && !data.stats.all.grams) {
+          add(body,"p",tr("Noch keine Rollen angelegt. Wähle ein belegtes Fach und gib das Restgewicht ein. Der bisherige Druckverlauf bleibt getrennt.",
+            "No spools yet. Select an occupied slot and enter the remaining weight. Existing print history stays separate."));
+          button(body,tr("Fach auswählen","Select slot"),()=>{tab="slots";overview();},"reel","primary");
+          return;
+        }
         for(const [k,title] of [["day",tr("Heute","Today")],["month",tr("Dieser Monat","This month")],["all",tr("Seit Einrichtung","Since setup")]]){
           const s=data.stats[k], row=add(body,"div");row.className="rollStat";
           add(row,"span",title);
           add(row,"b",(s.estimated?"≈ ":"")+grams(s.grams));
           add(row,"small",s.cost==null?"—":cost(s.cost)+(s.missing?" *":""));
         }
-        add(body,"p",tr("Nur gebuchte Mengen. ≈ enthält Slicer-Schätzungen. Kosten werden zum Preis bei der Buchung berechnet.","Booked amounts only. ≈ includes slicer estimates. Costs use the price at the time of booking."));
+        add(body,"p",tr("Nur gebuchte Mengen zum damaligen Rollenpreis. ≈ enthält Slicer-Schätzungen.","Booked usage at the spool price at booking. ≈ includes slicer estimates."));
         if(data.stats.all.missing) add(body,"small",tr("* Rollen ohne Preis fehlen in den Kosten.","* Cost excludes unpriced spools."));
         add(body,"h4",tr("Aktueller Bestand","Current stock"));
         const all=data.rolls.filter(r=>!r.archived);
@@ -1904,15 +1969,20 @@ class AnyPrintHubCard extends HTMLElement {
         coil(row,s||r,r);
         const info=add(row,"span");
         add(info,"b",tab==="slots"?slotName(s):r.name);
-        add(info,"small",r?(tab==="slots"?r.name:r.material+" · #"+r.id.toUpperCase()):tr("Rolle zuordnen","Assign spool"));
+        if(r && brand(r)) add(info,"small",brand(r));
+        if(r) add(info,"small",(s?r.name:r.material)+" · "+identity(r));
+        else add(info,"small",review(s)?tr("Zuordnung prüfen","Check assignment"):tr("Rolle zuordnen","Assign spool")).className=review(s)?"rollLow":"rollMass";
+        if(s) add(info,"small",chip(s));
         if(tab==="stock" && r.other) add(info,"small",tr("Anderer Drucker","Other printer"));
         if(r) {
+          if(Number.isFinite(r.used)) add(info,"small",tr("Verbraucht ","Used ")+(r.used_estimated?"≈ ":"")+grams(r.used));
           const right=add(row,"span"); badge(right,r);
+          if(Number.isFinite(r.used)) add(right,"small",tr("Übrig","Left"));
         } else row.append(icon("plus"));
       };
       if(tab==="slots"){
         const printer=this.source.states[entity_id]?.attributes;
-        add(body,"h3",printer?.friendly_name || printer?.device_profile?.model || tr("Drucker","Printer"));
+        if(!settings) add(body,"h3",printer?.friendly_name || printer?.device_profile?.model || tr("Drucker","Printer"));
         if(data.busy) add(body,"p",tr("Zuordnung während eines Drucks gesperrt.","Assignments locked while printing."));
         if(data.last==="manual") add(body,"p",tr("Letzter Druck ohne automatische Buchung. Verbrauch bei Bedarf an der Rolle nachtragen.","Last print not booked automatically. Record usage on the spool if needed."));
         if(!data.slots.length) add(body,"p",tr("Keine belegten Slots mit Materialangabe.","No occupied slots with material information."));
@@ -1920,17 +1990,21 @@ class AnyPrintHubCard extends HTMLElement {
         if(data.slots.some(s=>!s.tagged)) add(body,"p",tr("Ohne eindeutige Chip-ID bei jedem Rollenwechsel die Zuordnung prüfen.","Check assignments on every spool change when no unique tag is available."));
       } else {
         const list=data.rolls.filter(r=>!r.archived);
-        if(!list.length) add(body,"p",tr("Lege im Tab „Drucker“ eine Rolle an einem belegten Slot an.","Create a spool on an occupied slot in the Printer tab."));
+        if(!list.length) {
+          add(body,"p",settings?tr("Noch keine aktiven Rollen. Lege eine Rolle an einem belegten Fach an.","No active spools. Create a spool for an occupied slot."):
+            tr("Lege im Tab „Drucker“ eine Rolle an einem belegten Slot an.","Create a spool on an occupied slot in the Printer tab."));
+          if(settings) button(body,tr("Fach auswählen","Select slot"),()=>{tab="slots";overview();},"reel","primary");
+        }
         if(list.length) {
           const search=add(body,"input");
           search.type="search";
           search.className="rollSearch";
-          search.placeholder=tr("Name, Material oder Rollen-ID","Name, material or spool ID");
+          search.placeholder=tr("Rolle oder Hersteller suchen","Find spool or brand");
           search.setAttribute("aria-label",search.placeholder);
           const rows=list.map(r=>{show(null,r);return body.lastElementChild;});
           search.oninput=()=>rows.forEach((row,i)=>{
             const r=list[i];
-            row.hidden=!(r.name+" "+r.material+" #"+r.id).toLowerCase().includes(search.value.trim().toLowerCase());
+            row.hidden=![r.name,brand(r),r.material,filamentColor(r.color,tr),identity(r),"#"+r.id].join(" ").toLowerCase().includes(search.value.trim().toLowerCase());
           });
         }
         const stored=data.rolls.filter(r=>r.archived);
@@ -1941,7 +2015,7 @@ class AnyPrintHubCard extends HTMLElement {
         }
       }
     };
-    const showInto=(node,r)=>button(node,r.name+" · "+grams(r.remaining)+" · "+tr("Wiederherstellen","Restore"),()=>load("restore",{roll:r.id}),"reel");
+    const showInto=(node,r)=>button(node,r.name+" · "+identity(r)+" · "+grams(r.remaining)+" · "+tr("Wiederherstellen","Restore"),()=>load("restore",{roll:r.id}),"reel");
     const confirm=(title,details,action,payload)=>{
       reset();back();add(body,"h3",title);add(body,"p",details);
       button(body,tr("Bestätigen","Confirm"),()=>load(action,payload),"yes","primary");
@@ -1952,15 +2026,45 @@ class AnyPrintHubCard extends HTMLElement {
       coil(heading,s||r,r);
       const text=add(heading,"div");
       add(text,"b",r?r.name:slotName(s));
+      if(r && brand(r)) add(text,"small",brand(r));
+      if(r) add(text,"small",r.material+" · "+filamentColor(r.color,tr)+" · "+identity(r));
+      add(text,"small",s?chip(s):r.tagged?tr("RFID verknüpft","RFID linked"):tr("Ohne RFID-Verknüpfung","No RFID link"));
+      if(s && review(s)){
+        const note=add(body,"p");note.className="rollNotice";
+        if(s.ambiguous){
+          note.textContent=tr("Dieselbe RFID wird in mehreren Fächern gemeldet. Prüfe die Rollen. Bis die Kennung eindeutig ist, bleibt die Zuordnung gesperrt.",
+            "Several slots report the same RFID. Check the spools. Assignment is locked until the tag is unique.");
+          return;
+        }
+        const previous=data.rolls.find(a=>a.id===s.previous);
+        if(previous) add(note,"b",tr("Bisher ","Previously ")+previous.name+" · "+identity(previous));
+        add(note,"small",tr("Die Fachmeldung hat sich geändert. Prüfe die eingelegte Rolle. Bis zur Zuordnung wird hier kein Verbrauch gebucht.",
+          "The slot report changed. Check the installed spool. Usage is on hold until assignment."));
+        const linked=data.rolls.find(a=>a.id===s.linked);
+        if(linked) add(note,"small",tr("RFID gehört zu ","RFID belongs to ")+linked.name+" · "+identity(linked)+
+          (linked.archived?tr(" · Im Archiv wiederherstellen"," · Restore from archive"):tr(" · Bei abweichendem Material das Druckerprofil prüfen."," · Check the printer profile if materials differ.")));
+      }
       if(r){
-        add(text,"small",r.material+" · "+filamentColor(r.color,tr)+" · #"+r.id.toUpperCase()+(r.tagged?" · RFID":""));
+        if(r.diameter || r.tare!=null) add(text,"small",[r.diameter?fmt(r.diameter,3)+" mm":"",
+          r.tare!=null?tr("Leerrolle ","Empty spool ")+grams(r.tare):""].filter(Boolean).join(" · "));
         const bar=add(body,"progress");bar.max=r.capacity;bar.value=r.remaining;
         bar.setAttribute("aria-label",tr("Restgewicht","Remaining weight"));
         badge(body,r);
         add(body,"small",tr("von ","of ")+grams(r.capacity)+(r.price!=null?" · "+cost(r.price)+"/kg":""));
-        if(s) add(body,"small",slotName(s));
+        if(Number.isFinite(r.used)) {
+          const facts=add(body,"div");
+          facts.className="rollFacts booked";
+          for(const [name,value] of [[tr("Verbraucht","Used"),(r.used_estimated?"≈ ":"")+grams(r.used)],
+              [tr("Warnung ab","Low at"),grams(r.threshold)]]) {
+            const fact=add(facts,"div");add(fact,"small",name);add(fact,"b",value);
+          }
+        }
+        const location=s||data.slots.find(a=>a.roll===r.id);
+        if(location) add(body,"small",slotName(location));
+        if(r.reported_material && r.material.toLowerCase()!==r.reported_material.toLowerCase())
+          add(body,"small",tr("Drucker meldet ","Printer reports ")+r.reported_material+tr(". Automatische Buchung nur bei passendem Material.",". Automatic booking requires compatible materials.")).className="rollLow";
         if(r.locked){add(body,"p",tr("Rolle während des Drucks gesperrt.","Spool locked during printing."));return;}
-        button(body,tr("Restmenge und Preis ändern","Edit weight and price"),()=>form(s,r),"reel");
+        button(body,tr("Rolle bearbeiten","Edit spool"),()=>form(s,r),"reel");
         if(r.remaining>0) button(body,tr("Verbrauch nachtragen","Record usage"),()=>form(s,r,true),"no");
         if(r.slot || r.other || r.tagged) button(body,tr("Zuordnung lösen","Unassign"),()=>confirm(tr("Zuordnung lösen?","Unassign spool?"),
           tr("Gewicht und Preis bleiben erhalten. Die Chip-Verknüpfung wird gelöst.","Weight and price are retained. The tag is unlinked."),"detach",{roll:r.id}));
@@ -1969,18 +2073,19 @@ class AnyPrintHubCard extends HTMLElement {
       if(!s || data.busy) return;
       add(body,"h4",r?tr("Rolle wechseln","Change spool"):tr("Spule auswählen","Choose a spool"));
       const rank=a=>(a.remaining<=a.threshold?4:0)+(s.color && String(s.color)===String(a.color)?0:2)+(a.slot||a.other?1:0);
-      const candidates=data.rolls.filter(a=>!a.archived && !a.locked && a.material===s.material && a.id!==s.roll &&
+      const candidates=data.rolls.filter(a=>!a.archived && !a.locked && [a.material,a.reported_material].includes(s.material) && a.id!==s.roll &&
         (s.linked?s.linked===a.id:!a.tagged)).sort((a,b)=>rank(a)-rank(b)||b.remaining-a.remaining);
       for(const other of candidates){
-        const b=button(body,"",()=>confirm(tr("Rolle zuordnen?","Assign spool?"),(r?r.name+" ("+grams(r.remaining)+") → ":"")+other.name+" ("+grams(other.remaining)+") · "+slotName(s)+" · "+
+        const b=button(body,"",()=>confirm(tr("Rolle zuordnen?","Assign spool?"),(r?r.name+" ("+grams(r.remaining)+") → ":"")+other.name+" "+identity(other)+" ("+grams(other.remaining)+") · "+slotName(s)+" · "+
           tr("Nur nach dem physischen Wechsel bestätigen. Die Restmengen bleiben erhalten.","Confirm only after physically changing the spool. Balances are preserved.")+" "+
-          tr("Bisherige Zuordnungen werden gelöst. Die Slotfarbe wird übernommen.","Previous assignments are removed. Slot color will be applied."),"assign",{roll:other.id,slot:s.slot}),null,"rollRow");
+          tr("Die neue Zuordnung ersetzt die bisherige. Dein Rollenprofil bleibt erhalten.","This replaces previous assignments. Your spool profile is retained."),"assign",{roll:other.id,slot:s.slot}),null,"rollRow");
         coil(b,other,other);
         const info=add(b,"span");
         add(info,"b",other.name);
-        add(info,"small",filamentColor(other.color,tr)+" · #"+other.id.toUpperCase());
+        if(brand(other)) add(info,"small",brand(other));
+        add(info,"small",other.material+" · "+filamentColor(other.color,tr)+" · "+identity(other));
         if(other.other || other.slot) add(info,"small",other.other?tr("Anderer Drucker","Other printer"):"Slot "+other.slot);
-        if(rank(other)===0) add(info,"small",tr("Material und Farbe passen","Material and color match")).className="rollMass";
+        if(rank(other)===0 && other.material===s.material) add(info,"small",tr("Material und Farbe passen","Material and color match")).className="rollMass";
         badge(b,other);
       }
       if(!s.linked && (!s.tagged || !r)) button(body,tr("Neue Rolle anlegen","New spool"),()=>form(s,null),"plus","primary");
@@ -1989,37 +2094,120 @@ class AnyPrintHubCard extends HTMLElement {
       reset();button(body,"‹ "+tr("Zurück","Back"),()=>open(s,r));
       add(body,"h3",usage?tr("Verbrauch nachtragen","Record usage"):r?tr("Rolle bearbeiten","Edit spool"):slotName(s));
       const f=add(body,"form");
-      const field=(k,title,value,max=100000)=>{
-        const l=add(f,"label",title), n=add(l,"input");
-        n.name=k;n.type=k==="name"?"text":"number";n.required=k!=="price";n.value=value;
-        if(k==="name") n.maxLength=48;
-        else {n.min=k==="grams"||k==="capacity"?"0.001":"0";n.max=max;n.step="0.001";}
+      f.className="rollForm";
+      let group=f;
+      const section=title=>{
+        add(f,"h4",title);
+        group=add(f,"div");group.className="rollFields";
+      };
+      const field=(k,title,value,max=100000,type="number")=>{
+        const l=add(group,"label",title), n=add(l,"input");
+        n.name=k;n.type=type;n.value=value??"";
+        n.required=!["price","manufacturer","product","code","tare","color"].includes(k);
+        if(type==="text"){
+          n.maxLength=k==="code"?32:48;
+          if(n.required) n.pattern=".*\\S.*";
+        }else if(type==="number"){
+          n.min=k==="grams"||k==="capacity"?"0.001":"0";n.max=max;n.step="0.001";
+        }
         return n;
+      };
+      const suggest=(input,values)=>{
+        const list=add(f,"datalist");list.id="roll-"+input.name;
+        input.setAttribute("list",list.id);
+        for(const v of new Set(values.filter(Boolean))) add(list,"option").value=v;
       };
       if(usage){
         add(f,"p",r.name+" · "+grams(r.remaining));
         field("grams",tr("Verbraucht (g)","Used (g)"),"",r.remaining);
         add(f,"small",tr("Wird vom Bestand abgezogen und im Verbrauch erfasst.","Deducts stock and adds to usage."));
       }else{
-        field("name",tr("Bezeichnung","Name"),r?.name??s.material+" · "+(data.rolls.length+1));
+        const origin=r||s;
+        const preview=add(f,"div");preview.className="fileHeader rollPreview";
+        coil(preview,origin,r);
+        const caption=add(preview,"div"), summary=add(caption,"b");
+        add(caption,"small",r?(r.tagged?tr("RFID verknüpft","RFID linked"):tr("Ohne RFID-Verknüpfung","No RFID link")):chip(s));
+        section(tr("Rollenprofil","Spool profile"));
+        field("name",tr("Name","Name"),r?.name??s.material+" · "+(data.rolls.length+1),48,"text");
+        const code=field("code",tr("Rollen-ID","Spool ID"),r?.code,32,"text");
+        code.placeholder=r?r.id.toUpperCase():tr("Automatisch","Automatic");
+        code.oninput=()=>{
+          const v=code.value.trim().toLowerCase();
+          const used=v && data.rolls.some(a=>a.id!==r?.id && [a.id,(a.code||"").toLowerCase()].includes(v));
+          code.setCustomValidity(used?tr("Diese ID ist schon vergeben. Prüfe auch das Archiv.","This ID is in use. Check archived spools too."):
+            v && !/^[a-z0-9][a-z0-9._-]{0,31}$/.test(v)?tr("Beginne mit einer Zahl oder einem Buchstaben (A–Z). Erlaubt sind außerdem Punkt, Bindestrich und Unterstrich.",
+              "Start with a letter (A–Z) or digit. Periods, hyphens and underscores are also allowed."):"");
+        };
+        const maker=field("manufacturer",tr("Hersteller","Manufacturer"),r?.manufacturer,48,"text");
+        maker.placeholder=tr("Freie Eingabe","Select or type");
+        suggest(maker,[...data.rolls.map(a=>a.manufacturer),"Anycubic","eSUN","SUNLU","Polymaker","ELEGOO","Bambu Lab","Prusament","Overture"]);
+        const product=field("product",tr("Produkt","Product"),r?.product,48,"text");
+        product.placeholder=tr("z. B. Rapid PLA+","e.g. Rapid PLA+");
+        suggest(product,data.rolls.map(a=>a.product));
+        const material=field("material",tr("Material","Material"),origin.material,48,"text");
+        suggest(material,[...data.slots.map(a=>a.material),...data.rolls.map(a=>a.material),"PLA","PLA+","PETG","ABS","ASA","TPU","PA","PC"]);
+        const color=field("color",tr("Farbe","Color"),origin.color?"#"+origin.color.map(v=>v.toString(16).padStart(2,"0")).join(""):"#83939f",0,"color");
+        const rgb=()=>color.value.slice(1).match(/../g).map(v=>parseInt(v,16));
+        const redraw=()=>{
+          summary.textContent=material.value+" · "+filamentColor(origin.color||color.dataset.chosen?rgb():null,tr);
+          preview.firstChild.style.setProperty("--thread",color.value);
+        };
+        material.oninput=redraw;
+        color.oninput=color.onchange=()=>{color.dataset.chosen="1";redraw();};
+        redraw();
+        field("diameter",tr("Durchmesser (mm)","Diameter (mm)"),r?.diameter??1.75,4).min="1";
+        field("tare",tr("Leerrolle (g)","Empty spool (g)"),r?.tare,10000).placeholder=tr("Optional","Optional");
+        add(f,"small",tr("Nur für deinen Bestand. Das Druckerprofil bleibt unverändert.","For your inventory only. The printer profile stays unchanged."));
+        section(tr("Bestand & Kosten","Stock & cost"));
         const full=field("capacity",tr("Startgewicht (g)","Starting weight (g)"),r?.capacity??1000);
         const left=field("remaining",tr("Restgewicht (g)","Remaining (g)"),r?.remaining??1000,full.value);
         const low=field("threshold",tr("Warnung ab (g)","Low at (g)"),r?.threshold??100,full.value);
-        field("price",tr("Preis (€/kg) · optional","Price (€/kg) · optional"),r?.price??"",10000);
+        field("price",tr("Preis (€/kg)","Price (€/kg)"),r?.price,10000).placeholder=tr("Optional","Optional");
         let untouched=!r;
         left.oninput=()=>{untouched=false;left.dataset.weighed="yes";};
         full.oninput=()=>{left.max=low.max=full.value;if(untouched) left.value=full.value;};
         add(f,"small",tr("Nur Filament, ohne Leerrolle. Eine Gewichtskorrektur zählt nicht als Verbrauch.","Filament only, excluding the empty spool. Corrections do not count as usage."));
+        const weigh=add(f,"details");
+        const toggle=add(weigh,"summary",tr("Restgewicht mit Waage ermitteln","Calculate remaining weight with scales"));
+        toggle.prepend(icon("reel"));
+        group=add(weigh,"div");group.className="rollFields";
+        const gross=field("",tr("Mit Rolle (g)","With spool (g)"),"",110000);
+        gross.required=false;
+        button(group,tr("Übernehmen","Apply"),()=>{
+          const tare=f.elements.tare;
+          if(!tare.value || !tare.checkValidity()){
+            tare.focus();
+            tare.setCustomValidity(tr("Gib das Gewicht der Leerrolle ein.","Enter the empty spool weight."));
+            tare.reportValidity();tare.setCustomValidity("");return;
+          }
+          const net=Number((gross.valueAsNumber-tare.valueAsNumber).toFixed(3));
+          if(!gross.checkValidity() || !(net>=0 && net<=full.valueAsNumber)){
+            gross.setCustomValidity(tr("Prüfe Gesamt-, Leer- und Startgewicht.","Check gross, empty and starting weight."));
+            gross.reportValidity();gross.setCustomValidity("");return;
+          }
+          left.value=net;left.oninput();
+          gross.value="";weigh.open=false;left.focus();
+        },"yes","weighApply");
       }
       const save=button(f,usage?tr("Verbrauch buchen","Record usage"):tr("Lokal speichern","Save locally"),null,"yes","primary");
       save.type="submit";
       f.onsubmit=e=>{
         e.preventDefault();
         const values=Object.fromEntries(new FormData(f));
-        for(const k in values) if(k!=="name") values[k]=values[k]===""?null:Number(values[k]);
+        for(const k in values){
+          const input=f.elements.namedItem(k);
+          if(input.type==="number") values[k]=input.value===""?null:input.valueAsNumber;
+          else if(input.type==="color"){
+            if(input.dataset.chosen || (r||s).color) values[k]=input.value.slice(1).match(/../g).map(v=>parseInt(v,16));
+            else delete values[k];
+          }else values[k]=values[k].trim();
+        }
         if(r) values.roll=r.id; else values.slot=s.slot;
         if(r && !usage && f.elements.remaining.dataset.weighed) values.weighed=true;
-        load(usage?"consume":r?"edit":"create",values);
+        if(!r && (s.roll || review(s))) {
+          confirm(tr("Neue Rolle zuordnen?","Assign new spool?"),values.name+" · "+slotName(s)+" · "+
+            tr("Der bisherige Bestand bleibt erhalten. Künftiger Verbrauch wird der neuen Rolle zugeordnet.","Existing stock is retained. Future usage goes to the new spool."),"create",values);
+        }else load(usage?"consume":r?"edit":"create",values);
       };
     };
     load();
@@ -3409,6 +3597,7 @@ class AnyPrintHubCard extends HTMLElement {
       .materialForm .rollFacts { display:grid; grid-template-columns:repeat(auto-fit,minmax(74px,1fr)); gap:6px; }
       .rollFacts div { border-radius:10px; padding:9px; background:var(--secondary-background-color); }
       .rollFacts b { margin-top:4px; font-size:.9rem; }
+      .rollFacts.booked {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:12px;}
       .materialForm progress { accent-color:var(--primary-color); width:100%; }
       .materialForm .tintList label { display:grid; align-items:center; grid-template-columns:52px minmax(78px,1fr) auto; gap:7px; }
       .materialForm .tintList input { width:100%; min-width:0; height:44px; margin:0; font-family:monospace; }
@@ -3479,10 +3668,26 @@ class AnyPrintHubCard extends HTMLElement {
       .rollStat { margin:8px 0; background:var(--secondary-background-color,#8881); border-radius:12px;
         padding:14px; display:grid; grid-template-columns:1fr auto; gap:4px 8px; align-items:center; }
       .rollStat small { grid-column:2; justify-self:end; }
-      .inventory form input { font:inherit; font-size:16px; width:44%; border:1px solid #8886;
-        border-radius:9px; min-width:0; padding:10px 6px; background:var(--secondary-background-color,#8881); color:inherit; }
-      .inventory form input[type=text] { width:60%; }
-      .inventory form label { font-size:.9rem; }
+      .inventory .fileHeader > div,.rollRow > span {min-width:0;overflow-wrap:anywhere;}
+      .rollPreview,.rollNotice {padding:12px;background:var(--secondary-background-color,#8881);border-radius:12px;}
+      .rollNotice {border-inline-start:3px solid var(--warning-color,#bf6415);}
+      .rollForm {container-type:inline-size;}
+      .rollForm .rollFields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 12px;align-items:end;}
+      @container (max-width:290px) {.rollForm .rollFields {grid-template-columns:minmax(0,1fr);}}
+      .rollForm input::placeholder,.rollSearch::placeholder {color:var(--secondary-text-color,#657486);opacity:1;}
+      .rollForm input {font:inherit;font-size:16px;width:100%;border:1px solid #8886;box-sizing:border-box;
+        height:44px;border-radius:9px;min-width:0;padding:9px;background:var(--secondary-background-color,#8881);color:inherit;}
+      .rollForm input[type=color] {cursor:pointer;padding:4px 7px;}
+      .inventory form.rollForm label {display:grid;grid-template-columns:minmax(0,1fr);gap:4px;border:0;padding:5px 0;font-size:.86rem;}
+      .inventory form.rollForm h4 {margin-top:16px;}
+      .rollForm details {margin-top:10px;}
+      .inventory .rollForm summary {display:flex;align-items:center;gap:7px;cursor:pointer;padding:12px 8px;font-size:.86rem;
+        background:var(--secondary-background-color,#8881);border-radius:10px;}
+      .rollForm summary svg {width:18px;height:18px;flex:none;}
+      .inventory .rollForm summary::after {content:"+";margin-inline-start:auto;font-size:1.2rem;}
+      .inventory .rollForm details[open] summary::after {content:"−";}
+      dialog .library .reviewSlots {border-color:var(--warning-color,#bf6415);}
+      dialog .library .weighApply {margin-bottom:5px;}
       .inventory h3 { font-size:1.04rem; }
       .inventory .fileTabs button { min-width:0; }
       @media(max-width:520px) { dialog .inventory .fileTabs button { flex-direction:column; padding:6px 1px; font-size:.8rem; } }
@@ -3807,6 +4012,15 @@ class AnyPrintHubCard extends HTMLElement {
       :host([data-workspace]) dialog.full { background:var(--ha-card-background); }
       :host([data-workspace]) dialog[data-action=native].full .screen { min-height:0; }
       :host([data-workspace]) dialog .library { padding-block:14px 20px; }
+      :host([data-settings]) dialog .inventory { padding:0 0 6px;max-height:none;overflow:visible; }
+      :host([data-settings]) dialog .inventory .fileTabs button {flex-direction:column;padding:8px 2px;font-size:.84rem;}
+      :host([data-settings]) dialog .inventory h3 {margin:18px 0 8px;font-size:1rem;}
+      :host([data-settings]) dialog .inventory .rollRow {grid-template-columns:42px minmax(0,1fr) auto;gap:8px;padding:10px 6px;}
+      :host([data-settings]) dialog .inventory .rollStat {padding:10px 12px;}
+      :host([data-settings]) dialog .inventory form label {padding:6px 0;}
+      :host([data-settings]) dialog .inventory form input {box-sizing:border-box;min-height:44px;}
+      :host([data-settings]) dialog .inventory button.primary {background:var(--primary-color);color:var(--ha-card-background);}
+      :host([data-settings]) dialog .inventory .rollRow small {text-wrap:pretty;}
       :host([data-workspace]) dialog[data-action=history] .view { padding-top:8px; }
       :host([data-detail]) .actions { display:none; }
       :host([data-detail]) { display:block; container-type:inline-size; }
@@ -4522,13 +4736,7 @@ class AnyPrintHubCard extends HTMLElement {
       const save=iconButton(details,"save",title,async()=>{
         save.disabled=true;
         try {
-          const report=await this.source.callWS({type:"anyprinthub/assistant",action:"diagnostics",entity_id});
-          const blob=new Blob([JSON.stringify(report,null,2)],{type:"application/json"});
-          const link=document.createElement("a");
-          link.href=URL.createObjectURL(blob);
-          link.download="anyprinthub-diagnostics.json";
-          link.click();
-          setTimeout(()=>URL.revokeObjectURL(link.href),10000);
+          await downloadDiagnostics(this.source,entity_id);
         } catch { save.lastChild.textContent=tr("Export fehlgeschlagen","Export failed"); }
         finally {save.disabled=false;}
       });

@@ -4,6 +4,14 @@ Vollständige Ablösung ist das Abnahmekriterium. Referenzen sind [V1 Beta 6](ht
 
 **Status** · Geprüft = automatisierter Nachweis für den genannten Teil. Teilweise = Funktion oder Abnahme fehlt. Offen = noch umzusetzen. Blockiert = konkret benannte externe Voraussetzung. Ein Sensorattribut ersetzt für bestehende Automationen noch keine eigenständige Entität. Für jede Zeile bleibt die physische Abnahme offen, soweit sie nicht ausdrücklich belegt ist.
 
+## Einstellungen und Filament
+
+Das Zahnrad in der Kopfzeile öffnet die Druckerauswahl, Kosten, Diagnose und Versionsinformationen. Administratoren sehen zusätzlich den Kamera-App-Status, die V1-Vorschau unter „Erweitert“ und bei FDM die Filamentverwaltung. Der Kamera-Bereich liest nur App-Daten im Supervisor. Die V1-Vorschau bleibt ein reiner Probelauf. Der Druckerwechsel innerhalb des Menüs ändert keine Zuordnungen.
+
+Der Rollenbestand verwendet das bestehende Buchungsjournal. Die Summe pro Rolle berücksichtigt auch frühere Fächer, bleibt auf das Konto beschränkt und enthält keine Gewichtskorrekturen. Der Verlauf eines Druckers und die Buchungen des Kontos werden separat angezeigt. Die Tests prüfen unter anderem Rollenwechsel, geschätzte und manuelle Buchungen, einen leeren Bestand, die Preisfelder und die Ausblendung bei Resin und fehlenden Rechten. Produktive Schreibvorgänge am Bestand sind nicht Teil der Prüfung.
+
+Praxistest am Kobra X und Kobra 3 mit einem isolierten Chromium-Fenster, den von HA ausgelieferten Modulen und gefilterten Statusdaten. Die sieben Bereiche einschließlich Kamera-App-Version und leerem Rollenbestand waren bei 1280 und 320 Pixeln erreichbar. Die MQTT-Abonnements waren bestätigt. Bearbeiten, Buchen und Zurücksetzen wurden nur mit Testdaten geprüft.
+
 ## P0 · Verbindungen und Lebenszyklus
 
 | V1-Funktion | Stand in V2 | Prüfung und noch erforderlicher Nachweis |
@@ -60,7 +68,7 @@ Alle V1-Schlüssel sind unten einzeln nachschlagbar. `Teilweise` bei Messwerten 
 
 ### V1-Dienste
 
-Die folgenden 34 Dienstnamen sind Migrationsziele. Sechs FDM-Aktionen, elf ACE-Aktionen und neun Dateiaktionen stehen unter der Domain `anyprinthub` bereit. Acht Dienstnamen bleiben offen. V2 nutzt ausschließlich die HA-Geräteauswahl. FDM behält die Wertfelder bei. ACE verlangt Box und lokales Fach auch beim Rückzug und nutzt einen RGB-Farbwähler. Automationen müssen beim Umstieg angepasst werden.
+Von den 34 Dienstnamen aus V1 sind 33 unter der Domain `anyprinthub` registriert. Der Abgleich der beiden Dienstlisten mit der HA-Registrierung bestätigt sechs FDM-, elf ACE-, neun Datei-, vier Resin- und zwei Diagnoseaktionen sowie die Migration. Nur `debug_set_light_status` fehlt. V2 nutzt die HA-Geräteauswahl. FDM behält die Wertfelder bei. ACE verlangt Box und lokales Fach auch beim Rückzug und nutzt einen RGB-Farbwähler. Automationen müssen beim Umstieg angepasst werden.
 
 | Bereich | V1-Dienste | Offene Abnahme |
 |---|---|---|
@@ -195,9 +203,10 @@ Nach dem HA-Neustart wurden Kobra X und Kobra 3 passiv geprüft. Beide meldeten 
 | Bereich | Status und Ziel |
 |---|---|
 | Cloud-Projekte | Teilweise · aktuellste gelistete Aufträge aktiver Geräte, Status und Zeiten. GET auf Projektdetails für Tempo und Lüfter. Der Import liest die Projektseiten automatisch und behält ältere lokale Einträge. G-Code- und Speicherinformationen bei Bedarf. Monitor offen. |
+| Lokale Rollenprofile | Hersteller, Produkt, eigene ID, Material, Farbe, Durchmesser, Leergewicht und Wiegehilfe in DE/EN. Gerätewerte bleiben für die Fachprüfung getrennt erhalten. RFID-Status, Wechselhinweis und Bestätigung im Bestand. Journal bleibt an die interne ID gebunden. Tests in test_transport, test_ha und card_browser mit synthetischen Rollen. Reale RFID-Wechsel und Buchungen im laufenden Druck bleiben offen. |
 | Spulenbestand | V2-Erweiterung · lokale Rollen-ID, Slotwechsel, Korrektur, Schwelle, Kosten, Tages-, Monats- und Gesamtbilanz. SKU ist keine Rollen-ID. Keine belastbare Chip-ID in den passiv geprüften Slotdaten. Chipwechsel und Mehrfachmeldungen simuliert. Aktiver Druck und reale Chip-Erkennung offen. |
-| Druckstart | Teilweise · Cloud, lokal und USB mit fünf modellabhängigen Optionen, Spulenzuordnung und einmaliger Freigabe. Auftrag, Sperren, leere Ordner und Kobra-X-Indizes simuliert. Upload und Direktdruck simuliert. Material und Rollenpreise je Slot geprüft. Reale Geräteabnahme, Resin und Ereignis `print_cloud_start` offen. |
-| Kamera und WebSockets | Teilweise · HA-Kamera, native Agora- und Kinesis-Sitzung, Vollbild und manueller Neustart. Echte Kameras, Firmwarevarianten, lange Sitzungen und Tokenablauf an Geräten offen. Der echte Start erfordert einen Druckerbefehl. |
+| Druckstart | Teilweise · Cloud, lokal und USB mit fünf modellabhängigen Optionen, Spulenzuordnung und einmaliger Freigabe. Auftrag, Sperren, leere Ordner und Kobra-X-Indizes simuliert. Upload und Direktdruck simuliert. Material und Rollenpreise je Slot geprüft. `print_cloud_start` meldet die Annahme durch die Cloud und ist für Uploads in `test_ha.py` geprüft. Reale Geräteabnahme und Druckstart für Resin offen. |
+| Kamera und WebSockets | Teilweise · HA-Kamera, native Agora- und Kinesis-Sitzung, Vollbild und manueller Neustart. HTTP-Livebild mit Kamera-App 0.2.2 an Kobra 3 und Kobra X geprüft. Weitere Firmwarevarianten, lange Sitzungen und Tokenablauf an Geräten offen. Der echte Start erfordert einen Druckerbefehl. |
 | Geräteverwaltung | Teilweise · pro Konto getrennte HA-Geräte und erneute Auswahl. Modell, Firmware und dynamische Fähigkeiten aus Cloud und vorhandenen MQTT-Berichten. Umbenennung, Druckerwechsel und Bereinigung nicht mehr gewählter Einträge prüfen. |
 | Firmwareberichte | Teilweise · Temperaturen, Lüfter und Auftragsphasen. Einzelne Kalibrierungs- und Filamentschritte werden angezeigt. Detaillierte Kalibrierwerte, OTA, Materialwege, Licht, Eigenschaften und Datei-Quittungen getrennt verarbeiten. Keine erfundenen Zustände bei unbekannten Codes. |
 | Optionen | Teilweise · MQTT und Geräteauswahl. Vier Trocknungsvorgaben in der Card. Diagnoseaufnahme verfügbar. Debug-Optionen und Card-Konfiguration fehlen. |

@@ -3014,16 +3014,24 @@ async def test_local_spools_revision_restart_account_and_auto_usage(hass, app, h
         data = await request()
         assert len(data["slots"]) == 2 and not data["rolls"]
         payload = dict(slot=4, name="Test spool", capacity=1000, remaining=120, threshold=100, price=25,
+                       manufacturer="Test brand", product="Demo+", code="Test-01", material="PLA",
+                       color=[16,54,29], diameter=1.75, tare=150,
                        revision=data["revision"])
         await request("create", False, **payload)
         result = await request("create", confirmed=True, **payload)
         await request("create", False, confirmed=True, **payload)
         rid = result["rolls"][0]["id"]
+        assert result["rolls"][0]["used"] == 0  # Starting with a partial spool is not consumption.
         assert result["slots"][0]["roll"] == rid and not result["slots"][1]["roll"]
         assert "Test spool" not in str(hass.states.get(status).attributes)
+        assert "Test brand" not in str(hass.states.get(status).attributes)
+        assert "tag" not in result["rolls"][0] and not result["slots"][0]["ambiguous"]
         assert await hass.config_entries.async_reload(entry.entry_id)
         await hass.async_block_till_done()
-        assert (await request())["rolls"][0]["remaining"] == 120
+        restored = (await request())["rolls"][0]
+        assert restored["remaining"] == 120
+        for key in ("manufacturer", "product", "material", "color", "code", "diameter", "tare"):
+            assert restored[key] == payload[key]
         active = entry.runtime_data
 
         async def sync():
@@ -3058,7 +3066,9 @@ async def test_local_spools_revision_restart_account_and_auto_usage(hass, app, h
         assert data["slots"][1]["roll"] == rid and not data["slots"][0]["roll"]
         data = await request("consume", roll=rid, grams=5, confirmed=True, revision=data["revision"])
         assert data["rolls"][0]["remaining"] == 95 and data["stats"]["all"]["grams"] == 25
-        data = await request("create", **{**payload, "revision": data["revision"], "confirmed": True})
+        assert data["rolls"][0]["used"] == 25 and data["rolls"][0]["used_estimated"]
+        await request("create", False, **{**payload, "revision": data["revision"], "confirmed": True})
+        data = await request("create", **{**payload, "code":"", "revision": data["revision"], "confirmed": True})
         quote, _ = active.rolls.estimate(pid, {"paints": [{"grams": 110}]}, [5])
         assert quote["rows"][0]["replacement"]["slot"] == 4
         data = await request("detach", roll=rid, revision=data["revision"], confirmed=True)

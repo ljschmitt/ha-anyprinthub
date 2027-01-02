@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import re
 import secrets
 import sqlite3
 import time
@@ -40,12 +41,14 @@ def slot_data(values):
 
 
 def same(roll, slot):
-    return (slot["loaded"] and slot["material"] and roll["material"] == slot["material"]
-            and roll["color"] == slot["color"] and roll.get("tag") == slot["tag"])
+    # Keep physical evidence independent of editable local inventory labels.
+    return (slot["loaded"] and slot["material"] and roll.get("reported_material", roll["material"]) == slot["material"]
+            and roll.get("reported_color", roll["color"]) == slot["color"] and roll.get("tag") == slot["tag"])
 
 
 def bind(roll, scope, slot):
-    roll.update(scope=scope, bay=slot["bay"], tag=slot["tag"])
+    roll.update(scope=scope, bay=slot["bay"], tag=slot["tag"],
+                reported_material=slot["material"], reported_color=slot["color"])
 
 
 def unbind(roll):
@@ -57,17 +60,20 @@ def locate(rolls, scope, slot):
                  if r["scope"] == scope and r["bay"] == slot["bay"] and same(r, slot)), None)
 
 
-def reconcile(rolls, machines):
+def reconcile(rolls, machines, review=None):
+    if review is None:
+        review = {}
     tags = {}
     for scope, machine in machines.items():
         for s in machine["slots"].values():
             if s["tag"]:
                 tags.setdefault(s["tag"], []).append((scope, s))
-    for roll in rolls.values():
+    for rid, roll in rolls.items():
         scope = roll["scope"]
         if scope in machines:
             slot = next((s for s in machines[scope]["slots"].values() if s["bay"] == roll["bay"]), None)
             if slot and not same(roll, slot):
+                review.setdefault(scope, {})[slot["bay"]] = rid
                 unbind(roll)
         if not roll.get("tag") or roll["archived"]:
             continue
@@ -76,6 +82,8 @@ def reconcile(rolls, machines):
             unbind(roll)
         elif hits and same(roll, hits[0][1]):
             bind(roll, *hits[0])
+        if roll["scope"]:
+            review.get(roll["scope"], {}).pop(roll["bay"], None)
 
 
 def replacement(rolls, scope, slots, target, required, excluded):
@@ -91,7 +99,8 @@ def replacement(rolls, scope, slots, target, required, excluded):
         slot = None
         if roll["scope"] is not None:
             current = local.get(roll["bay"])
-            if not current or not same(roll, current) or current["source"] == "external":
+            if (not current or not same(roll, current) or current["source"] == "external"
+                    or current["material"] != target["material"]):
                 continue
             slot = current["slot"]
         match = bool(roll["color"] and roll["color"] == target["color"])
@@ -109,6 +118,32 @@ def label(text):
             or not text.isprintable()):
         raise ValueError
     return text.strip()
+
+
+def profile(rolls, rid, msg):
+    """Keep the internal journal key stable, even when a label changes."""
+    roll = rolls[rid]
+    for key in ("manufacturer", "product", "code", "material"):
+        if key in msg:
+            roll[key] = label(msg[key]) if msg[key] or key == "material" else None
+    code = roll.get("code")
+    if code and (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}", code)
+                 or any(code.lower() in (key, (other.get("code") or "").lower())
+                        for key, other in rolls.items() if key != rid)):
+        raise ValueError
+    if "color" in msg:
+        color = msg["color"]
+        if (not isinstance(color, list) or len(color) != 3
+                or any(type(c) is not int or not 0 <= c <= 255 for c in color)):
+            raise ValueError
+        roll["color"] = color
+    if "diameter" in msg:
+        diameter = amount(msg["diameter"], 4)
+        if diameter < 1:
+            raise ValueError
+        roll["diameter"] = diameter
+    if "tare" in msg:
+        roll["tare"] = None if msg["tare"] is None else amount(msg["tare"], 10000)
 
 
 def record(db, account, event, date, entries, rolls, estimated):
@@ -135,6 +170,8 @@ def change(db, account, state, scope, machine, msg, date):
         if len(rolls) >= MAX_ROLLS:
             raise ValueError
         rid = secrets.token_hex(5)
+        while rid in rolls or any((r.get("code") or "").lower() == rid for r in rolls.values()):
+            rid = secrets.token_hex(5)
         rolls[rid] = dict(archived=False, scope=None, bay=None, estimated=False)
     roll = rolls[rid]
     if roll["archived"] != (action == "restore"):
@@ -147,14 +184,18 @@ def change(db, account, state, scope, machine, msg, date):
             raise ValueError
         if action == "create":
             roll.update(material=slot["material"], color=slot["color"])
-        elif (roll.get("tag") and roll["tag"] != slot["tag"]) or roll["material"] != slot["material"]:
+        elif ((roll.get("tag") and roll["tag"] != slot["tag"])
+              or slot["material"] not in (roll["material"], roll.get("reported_material"))):
             raise ValueError
-        roll["color"] = slot["color"]
         for other in rolls.values():
             if other["scope"] == scope and other["bay"] == slot["bay"]:
                 unbind(other)
         bind(roll, scope, slot)
+        state.get("review", {}).get(scope, {}).pop(slot["bay"], None)
     if action in ("create", "edit"):
+        roll.setdefault("reported_material", roll["material"])
+        roll.setdefault("reported_color", roll["color"])
+        profile(rolls, rid, msg)
         capacity = amount(msg["capacity"])
         remaining = amount(msg["remaining"], capacity)
         if not capacity:
@@ -212,6 +253,8 @@ def allocation(rolls, scope, machine, plan):
         slot = matches[0]
         rid = locate(rolls, scope, slot)
         if (not rid or not paint["material"]
+                or materials.match(paint["material"], slot["material"]) not in
+                (("exact", "variant") if plan else ("exact",))
                 or materials.match(paint["material"], rolls[rid]["material"]) not in
                 (("exact", "variant") if plan else ("exact",))
                 or plan and (rid != plan["slots"][i]["roll"] or paint["index"] != plan["slots"][i]["index"])):
@@ -272,7 +315,7 @@ def update(path, account, machines, date, scope=None, msg=None, plan=None):
         old = db.execute("SELECT data FROM spool_state WHERE account=?", (account,)).fetchone()
         state = json.loads(old[0]) if old else dict(rolls={}, active={}, pending={}, last={}, revision=0)
         rolls = state["rolls"]
-        reconcile(rolls, machines)
+        reconcile(rolls, machines, state.setdefault("review", {}))
         settle(db, account, state, machines, date)
         if plan:
             state["pending"][scope] = plan
@@ -298,7 +341,16 @@ def update(path, account, machines, date, scope=None, msg=None, plan=None):
         data = json.dumps(state)
         if not old or data != old[0]:
             db.execute("INSERT OR REPLACE INTO spool_state VALUES(?,?)", (account, data))
-        return state, statistics(db, account, date), archive.fingerprint(state, evidence)
+        # Read all spool balances in the same snapshot as the inventory. No
+        # per-spool queries during background sync, no journal data in state.
+        booked = {}
+        if msg and rolls:
+            for rid, grams, estimated in db.execute(
+                "SELECT roll,SUM(grams),MAX(estimated) FROM spool_usage WHERE account=? GROUP BY roll",
+                (account,),
+            ):
+                booked[rid] = (round(grams, 3), bool(estimated))
+        return state, statistics(db, account, date), archive.fingerprint(state, evidence), booked
 
 
 def usage(path, account, rid):
@@ -444,7 +496,8 @@ class Inventory:
         machines = self.machines()
         date = dt_util.now().date().isoformat()
         try:
-            state, totals, revision = await rt.history._db(update, self.account, machines, date, scope, msg, plan)
+            state, totals, revision, booked = await rt.history._db(
+                update, self.account, machines, date, scope, msg, plan)
         except (OSError, sqlite3.Error, ValueError, KeyError):
             if msg:
                 raise
@@ -453,7 +506,7 @@ class Inventory:
         changed = self.error or self.rolls != state["rolls"] or self.totals != totals or self.last != state["last"]
         self.in_use = {rid for info in state["active"].values() for rid in info["entries"]}
         # An ambiguous chip can unbind a roll even while it is physically present.
-        seen = {s["tag"] for machine in machines.values() for s in machine["slots"].values() if s["tag"]}
+        seen = [s["tag"] for machine in machines.values() for s in machine["slots"].values() if s["tag"]]
         self.in_use.update(rid for rid, r in state["rolls"].items() if r["scope"] is None and r.get("tag") in seen)
         self.rolls, self.totals, self.last = state["rolls"], totals, state["last"]
         self.error = False
@@ -472,12 +525,15 @@ class Inventory:
                     if machine == scope:
                         slots.append(dict(slot=s["slot"], color=s["color"], source=s["source"],
                                           box=s["box"], local_slot=s["local_slot"],
+                                          ambiguous=bool(s["tag"] and seen.count(s["tag"]) > 1),
+                                          previous=state["review"].get(scope, {}).get(s["bay"]) if not rid else None,
                                           linked=next((key for key, r in self.rolls.items()
                                                        if s["tag"] and r.get("tag") == s["tag"]), None),
                                           material=s["material"], tagged=bool(s["tag"]), roll=rid))
         inventory = []
         for rid, r in self.rolls.items():
             item = {k: v for k, v in r.items() if k not in ("scope", "bay", "tag")}
+            item["used"], item["used_estimated"] = booked.get(rid, (0, False))
             current, number = locations.get(rid, (r["scope"], None))
             locked = bool(machines.get(current, {}).get("busy")) or any(
                 rid in v["entries"] for v in state["active"].values())

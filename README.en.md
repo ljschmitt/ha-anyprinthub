@@ -65,6 +65,10 @@ Open **Print assistant** in the printer view to check reported filament, belt, l
 
 ## Dashboard
 
+Use the **gear** beside the bell to select a printer or open its device page in HA. **Costs** sets estimates per printer in this browser. **Diagnostics** shows cloud and MQTT status. **About AnyPrintHub** shows the version and change history.
+
+Admins also see **Camera** for app status and updates and **Advanced → Migration** for the V1 preview. The camera stays off. For FDM printers, **Filament** opens the existing spool manager. **Usage** separates the selected printer’s history from booked usage across the account. **Spools** shows recorded usage per spool and lets you edit its name, starting weight, remaining weight, low threshold and price per kilogram. Use **Slots** to create a spool. Weight corrections do not count as consumption.
+
 Click the cube logo on the left to return to the overview. The right side of the header shows the integration version and a six-character package fingerprint above the navigation tabs. HA uses one build identifier for the panel, card and video module. Reload open tabs after updates.
 
 - The internal rack and ACE appear one below the other. Feed information is independent of the extruder sensor. Refresh spools manually or enable the optional status query every three minutes. The material editor offers two gradient directions and day/night glow colors.
@@ -152,7 +156,7 @@ For notifications, trigger on an off-to-on transition of Print finished, Print c
 
 ### Filament spools
 
-On Kobra X, admins can tap an occupied slot with complete profile data to see its linked spool, remaining weight, recorded usage and price per kilogram. **Spool & balance** opens the local inventory. **ACE bay controls** opens the existing ACE actions.
+On Kobra X, admins can tap an occupied slot with complete profile data to see its linked spool, remaining weight, recorded usage and price per kilogram. **Spool, brand & balance** opens the local inventory. **ACE bay controls** opens the existing ACE actions.
 
 Preview manufacturer, material and color on manually editable spools. The local selection follows the AnycubicSlicerNext Kobra X 0.4 mm profiles. Generic is available for PETG. Choose a custom color, a gradient of two to four colors or transparent filament. Temperature references apply only to matching profiles with a 0.4 mm hardened steel nozzle. They never change the print temperature or G-code.
 
@@ -174,7 +178,10 @@ The three sensors `material_rack_spools`, `ace_spools` and `secondary_ace_spools
 
 As an HA administrator open **Spools → Printer**, choose an occupied slot and create the spool. Use net filament weight without the empty reel. Enter starting and remaining weights separately for partial spools. Set a low-stock threshold and optional price in €/kg per spool.
 
-- **Inventory** searches account spools by label, material or local ID. Edit remaining weight after weighing or record usage manually. Only usage increases the totals. Unassigned spools stay in stock. Archived spools can be restored.
+- **Settings → Filament → Slots** opens the same manager. New spools inherit the reported material and color. Choose a manufacturer suggestion or type any brand. Product, custom spool ID, diameter (default 1.75 mm) and empty weight are stored locally. Spool IDs start with a letter (A–Z) or digit and allow up to 32 characters including periods, hyphens and underscores. Leave blank for an automatic ID. Custom IDs must be unique, including archived spools. Editing preserves all bookings.
+- **Calculate remaining weight with scales** subtracts empty spool weight from gross weight. Choose **Apply**, check the result, then **Save locally**.
+- Slots show whether an RFID was reported. When the slot changes without a unique match, choose **Check assignment** and verify the physical spool before confirming or creating a new one. Booking for that slot pauses until assignment. Local material and color corrections leave the printer profile unchanged. Check bookings manually when materials disagree.
+- **Inventory** searches account spools by label, manufacturer, product, color, material or local ID. Edit remaining weight after weighing or record usage manually. Only usage increases the totals. Unassigned spools stay in stock. Archived spools can be restored.
 - When moving a spool select it in its new slot. Without a unique tag, identical replacements can go unnoticed. A SKU, color or slot is not a serial number. Supported unique tags are linked using a local digest. Duplicate tags prevent automatic assignment.
 - **Usage** shows booked amounts for today, the current month and all time across this account. Costs use the price at booking. Missing prices are flagged. Printer lifetime counters cover a different period.
 - A tracked print with clear assignments is booked once on completion using slicer estimates (≈). Multicolor prints require a matching V2 cloud start. External single-color prints need one matching fed spool. Check cancelled jobs, missing data and mid-print swaps and book manually if needed. Historical imports do not deduct from newly created spools.
@@ -234,7 +241,7 @@ Four preset buttons, a stop button and a refill switch per unit are disabled by 
 
 Under **Add action → AnyPrintHub**, select one printer, one ACE unit and **bay 1–4 on that unit**. For example, on a Kobra X, slot 9 can be bay 2 of the second ACE. The card shows both numbers. The internal rack and reserved feed are not ACE targets.
 
-- Nine material actions for PLA, PLA SE, PETG, ABS, ASA, PC, PA, PACF and HIPS use the HA color picker. They change the printer settings. Check the local assignment afterwards via **Spool & balance**. Confirming a spool change preserves both balances.
+- Nine material actions for PLA, PLA SE, PETG, ABS, ASA, PC, PA, PACF and HIPS use the HA color picker. They change the printer settings. Check the local assignment afterwards via **Spool, brand & balance**. Confirming a spool change preserves both balances.
 - **Feed filament** starts with **Finish feeding** off. Check the feed at the printer. For the second step, select the same unit and bay with the finish switch on. **Retract filament** requires the actual loaded bay. HA actions have no extra dialog. Only operate motors under supervision.
 - The card shows feedback by bay. Finishing has no distinct device confirmation. An optional response of `accepted` confirms cloud receipt only. Commands are never retried automatically.
 - When migrating from V1 select the device again. Use 0 or 1 for `box_id`. Retraction also requires `slot_number`. Supply three RGB values in `color`. See the [migration matrix](docs/MIGRATION.md) for all eleven action names.
@@ -332,7 +339,7 @@ The package check builds a ZIP in memory and checks the file list and common key
 ## Migration, diagnostics and cameras
 
 - Opening the overview or printer view does not check the camera app. Only **Start live view** checks the local app over HTTP. Setup and HTTPS guidance appear if needed. **Check again** never starts a stream. HTTPS skips app discovery.
-- Administrators can use **Printers → Preview V1 mapping** with the former prefix such as `kobra_x`. The preview uses V2 registry data and identifies occupied IDs. To rename one entity, open **Developer tools → Actions**, select `anyprinthub.migrate_entity_ids`, enter the exact source and target from the preview, disable preview and confirm. Back up first. Keep the old ID for manual restoration in HA entity settings. Check automation and dashboard references.
+- Administrators can use **Settings → Advanced → Migration** with the former prefix such as `kobra_x`. The preview uses V2 registry data and identifies occupied IDs. To rename one entity, open **Developer tools → Actions**, select `anyprinthub.migrate_entity_ids`, enter the exact source and target from the preview, disable preview and confirm. Back up first. Keep the old ID for manual restoration in HA entity settings. Check automation and dashboard references.
 - **Connection diagnostics** shows renewal availability, last renewal, light query status and directory checks. Slicer session recovery requires a previously saved access token. Rejected orders are never automatically repeated. Sign in again if access expires.
 - **Print assistant → Firmware** separates printer and ACE versions, progress and readiness hints. Use the printer or vendor app for installation.
 - The **resin** actions `change_print_on_time`, `change_print_off_time`, `change_print_bottom_time` and `change_print_bottom_layers` require an admin, an active M5s or M7 Pro print, a matching reported value and explicit confirmation. Enter seconds or whole bottom layers. Input limits are local checks. Verify the resin profile in Photon Workshop first. Physical validation is pending.
