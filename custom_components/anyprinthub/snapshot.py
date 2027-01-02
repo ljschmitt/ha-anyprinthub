@@ -23,12 +23,15 @@ class Drying:
     active: bool
     target: float | None = None
     remaining: int | None = None
+    total: int | None = None
+    raw_duration: int | None = None
+    periodic: bool = False
 
     def elapsed(self, seconds: float) -> Drying:
         if not self.active or not self.remaining:
             return self
         minutes = self.remaining - int(max(0, seconds) // 60)
-        return Drying(True, self.target, minutes) if minutes > 0 else Drying(False)
+        return Drying(True, self.target, minutes, self.total) if minutes > 0 else Drying(False)
 
 
 DRYING_KEYS = ("dry_status", "secondary_dry_status")
@@ -83,6 +86,9 @@ def project(readings: Mapping[str, Reading | Drying | SpoolValue]) -> tuple[str 
         if not dry.active or dry.target is not None:
             attributes[f"{key}_target_temperature"] = dry.target if dry.active else 0
             attributes[f"{key}_target_temperature_unit"] = "°C"
+        if not dry.active or dry.total is not None:
+            attributes[f"{key}_total_duration"] = dry.total if dry.active else 0
+            attributes[f"{key}_total_duration_unit"] = "min"
         if not dry.active or dry.remaining is not None:
             attributes[f"{key}_remaining_time"] = dry.remaining if dry.active else 0
             attributes[f"{key}_remaining_time_unit"] = "min"

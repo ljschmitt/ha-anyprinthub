@@ -1,6 +1,102 @@
 {
   "title": "AnyPrintHub",
   "services": {
+    "change_print_on_time": {
+      "name": "Resin · Change normal exposure",
+      "description": "Only during M5s and M7 Pro prints. Check the current value and confirm the change. Input limits are not material recommendations.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "current": {
+          "name": "Current reported value"
+        },
+        "time": {
+          "name": "Normal exposure"
+        },
+        "confirmed": {
+          "name": "Confirm change during printing"
+        }
+      }
+    },
+    "change_print_off_time": {
+      "name": "Resin · Change light-off time",
+      "description": "Only during M5s and M7 Pro prints. Check the current value and confirm the change. Input limits are not material recommendations.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "current": {
+          "name": "Current reported value"
+        },
+        "time": {
+          "name": "Light-off time"
+        },
+        "confirmed": {
+          "name": "Confirm change during printing"
+        }
+      }
+    },
+    "change_print_bottom_time": {
+      "name": "Resin · Change bottom exposure",
+      "description": "Only during M5s and M7 Pro prints. Check the current value and confirm the change. Input limits are not material recommendations.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "current": {
+          "name": "Current reported value"
+        },
+        "time": {
+          "name": "Bottom exposure"
+        },
+        "confirmed": {
+          "name": "Confirm change during printing"
+        }
+      }
+    },
+    "change_print_bottom_layers": {
+      "name": "Resin · Change bottom layers",
+      "description": "Only during M5s and M7 Pro prints. Check the current value and confirm the change. Input limits are not material recommendations.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "current": {
+          "name": "Current reported value"
+        },
+        "layers": {
+          "name": "Bottom layers"
+        },
+        "confirmed": {
+          "name": "Confirm change during printing"
+        }
+      }
+    },
+    "migrate_entity_ids": {
+      "name": "Prepare V1-compatible entity IDs",
+      "description": "Preview using the old printer prefix. To rename one V2 entity to an available ID, enter the exact pair, disable preview and confirm. Check automations afterwards.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        },
+        "prefix": {
+          "name": "Previous prefix, e.g. kobra_x"
+        },
+        "dry_run": {
+          "name": "Preview only"
+        },
+        "source": {
+          "name": "Current entity ID"
+        },
+        "target": {
+          "name": "Target entity ID"
+        },
+        "confirmed": {
+          "name": "Confirm rename"
+        }
+      }
+    },
     "change_print_speed_mode": {
       "name": "Select print speed mode",
       "description": "Switches a running FDM print to a mode reported by the printer.",
@@ -547,6 +643,12 @@
     }
   },
   "exceptions": {
+    "resin_invalid": {
+      "message": "Check current value, target and confirmation."
+    },
+    "migration_invalid": {
+      "message": "Check the prefix, available target ID and confirmation against the preview."
+    },
     "printer_unavailable": {
       "message": "Printer unavailable. Check the selected device, status sensor and cloud connection. Control requires a Slicer or Android profile."
     },
@@ -733,6 +835,12 @@
       }
     },
     "sensor": {
+      "dry_status_total_duration": {
+        "name": "ACE 1 total drying time"
+      },
+      "secondary_dry_status_total_duration": {
+        "name": "ACE 2 total drying time"
+      },
       "material_rack_spools": {
         "name": "Filament holder",
         "state": {

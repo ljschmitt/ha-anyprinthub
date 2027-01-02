@@ -91,14 +91,39 @@ def native_camera(browser, script, origin="https://example.test/"):
     play = modal.locator("button.play")
     if origin.startswith("http:"):
         assert not page.evaluate("window.isSecureContext")
+        page.evaluate("""() => {
+          window.probes=0;
+          window.receiverState="missing";
+          card.source.fetchWithAuth=async (path,options)=>{
+            if(path!=="/api/anyprinthub/camera" || options.method) throw Error();
+            probes++;
+            return Response.json({state:receiverState});
+          };
+        }""")
+        button.click()
+        assert "HTTPS" not in modal.inner_text() and "Apps öffnen" not in modal.inner_text()
+        assert page.evaluate("!probes && !calls.length")
+        play.click()
+        modal.get_by_text("Apps öffnen").wait_for()
+        assert "HTTPS" in modal.inner_text() and "Nabu Casa" in modal.inner_text()
+        assert modal.locator("a").get_attribute("href") == "/config/apps/available"
+        page.evaluate("receiverState='stopped'")
+        play.click()
+        modal.get_by_text("Starte AnyPrintHub Camera", exact=False).wait_for()
+        page.evaluate("receiverState='ready'")
+        play.click()
+        modal.get_by_text("AnyPrintHub Camera bereit", exact=False).wait_for()
+        assert page.evaluate("probes===3 && !window.sdkLoaded && !calls.length")
+        modal.locator("button.close").click()
         page.evaluate('show(true,"Kobra 3","first");next="busy"')
         button.click()
-        assert "HTTPS" in modal.inner_text() and "Nabu Casa" in modal.inner_text()
+        assert "HTTPS" not in modal.inner_text() and "Nabu Casa" not in modal.inner_text()
         assert play.is_enabled()
         assert page.evaluate("!window.sdkLoaded && !calls.length")
         page.evaluate("window.rtc=window.RTCPeerConnection;window.RTCPeerConnection=undefined")
         play.click()
         modal.get_by_text("Video module unavailable", exact=False).wait_for()
+        assert "HTTPS" in modal.inner_text()
         assert page.evaluate("!window.sdkLoaded && !calls.length")
         page.evaluate("() => {window.RTCPeerConnection=window.rtc;}")
         play.click()
@@ -304,6 +329,7 @@ def dashboard(browser):
       }
       window.calls=[];
       window.source={language:"de",themes:{darkMode:false},user:{is_admin:true},
+        entities:{"sensor.two":{device_id:"synthetic"}},
         states:{"sensor.one":device("sensor.one","Kobra 3",true),"sensor.two":device("sensor.two","Kobra X",false)},
         callWS:async m=>{
           calls.push(m);
@@ -328,6 +354,8 @@ def dashboard(browser):
       document.body.append(host);
       host.append(panel);
     }""")
+    assert not page.locator(".cameraIntro").count()
+    assert "Nabu Casa" not in page.locator("main").inner_text()
     assert "v2.0.0-test · aabbcc" in page.locator(".toolbar").inner_text()
     assert page.locator(".brand svg").is_visible()
     assert page.locator(".version").evaluate("""el=>{
@@ -377,6 +405,22 @@ def dashboard(browser):
         page.mouse.wheel(0, -500)
         page.wait_for_function("panel.scroller.scrollTop === 0")
     page.set_viewport_size({"width": 1200, "height": 780})
+    page.locator(".migrationLink").click()
+    page.locator(".migration input").fill("bad prefix")
+    page.locator(".migration .notice").click()
+    assert "Unterstriche" in page.locator(".migration").inner_text()
+    page.evaluate("""() => {
+      const original=source.callWS;
+      source.callWS=async m=>{
+        if(m.type!=="call_service")return original(m);
+        if(m.service!=="migrate_entity_ids"||!m.service_data.dry_run) throw Error();
+        return {response:{entities:[{state:"occupied",source:"sensor.new",target:"sensor.old"}]}};
+      };
+    }""")
+    page.locator(".migration input").fill("demo")
+    page.locator(".migration .notice").click()
+    assert "Belegt" in page.locator(".migration .mapping").inner_text()
+    page.keyboard.press("Escape")
     assert page.evaluate("calls.length===0")
     fit()
     page.locator("select").first.select_option("sensor.one")

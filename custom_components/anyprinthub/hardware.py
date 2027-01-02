@@ -20,6 +20,24 @@ FANS = ("fan_speed_pct", "aux_fan_speed_pct", "box_fan_level")
 SPEED = "print_speed_mode"
 TUNING = (*TEMPS, *FANS, SPEED)
 ACTIONS = (*PROFILES, *LIGHTS, *TUNING)
+# Input limits for the HA actions, not manufacturer presets or firmware ranges.
+RESIN_LIMITS = {"on_time": (0.001, 60), "off_time": (0, 60),
+                "bottom_time": (0.001, 180), "bottom_layers": (0, 100)}
+
+
+def resin_number(key, value):
+    if key not in RESIN_LIMITS or type(value) not in (int, float, str):
+        return None
+    if not re.fullmatch(r"[0-9]{1,3}(?:[.][0-9]{1,3})?", str(value)):
+        return None
+    number = float(value)
+    low, high = RESIN_LIMITS[key]
+    if not low <= number <= high:
+        return None
+    if key == "bottom_layers":
+        return int(number) if number.is_integer() else None
+    return number
+
 
 
 def integer(value, maximum=100):
@@ -107,6 +125,8 @@ def tuning(job, values):
 def accepts(action, value, item):
     if not item or item.get("locked") or item.get("current") == value:
         return False
+    if action in RESIN_LIMITS:
+        return type(value) in (float, int) and resin_number(action, value) is not None
     if action in LIGHTS:
         return type(value) is bool
     if action in PROFILES:
@@ -123,7 +143,7 @@ def identifier(value):
 
 
 def order(pid, action, value, *, project=None, count=None, light=None):
-    if not identifier(pid) or action not in ACTIONS:
+    if not identifier(pid) or (action not in ACTIONS and action not in RESIN_LIMITS):
         raise ValueError("Invalid target")
     base = {"printer_id": int(pid)}
     if action in PROFILES:
@@ -141,6 +161,11 @@ def order(pid, action, value, *, project=None, count=None, light=None):
             raise ValueError("Invalid light")
         return {**base, "order_id": 1233, "project_id": 0,
                 "data": {"type": light, "status": int(value), "brightness": 100 if value else 0}}
+    if action in RESIN_LIMITS:
+        parsed = resin_number(action, value)
+        if parsed is None or not identifier(project):
+            raise ValueError("Invalid exposure setting")
+        return {**base, "order_id": 6, "project_id": int(project), "data": {"settings": {action: parsed}}}
     ceiling = {"target_nozzle_temp": 350, "target_hotbed_temp": 150, SPEED: 255}.get(action, 100)
     if not identifier(project) or type(value) is not int or not 0 <= value <= ceiling:
         raise ValueError("Invalid print setting")

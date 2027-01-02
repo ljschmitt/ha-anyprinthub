@@ -36,6 +36,7 @@ class Browser:
     strict: bool = False
     read_only: bool = False
     alternate_id: str | None = None
+    reason: str | None = None
     checked_ids: set = field(default_factory=set)
     deletion: tuple | None = None
     selected: tuple | None = None
@@ -49,6 +50,7 @@ class Browser:
 
     def listing(self):
         return dict(path=self.path, space=self.space, more=self.more, read_only=self.read_only,
+                    reason=self.reason if self.read_only else None,
                     can_verify=bool(self.read_only and self.alternate_id and self.items),
                     items=[dict(key=k, locked=bool(self.alternate_id and not v["folder"] and not FileManager.fingerprint(v)), **public(v)) for k, v in self.items.items()])
 
@@ -214,21 +216,26 @@ class FileManager:
                     kobra = rt.profile(pid).model.number == KOBRA_X
                     if ((actual == path or actual is None and path == "/")
                             and (not browser.strict and missing or kobra)):
-                        alternate = (str(msgid) if kobra and actual == path and not missing
+                        # V1 remembers the pending path. Only infer the root, never subfolders.
+                        # The per-printer queue is bound to the drive and connection.
+                        alternate = (str(msgid) if kobra and (actual == path or actual is None and path == "/") and not missing
                                      and type(msgid) in (str, int) and 0 < len(str(msgid).strip()) <= 128 else None)
                         if fallback and (fallback[0] != items or fallback[2] != alternate):
                             self.directory_state[pid, source] = "ambiguous"
                             raise ValueError
-                        fallback = items, "no_id" if missing else "read_only", alternate
+                        reason = "no_id" if missing else "no_path" if actual is None else "read_only"
+                        fallback = items, reason, alternate
             if (self.connection != connection or not self.ready_source(pid, source)
                     or rt._routes.get(pid) != browser.route or not authorize()):
                 raise ValueError
             self.directory_state[pid, source] = state
+            browser.reason = state
             browser.add(items)
             browser.more = False
             self.remember_count(pid, browser)
         finally:
             self.pending.pop(pid, None)
+            rt._notify()
 
     @staticmethod
     def corroborate(browser, check, item=None):
@@ -236,6 +243,7 @@ class FileManager:
         if not check.read_only:
             return
         if (not browser.alternate_id or not check.alternate_id
+                or (browser.reason == "no_path" or check.reason == "no_path") and browser.path != "/"
                 or check.alternate_id in browser.checked_ids | {browser.alternate_id}
                 or browser.path != check.path or browser.source != check.source
                 or browser.route != check.route or not browser.items
@@ -440,15 +448,24 @@ class FileManager:
         return dict(key=tx.key, **public(item))
 
     async def request(self, owner, pid, msg, authorize):
-        if msg["action"] not in ("start", "delete", "save"):
-            return await self._request(owner, pid, msg, authorize)
-        if pid in self.mutations:
-            raise ValueError
-        self.mutations.add(pid)
+        mutation = msg["action"] in ("start", "delete", "save")
+        if mutation:
+            if pid in self.mutations:
+                raise ValueError
+            self.mutations.add(pid)
+        rt, api = self.rt, self.rt.api
         try:
             return await self._request(owner, pid, msg, authorize)
+        except CloudError as error:
+            if error.reason in {"invalid_auth", "wrong_account", "rate_limited"}:
+                async with rt._lock:
+                    if not rt._closed and rt.api is api and rt.cloud_status not in {"invalid_auth", "wrong_account"}:
+                        await rt._request_failure(error)
+                        rt._notify()
+            raise
         finally:
-            self.mutations.discard(pid)
+            if mutation:
+                self.mutations.discard(pid)
 
     async def _request(self, owner, pid, msg, authorize):
         rt = self.rt
@@ -503,6 +520,7 @@ class FileManager:
             else:
                 self.browsers[identity] = b = check
             self.directory_state[pid, b.source] = "verified" if b.alternate_id else "matched"
+            self.rt._notify()
             return b.listing()
         if not valid() or b.read_only:
             raise ValueError

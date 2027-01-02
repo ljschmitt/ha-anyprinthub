@@ -17,6 +17,7 @@ from homeassistant.helpers import config_validation as cv, entity_registry as er
 
 from . import DOMAIN, ace, hardware, rolls
 from .cloud import CloudError
+from .camera_relay import CameraView, reserve
 from .transfer import UploadView
 
 URL = "/anyprinthub-static/anyprinthub-card.js"
@@ -47,6 +48,7 @@ async def register_card(hass):
             StaticPathConfig(HARDWARE_IMAGE, str(path.with_name("hardware.webp")), cache_headers=False),
         ])
         hass.http.register_view(UploadView())
+        hass.http.register_view(CameraView())
         shared["assets"] = await hass.async_add_executor_job(_asset_version, path)
         frontend.add_extra_js_url(hass, URL + shared["assets"])
         websocket_api.async_register_command(hass, websocket_history)
@@ -124,6 +126,7 @@ def _control_target(hass, connection, msg, *, reading=False):
     vol.Required("revision"): vol.Match(r"^[0-9a-f]{32}$"),
     vol.Required("confirmed"): bool,
     vol.Optional("legacy", default=False): bool,
+    vol.Optional("receiver", default=False): bool,
 })
 @websocket_api.async_response
 async def websocket_camera(hass, connection, msg):
@@ -140,6 +143,12 @@ async def websocket_camera(hass, connection, msg):
         connection.send_error(msg["id"], "camera_busy", "Cloud request in progress")
         return
     try:
+        if msg["receiver"]:
+            if msg["legacy"]:
+                raise ValueError
+            connection.send_result(msg["id"], reserve(
+                hass, connection, runtime, pid, msg["revision"], authorize))
+            return
         session = await runtime.open_camera(
             pid, msg["revision"], msg["legacy"], lambda: connection.user.is_admin and authorize()
         )

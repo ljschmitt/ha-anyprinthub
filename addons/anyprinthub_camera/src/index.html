@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AnyPrintHub · Simulation</title>
+<style>
+  :root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #10191f; color: #eef6fa }
+  main { max-width: 860px; margin: 5vh auto; padding: 0 12px }
+  h1 { font-size: clamp(20px, 4vw, 30px); margin: 8px 0 }
+  video { display: block; width: 100%; aspect-ratio: 16/9; background: #060c11; border-radius: 12px }
+  p, output { color: #b6c8d2 }
+  strong { color: #74dfce; letter-spacing: .1em; font-size: .85rem }
+  footer { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 16px }
+  select { color: inherit; background: #1b2c33; padding: 11px; border-radius: 8px; font: inherit }
+  button { background: #74dfce; color: #092926; border: 0; border-radius: 8px; padding: 12px 20px; font: inherit; font-weight: 650; cursor: pointer }
+</style>
+<main>
+  <strong>ANYPRINTHUB · SIMULATION</strong>
+  <h1>Druckerkamera</h1>
+  <p>Lokales Testbild · 640 × 360 · 15 fps · H.264</p>
+  <video muted playsinline></video>
+  <footer>
+    <select aria-label="Model"><option value="kobra3">Kobra 3</option><option value="kobrax">Kobra X</option></select>
+    <button>Simulation starten</button><output aria-live="polite"></output></footer>
+</main>
+<script>
+const text = navigator.language.startsWith("de")
+  ? ["Druckerkamera", "Lokales Testbild", "Simulation starten", "Stopp", "Bereit", "Lädt …", "Läuft", "Vier Zuschauer aktiv", "Wiedergabe fehlgeschlagen"]
+  : ["Printer camera", "Local test pattern", "Start simulation", "Stop", "Ready", "Loading …", "Playing", "Four viewers active", "Playback failed"];
+document.documentElement.lang = navigator.language.startsWith("de") ? "de" : "en";
+document.querySelector("h1").textContent = text[0];
+document.querySelector("p").textContent = text[1] + " · 640 × 360 · 15 fps · H.264";
+const model = document.querySelector("select");
+model.onchange = () => stop();
+const video = document.querySelector("video");
+const button = document.querySelector("button");
+const output = document.querySelector("output");
+let session;
+
+function stop(message = text[4]) {
+  session?.abort();
+  session = null;
+  if (video.hasAttribute("src")) {
+    URL.revokeObjectURL(video.src);
+    video.removeAttribute("src");
+    video.load();
+  }
+  button.textContent = text[2];
+  output.textContent = message;
+}
+
+async function start() {
+  session = new AbortController();
+  const {signal} = session;
+  button.textContent = text[3];
+  output.textContent = text[5];
+  const fail = () => { if (!signal.aborted) stop(text[8]); };
+  try {
+    // Simulate the integration's transport decision without loading a real SDK.
+    if (location.protocol === "https:") {
+      return stop(document.documentElement.lang === "de"
+        ? "HTTPS · Direkter Agora-Pfad bleibt in der Simulation aus"
+        : "HTTPS · Direct Agora path disabled in simulation");
+    }
+    const info = await (await fetch("./status", {signal})).json();
+    signal.throwIfAborted();
+    if (info.simulation !== true || !info[model.value]) throw Error();
+    const source = new MediaSource();
+    const opened = new Promise(resolve => source.addEventListener("sourceopen", resolve, {once:true}));
+    video.addEventListener("error", fail, {signal});
+    video.addEventListener("playing", () => output.textContent = text[6], {signal});
+    video.src = URL.createObjectURL(source);
+    await opened;
+    signal.throwIfAborted();
+    const buffer = source.addSourceBuffer('video/mp4; codecs="avc1.42C01E"');
+    // Independent fragments may wrap around or skip ahead. Play in arrival order.
+    buffer.mode = "sequence";
+    buffer.addEventListener("error", fail, {signal});
+    const response = await fetch("./stream/" + model.value, {signal});
+    signal.throwIfAborted();
+    if (response.status === 429) return stop(text[7]);
+    if (!response.ok) throw Error();
+    video.play().catch(fail);
+    const reader = response.body.getReader();
+    const updated = () => new Promise(resolve => buffer.addEventListener("updateend", resolve, {once:true}));
+    while (!signal.aborted) {
+      const {done, value} = await reader.read();
+      if (done) throw Error();
+      buffer.appendBuffer(value);
+      await updated();
+      if (signal.aborted || !buffer.buffered.length) continue;
+      const end = buffer.buffered.end(buffer.buffered.length - 1);
+      if (end - video.currentTime > 3) video.currentTime = end - 1;
+      if (video.currentTime - buffer.buffered.start(0) > 6) {
+        buffer.remove(0, video.currentTime - 3);
+        await updated();
+      }
+    }
+  } catch { fail(); }
+}
+button.onclick = () => session ? stop() : start();
+document.addEventListener("visibilitychange", () => { if (document.hidden) stop(); });
+window.addEventListener("pagehide", () => stop());
+stop();
+</script>
+</html>

@@ -208,3 +208,115 @@ start_printer_diagnostics:
 export_printer_diagnostics:
   fields:
     device_id: *printer
+
+change_print_on_time:
+  fields:
+    device_id: *printer
+    current:
+      required: true
+      selector:
+        number:
+          min: 0.001
+          max: 60
+          step: 0.001
+          mode: box
+          unit_of_measurement: "s"
+    time:
+      required: true
+      selector:
+        number:
+          min: 0.001
+          max: 60
+          step: 0.001
+          mode: box
+          unit_of_measurement: "s"
+    confirmed: *confirmation
+
+change_print_off_time:
+  fields:
+    device_id: *printer
+    current:
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 60
+          step: 0.001
+          mode: box
+          unit_of_measurement: "s"
+    time:
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 60
+          step: 0.001
+          mode: box
+          unit_of_measurement: "s"
+    confirmed: *confirmation
+
+change_print_bottom_time:
+  fields:
+    device_id: *printer
+    current:
+      required: true
+      selector:
+        number:
+          min: 0.001
+          max: 180
+          step: 0.001
+          mode: box
+          unit_of_measurement: "s"
+    time:
+      required: true
+      selector:
+        number:
+          min: 0.001
+          max: 180
+          step: 0.001
+          mode: box
+          unit_of_measurement: "s"
+    confirmed: *confirmation
+
+change_print_bottom_layers:
+  fields:
+    device_id: *printer
+    current:
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 1
+          mode: box
+    layers:
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 1
+          mode: box
+    confirmed: *confirmation
+
+migrate_entity_ids:
+  fields:
+    device_id: *printer
+    prefix:
+      required: true
+      selector:
+        text:
+    dry_run:
+      default: true
+      selector:
+        boolean:
+    source:
+      selector:
+        text:
+    target:
+      selector:
+        text:
+    confirmed:
+      default: false
+      selector:
+        boolean:

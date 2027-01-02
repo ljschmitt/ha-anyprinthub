@@ -1,4 +1,70 @@
 // Imported only after the user starts a session. No camera or microphone capture.
+export async function playReceiver(hass, ticket, video, signal) {
+  const source = new MediaSource();
+  const url = URL.createObjectURL(source);
+  const event = (target, name) => new Promise((resolve,reject) => {
+    const cleanup = () => {
+      target.removeEventListener(name,done);
+      target.removeEventListener("error",failed);
+      signal.removeEventListener("abort",failed);
+    };
+    const done = () => { cleanup(); resolve(); };
+    const failed = () => { cleanup(); reject(Error()); };
+    target.addEventListener(name,done);
+    target.addEventListener("error",failed);
+    signal.addEventListener("abort",failed);
+    if (signal.aborted) failed();
+  });
+  signal.addEventListener("abort", () => {
+    URL.revokeObjectURL(url);
+    video.removeAttribute("src");
+    video.load();
+  }, {once:true});
+  const opened = event(source,"sourceopen");
+  video.src = url;
+  await opened;
+  signal.throwIfAborted();
+  const response = await hass.fetchWithAuth("/api/anyprinthub/camera", {
+    method:"POST", headers:{"X-Camera-Ticket":ticket}, signal, cache:"no-store", redirect:"error"
+  });
+  if (!response.ok || !response.body) throw Error();
+  const reader = response.body.getReader();
+  let buffer;
+  let init = new Uint8Array();
+  while (!signal.aborted) {
+    const {value,done} = await reader.read();
+    if (done || signal.aborted) return;
+    let data = value;
+    if (!buffer) {
+      // FFmpeg writes avcC in the initialization segment. Read the actual
+      // profile, constraints and level, including across HTTP chunk boundaries.
+      if (init.length + value.length > 262144) throw Error();
+      data = new Uint8Array(init.length + value.length);
+      data.set(init);
+      data.set(value,init.length);
+      const start = Math.max(0,init.length-7);
+      init = data;
+      let i = start;
+      for (; i+7<data.length; ++i) {
+        if (data[i]===97 && data[i+1]===118 && data[i+2]===99 && data[i+3]===67 && data[i+4]===1) break;
+      }
+      if (i+7>=data.length) continue;
+      const profile = Array.from(data.subarray(i+5,i+8),x=>x.toString(16).padStart(2,"0")).join("");
+      buffer = source.addSourceBuffer('video/mp4; codecs="avc1.' + profile + '"');
+      init = null;
+    }
+    buffer.appendBuffer(data);
+    await event(buffer,"updateend");
+    if (!buffer.buffered.length || signal.aborted) continue;
+    const end = buffer.buffered.end(buffer.buffered.length - 1);
+    if (end - video.currentTime > 5) video.currentTime = end - 1;
+    if (video.currentTime - buffer.buffered.start(0) > 10) {
+      buffer.remove(0, video.currentTime - 5);
+      await event(buffer,"updateend");
+    }
+  }
+}
+
 export async function prepareViewer(legacy) {
   if (typeof RTCPeerConnection !== "function") throw Error();
   if (!legacy) await import("./agora-4.24.4.js");

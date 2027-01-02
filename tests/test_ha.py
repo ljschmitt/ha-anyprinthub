@@ -4,7 +4,7 @@ import asyncio
 import json
 import ssl
 import time
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant import config_entries
@@ -701,7 +701,11 @@ async def test_kobra_x_drying_tracks_each_box_without_commands(hass, app):
 
         assert attrs()["dry_status_is_drying"] is False
         assert attrs()["secondary_dry_status_remaining_time"] == 45
+        emit(0, {"status": 1, "duration": 480, "remain_time": 4, "target_temp": 50}, "setDry")
+        assert attrs()["dry_status_total_duration"] == 480
         emit(0, {"status": 1, "duration": 28800, "remain_time": 3, "target_temp": 50})
+        assert attrs()["dry_status_total_duration"] == 480
+        assert "secondary_dry_status_total_duration" not in attrs()
         assert attrs()["dry_status_is_drying"] is True
         assert attrs()["dry_status_target_temperature"] == 50
         assert attrs()["dry_status_remaining_time"] == 3
@@ -2153,7 +2157,42 @@ async def test_ace_permissions_presets_dual_box_and_changed_state(hass, app, has
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-async def test_camera_requires_explicit_current_printer_and_keeps_secrets_out_of_state(hass, app, hass_ws_client):
+async def test_camera_receiver_discovery(hass):
+    from types import SimpleNamespace
+    from custom_components.anyprinthub import camera_relay as relay
+
+    assert await relay.discover(hass) == ("unsupported", None)
+    addons = AsyncMock()
+    info = SimpleNamespace(slug=relay.SLUG, state="started", ip_address=relay.NETWORK[10])
+    addons.addon_info.return_value = info
+    components = hass.config.components
+    components.add("hassio")
+    try:
+        with patch("homeassistant.components.hassio.get_supervisor_client",
+                   return_value=SimpleNamespace(addons=addons)), patch.object(relay.aiohttp, "ClientSession") as client:
+            addons.list.return_value = [SimpleNamespace(slug="untrusted_anyprinthub_camera")]
+            assert await relay.discover(hass) == ("missing", None)
+            addons.list.return_value = [info]
+            info.state = "stopped"
+            assert await relay.discover(hass) == ("stopped", None)
+            info.state = "started"
+            info.ip_address = "127.0.0.1"
+            assert await relay.discover(hass) == ("unavailable", None)
+            client.assert_not_called()
+            info.ip_address = relay.NETWORK[10]
+            http = client.return_value.__aenter__.return_value = MagicMock()
+            response = http.get.return_value.__aenter__.return_value = MagicMock()
+            response.status = 200
+            response.content_length = len(relay.READY)
+            response.read = AsyncMock(return_value=relay.READY)
+            assert await relay.discover(hass) == ("ready", f"http://{info.ip_address}:8100")
+            response.status = 302
+            assert await relay.discover(hass) == ("unavailable", None)
+    finally:
+        components.remove("hassio")
+
+
+async def test_camera_requires_explicit_current_printer_and_keeps_secrets_out_of_state(hass, app, hass_ws_client, hass_client):
     import base64
 
     entry = fixture_entry(hass)
@@ -2201,6 +2240,39 @@ async def test_camera_requires_explicit_current_printer_and_keeps_secrets_out_of
         assert (await request())["error"]["code"] == "camera_unavailable"
         active._opening.clear()
         send.assert_not_awaited()
+        from custom_components.anyprinthub import camera_relay as relay
+
+        http = await hass_client()
+        url = relay.CameraView.url
+        assert (await (await http.get(url)).json())["state"] == "unsupported"
+        assert (await http.post(url)).status == 403
+        assert not (await request(receiver=True, legacy=True))["success"]
+        assert not (await request(receiver=True, confirmed=False))["success"]
+        assert not (await request(receiver=True, revision="a"*32))["success"]
+        ticket = (await request(receiver=True))["result"]
+        assert set(ticket) == {"transport", "ticket"} and ticket["transport"] == "receiver"
+        headers = {"X-Camera-Ticket": ticket["ticket"]}
+        assert (await http.post(url, headers=headers)).status == 503
+        assert (await http.post(url, headers=headers)).status == 403
+        send.assert_not_awaited()
+        ticket = (await request(receiver=True))["result"]
+        headers = {"X-Camera-Ticket": ticket["ticket"]}
+        with (patch.object(relay, "discover", return_value=("ready", "http://receiver.test")),
+              patch.object(relay.aiohttp, "ClientSession") as client_factory):
+            upstream = client_factory.return_value.__aenter__.return_value = MagicMock()
+            response = upstream.post.return_value.__aenter__.return_value = MagicMock()
+            response.status = 200
+            response.content_type = "video/mp4"
+            response.content.iter_chunked.return_value.__aiter__.return_value = [b"video"]
+            result = await http.post(url, headers=headers)
+            assert result.status == 200 and await result.read() == b"video"
+            assert result.headers["Cache-Control"] == "no-store"
+            assert upstream.post.call_args.kwargs["allow_redirects"] is False
+            assert upstream.post.call_args.kwargs["json"]["transport"] == "agora"
+            assert (await http.post(url, headers=headers)).status == 403
+            send.assert_awaited_once_with(pid, False)
+            assert not hass.data[DOMAIN]["camera_active"] and not hass.data[DOMAIN]["camera_tickets"]
+            send.reset_mock()
         result = await request()
         assert result["success"]
         session = result["result"]
@@ -2872,6 +2944,15 @@ async def test_file_browser_explicit_orders_and_single_use_review(hass, app, has
         send.side_effect = new_id
         checked = await request("verify", confirmed=True)
         assert not checked["read_only"] and not checked["items"][0]["locked"]
+        pending_ids = iter(["root-a", "root-b"])
+        async def root_reply(order):
+            rt._mqtt_event("files", pid, ("usb", None, next(pending_ids), [record.copy()]))
+            return "cloud-id"
+
+        send.side_effect = root_reply
+        result = await request("directory", source="usb", confirmed=True)
+        assert result["reason"] == "no_path" and result["can_verify"] and result["read_only"]
+        assert not (await request("verify", confirmed=True))["read_only"]
         rt.profiles[pid] = profile
         send.side_effect = remove_reply
         result = await request("directory", source="usb", confirmed=True)
@@ -3158,3 +3239,97 @@ async def test_abort_during_transfer_releases_reservation_and_closes_file(hass, 
             await task
     assert calls[-1] == (UNLOCK, {"id":5, "is_delete_cos":1})
     assert tx.fp is None and tx.key not in tx.registry
+
+
+async def test_resin_settings_and_compatibility_preview(hass, app, hass_admin_user, hass_read_only_user):
+    from homeassistant.core import Context
+    from homeassistant.exceptions import Unauthorized
+    from custom_components.anyprinthub import hardware
+    entry = fixture_entry(hass)
+    pid = entry.data["printers"][0]
+    row = dict(model="Anycubic M7 Pro", device_status=1, is_printing=2, key="fixture",
+               machine_type=98765, type_function_ids=[3, 35])
+    job = dict(id=45, printer_id=pid, print_status=1, pause=0, on_time=2.5,
+               off_time=0, bottom_layers=5, bottom_time=22)
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value={pid: row}),
+        patch.object(Cloud, "info", return_value={"base": {"material_type": "Resin"}}),
+        patch.object(Cloud, "projects", return_value={pid: job}),
+        patch.object(Cloud, "project_page", return_value=[]),
+        patch.object(Cloud, "adjust", new_callable=AsyncMock) as send,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        reg = er.async_get(hass)
+        eid = reg.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_{pid}_printer_status")
+        device = reg.async_get(eid).device_id
+        async def call(name, user=hass_admin_user, **args):
+            return await hass.services.async_call(
+                DOMAIN, name, dict(device_id=device, **args), blocking=True,
+                return_response=True, context=Context(user_id=user.id))
+        plan = await call("migrate_entity_ids", prefix="tester")
+        pair = next(x for x in plan["entities"] if x["target"] == "sensor.tester_job_on_time")
+        assert plan["dry_run"] and pair["state"] == "available" and not reg.async_get(pair["target"])
+        args = dict(prefix="tester", dry_run=False, source=pair["source"], target=pair["target"])
+        with pytest.raises(HomeAssistantError):
+            await call("migrate_entity_ids", **args)
+        hass.states.async_set(pair["target"], "occupied")
+        with pytest.raises(HomeAssistantError):
+            await call("migrate_entity_ids", **args, confirmed=True)
+        hass.states.async_remove(pair["target"])
+        await call("migrate_entity_ids", **args, confirmed=True)
+        await hass.async_block_till_done()
+        assert reg.async_get(pair["target"]) and not reg.async_get(pair["source"])
+        with pytest.raises(Unauthorized):
+            await call("change_print_on_time", hass_read_only_user, current=2.5, time=2.75, confirmed=True)
+        for val in (0, 61, True, 1.2345, "nan"):
+            with pytest.raises(HomeAssistantError):
+                await call("change_print_on_time", current=2.5, time=val, confirmed=True)
+        with pytest.raises(HomeAssistantError):
+            await call("change_print_on_time", current=3, time=2.75, confirmed=True)
+        with pytest.raises(HomeAssistantError):
+            await call("change_print_bottom_layers", current=5, layers=3.5, confirmed=True)
+        send.assert_not_awaited()
+        for key, value in (("on_time", 2.75), ("off_time", 1.1), ("bottom_layers", 4), ("bottom_time", 21)):
+            field = "layers" if key == "bottom_layers" else "time"
+            assert hardware.order(pid, key, value, project="45") == {
+                "printer_id": int(pid), "project_id": 45, "order_id": 6, "data": {"settings": {key: value}}}
+            result = await call("change_print_" + key, current=job[key], confirmed=True, **{field: value})
+            assert result["status"] == "accepted"
+            send.assert_awaited_with(pid, key, value, project="45")
+            job[key] = value
+            rt = entry.runtime_data
+            rt._last_poll = None
+            await rt._tick(None)
+        assert send.await_count == 4
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_rejected_status_query_recovers_without_replaying_order(hass, app):
+    entry = fixture_entry(hass)
+    hass.config_entries.async_update_entry(entry, data={**entry.data, "renewal_access": "synthetic-access"})
+    pid = entry.data["printers"][0]
+    async def exchange(client, access):
+        client.token = "new-fixture"
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value={pid: {"machine_type": 20030, "device_status": 2}}),
+        patch.object(Cloud, "login", autospec=True, side_effect=exchange) as login,
+        patch.object(Cloud, "adjust") as send,
+        patch.object(type(entry), "async_start_reauth") as reauth,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        rt = entry.runtime_data
+        async with rt._lock:
+            await rt._request_failure(CloudError("invalid_auth"))
+        assert entry.data["token"] == "new-fixture"
+        assert rt.connection_details(pid)["last_session_renewal"]
+        assert rt.cloud_status == "connected"
+        assert not reauth.called
+        async with rt._lock:
+            await rt._request_failure(CloudError("invalid_auth"))
+        assert login.await_count == 1
+        reauth.assert_called_once()
+        send.assert_not_awaited()
+        assert await hass.config_entries.async_unload(entry.entry_id)

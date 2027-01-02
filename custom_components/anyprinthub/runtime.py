@@ -32,7 +32,7 @@ from .file_manager import FileManager
 from .rolls import Inventory
 from .cloud import Application, Cloud, CloudError
 from .mqtt import MESSAGE_KINDS, Broker
-from .snapshot import DRYING_KEYS, Reading, project
+from .snapshot import DRYING_KEYS, Drying, Reading, project
 from .telemetry import ACTIVE, PREPARATION, TERMINAL, job_readings, mode_title, readings
 
 ACTIVE_INTERVAL = 30
@@ -94,6 +94,8 @@ class Runtime:
         self._recent = {}
         self._routes = {}
         self.jobs = {}
+        self.last_renewal = None
+        self._exchange_after = 0
         self.history = History(self)
         self.files = FileManager(self)
         self.rolls = Inventory(self)
@@ -266,21 +268,51 @@ class Runtime:
             if error.reason not in {"invalid_auth", "wrong_account"}:
                 raise
             await self._stop_broker()
-            access = self.entry.data.get("renewal_access")
-            if error.reason != "invalid_auth" or not access or self._closed or self.api.profile != "slicer":
-                raise
-            candidate = Cloud(self.session, self.api.application)
-            await candidate.login(access)
-            await candidate.identify(expected)
-            if self._closed or self.entry.data["token"] != self.api.token:
-                return
-            self.hass.config_entries.async_update_entry(
-                self.entry, data={**self.entry.data, "token": candidate.token}
-            )
-            self.api = candidate
+            await self._exchange(error)
             await self._poll()
         await self._reconcile_mqtt(restart=previous != self._routes)
         self._schedule_queries()
+
+    async def _exchange(self, error):
+        """One exchange under the account lock. Never replay a rejected order."""
+        access = self.entry.data.get("renewal_access")
+        if (error.reason != "invalid_auth" or not access or self._closed or self.api.profile != "slicer"
+                or time.monotonic() < self._exchange_after):
+            raise error
+        previous = self.api
+        expected = self.entry.data["account"]
+        candidate = Cloud(self.session, previous.application)
+        try:
+            await candidate.login(access)
+            await candidate.identify(expected)
+        except CloudError as failure:
+            if failure.reason in {"invalid_auth", "wrong_account"}:
+                self._exchange_after = time.monotonic() + 60
+            raise
+        self._exchange_after = time.monotonic() + 60
+        if (self._closed or self.api is not previous or self.entry.data["token"] != previous.token
+                or self.entry.data.get("renewal_access") != access or self.entry.data["account"] != expected):
+            raise error
+        self.hass.config_entries.async_update_entry(
+            self.entry, data={**self.entry.data, "token": candidate.token}
+        )
+        self.api = candidate
+        self.last_renewal = _utc()
+        self.files.disconnect()
+
+    async def _request_failure(self, error):
+        self._cloud_error(error)
+        if error.reason not in {"invalid_auth", "wrong_account"} or self._closed:
+            return
+        await self._stop_broker()
+        try:
+            await self._exchange(error)
+            await self._poll()
+            await self._reconcile_mqtt()
+        except CloudError as rejected:
+            self._cloud_error(rejected)
+            if rejected.reason in {"invalid_auth", "wrong_account"} and not self._closed:
+                self.entry.async_start_reauth(self.hass)
 
     async def _reconcile_mqtt(self, *, restart=False):
         if not self._mqtt_ca or self._closed:
@@ -865,10 +897,7 @@ class Runtime:
                 except CloudError as error:
                     self._query_errors.add(target)
                     if error.reason in {"invalid_auth", "wrong_account", "rate_limited"}:
-                        self._cloud_error(error)
-                        if error.reason != "rate_limited" and not self._closed:
-                            await self._stop_broker()
-                            self.entry.async_start_reauth(self.hass)
+                        await self._request_failure(error)
                         self._notify()
                         return
                     self._problem("cloud", error.reason)
@@ -972,13 +1001,21 @@ class Runtime:
                 elif pid in self._ace_finish or (pid in self._ace_pending and self._ace_pending[pid][3] > now):
                     item["locked"] = "ace"
                 options[key] = item
-        printing = (profile.model.technology == "fdm" and pid in self._busy
+        resin = (profile.model.technology == "resin" and profile.model.label in
+                 {"Photon Mono M5s", "Photon Mono M7 Pro"})
+        printing = ((profile.model.technology == "fdm" or resin) and pid in self._busy
                     and _value(values, "work_state") == "busy"
                     and _value(values, "job_state") == _value(values, "job_phase") == "printing"
                     and str(job.get("printer_id")) == pid and hardware.identifier(project_id)
                     and str(job.get("pause")) == "0" and str(job.get("delete", 0)) == "0"
                     and _value(job_readings(job, profile.model.codec, busy=True), "job_state") == "printing")
-        if printing:
+        if printing and resin:
+            reported = job_readings(job, profile.model.codec, busy=True)
+            for key, (low, high) in hardware.RESIN_LIMITS.items():
+                current = hardware.resin_number(key, _value(reported, "job_" + key))
+                if current is not None and current == hardware.resin_number(key, _value(values, "job_" + key)):
+                    options[key] = {"current": current, "min": low, "max": high}
+        elif printing:
             options.update(hardware.tuning(job, values))
         result = {"items": options, "printing": printing}
         feedback = self._hardware_feedback.get(pid)
@@ -987,7 +1024,7 @@ class Runtime:
         pending = self._hardware_pending.get(pid)
         if pending:
             action, expected, target, deadline = pending
-            if (action in hardware.TUNING and target != project_id) or action not in options:
+            if ((action in hardware.TUNING or action in hardware.RESIN_LIMITS) and target != project_id) or action not in options:
                 self._hardware_pending.pop(pid)
             else:
                 matched = options[action]["current"] == expected
@@ -1057,10 +1094,7 @@ class Runtime:
                 self._confirm(pid)
                 await self.api.adjust(pid, action, value, **context)
             except CloudError as error:
-                self._cloud_error(error)
-                if error.reason in {"invalid_auth", "wrong_account"} and not self._closed:
-                    await self._stop_broker()
-                    self.entry.async_start_reauth(self.hass)
+                await self._request_failure(error)
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="setting_unconfirmed") from None
             finally:
                 self._notify()
@@ -1169,10 +1203,7 @@ class Runtime:
                     self._ace_finish.pop(pid, None)
                     self._ace_pending.pop(pid, None)
             except CloudError as error:
-                self._cloud_error(error)
-                if error.reason in {"invalid_auth", "wrong_account"} and not self._closed:
-                    await self._stop_broker()
-                    self.entry.async_start_reauth(self.hass)
+                await self._request_failure(error)
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="setting_unconfirmed") from None
             finally:
                 self._notify()
@@ -1212,10 +1243,7 @@ class Runtime:
                 await self.api.control(action, pid, project)
                 self._last_poll = None
             except CloudError as error:
-                self._cloud_error(error)
-                if error.reason in {"invalid_auth", "wrong_account"} and not self._closed:
-                    await self._stop_broker()
-                    self.entry.async_start_reauth(self.hass)
+                await self._request_failure(error)
                 raise HomeAssistantError("Print command unconfirmed") from None
             finally:
                 self._notify()
@@ -1384,12 +1412,19 @@ class Runtime:
             "mqtt_status": self.mqtt_status,
             "mqtt_ready": self.mqtt_status == "ready",
             "last_cloud_success": self.last_cloud_success,
+            "session_renewable": bool(self.api.profile == "slicer" and self.entry.data.get("renewal_access")),
+            "last_session_renewal": self.last_renewal,
             "cloud_poll_interval": self._poll_interval(),
             "mqtt_retry_at": self.mqtt_retry_at,
             **self.last_problem,
         }
         if pid is not None:
             details.update(self.printer_traffic(pid))
+            details["light_query"] = ("error" if (pid, "lights") in self._query_errors else
+                                      "sent" if pid in self._light_queried else
+                                      "pending" if self.entry.options.get("query_lights") else "disabled")
+            details["directory_checks"] = {drive: state for (printer, drive), state in
+                                           self.files.directory_state.items() if printer == pid}
         due = self._next_poll()
         if due is not None:
             details["next_cloud_poll"] = _utc(max(due, time.monotonic()))
@@ -1509,6 +1544,16 @@ class Runtime:
                 for key in ("wb_step", "wb_remaining"):
                     self._recent.get(pid, {}).pop(key, None)
                     self.values[pid].pop(key, None)
+            for key in DRYING_KEYS:
+                dry = update.get(key)
+                if not dry or not dry.raw_duration or dry.raw_duration % 60:
+                    continue
+                total = dry.raw_duration // 60
+                previous = self.current(pid).get(key)
+                same = previous and previous.active and previous.total == total and previous.target == dry.target
+                periodic = dry.periodic and self.profile(pid).model.firmware == "2.0.2.2"
+                if (same or periodic) and dry.remaining and dry.remaining <= total:
+                    update[key] = Drying(True, dry.target, dry.remaining, total)
             if "light_list" in update:
                 self._clear_lights(pid)
             self._recent.setdefault(pid, {}).update({

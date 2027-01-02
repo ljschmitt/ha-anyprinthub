@@ -180,7 +180,7 @@ class PrinterStatus(PrinterEntity):
 STATES = ACTIVE | TERMINAL | {"paused", "idle"}
 PHASES = STATES | PREPARATION | {"pausing", "resuming", "stopping"}
 DRY = {prefix + "dry_status_" + field for prefix in ("", "secondary_")
-       for field in ("target_temperature", "remaining_time")}
+       for field in ("target_temperature", "remaining_time", "total_duration")}
 EXTRA = DRY | {"job_state", "job_phase", "job_eta", "job_name", "job_speed_mode", "last_job_result",
                "nozzle_material", "build_plate_type"}
 SOURCES_BY_KEY = {**METRICS, **{key: key for key in EXTRA}}
@@ -198,7 +198,7 @@ UNITS = {
 for key in SOURCES_BY_KEY:
     if key.endswith(("_temp", "_temperature")):
         UNITS[key] = "°C"
-    elif key.endswith("_remaining_time"):
+    elif key.endswith(("_remaining_time", "_total_duration")):
         UNITS[key] = "min"
 
 

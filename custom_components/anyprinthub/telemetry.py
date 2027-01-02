@@ -68,7 +68,7 @@ def _ace_boxes(raw, *, partial):
             yield index, box
 
 
-def _drying(raw):
+def _drying(raw, model, action):
     data = _mapping(raw)
     status = _number(data.get("status"))
     if status == 0:
@@ -78,14 +78,22 @@ def _drying(raw):
     target = _number(data.get("target_temp"))
     # remain_time is in minutes, even on firmware sending duration in seconds.
     minutes = _number(data.get("remain_time"))
+    duration = _number(data.get("duration"))
+    raw_duration = int(duration) if duration and duration.is_integer() and 0 < duration <= 43200 else None
+    # Stay within the supported 12-hour range. Do not infer units from a large number alone.
+    total = raw_duration if raw_duration and raw_duration <= 720 else None
+    if total and minutes is not None and minutes > total:
+        total = None
+    mixed = model == KOBRA_X and action in ("getInfo", "autoUpdateDryStatus")
     return Drying(
         True,
         target if target is not None and target > 0 else None,
         int(minutes) if minutes is not None and minutes.is_integer() and 0 <= minutes < 10**9 else None,
+        total, raw_duration if mixed else None, mixed and action == "autoUpdateDryStatus",
     )
 
 
-def readings(row: dict, model: str, *, partial=False, allow_drying=True) -> dict[str, Reading | Drying | SpoolValue]:
+def readings(row: dict, model: str, *, partial=False, allow_drying=True, dry_action=None) -> dict[str, Reading | Drying | SpoolValue]:
     result = {} if partial else cloud_spools(row, model)
 
     def add(key, raw, unit=None):
@@ -107,7 +115,7 @@ def readings(row: dict, model: str, *, partial=False, allow_drying=True) -> dict
     for index, box in _ace_boxes(row.get("multi_color_box"), partial=partial):
         prefix = "secondary_" if index else ""
         add(prefix + "ace_current_temperature", box.get("temp"), "°C")
-        if allow_drying and (dry := _drying(box.get("drying_status"))) is not None:
+        if allow_drying and (dry := _drying(box.get("drying_status"), model, dry_action)) is not None:
             result[prefix + "dry_status"] = dry
         if str(box.get("model_id")) == ACE_2_PRO:
             humidity = _number(box.get("humidity"))
@@ -299,7 +307,7 @@ def report(payload: dict, model: str) -> dict[str, Reading | Drying | SpoolValue
             return {}
     drying_report = (payload.get("type") == "multiColorBox" and state == "success"
                      and action in ("getInfo", "autoUpdateDryStatus", "setDry"))
-    values = readings(data, model, partial=True, allow_drying=drying_report)
+    values = readings(data, model, partial=True, allow_drying=drying_report, dry_action=action)
     values.update(mqtt_spools(payload.get("type"), action, state, data, model))
     if payload.get("type") == "print":
         if not isinstance(state, str) or (state == "failed" and action not in (None, "start", "stop")):

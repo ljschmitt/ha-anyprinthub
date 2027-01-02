@@ -1,4 +1,6 @@
-"""Native Home Assistant actions for FDM prints and ACE units."""
+"""Native HA actions, with explicit administrative operations for migration and resin."""
+
+import re
 
 import voluptuous as vol
 
@@ -102,6 +104,52 @@ async def _ace_action(call, runtime, pid, authorized):
     return None
 
 
+RESIN_ACTIONS = {"change_print_" + key: key for key in hardware.RESIN_LIMITS}
+COMPAT = {
+    "aux_fan_speed_pct": "print_aux_fan_speed", "box_fan_level": "print_box_fan_speed",
+    "curr_hotbed_temp": "hotbed_temperature", "curr_nozzle_temp": "nozzle_temperature",
+    "dry_status_is_drying": "drying_active", "dry_status_remaining_time": "drying_remaining_time",
+    "dry_status_total_duration": "drying_total_duration", "fan_speed_pct": "fan_speed",
+    "fw_version": "printer_firmware", "job_image_url": "job_preview", "job_z_thick": "job_z_thickness",
+    "multi_color_box_fw_version": "ace_firmware", "secondary_ace_spools": "secondary_multi_color_box_spools",
+    "target_hotbed_temp": "target_hotbed_temperature", "target_nozzle_temp": "target_nozzle_temperature",
+}
+
+
+def migration_plan(hass, runtime, pid, device_id, prefix):
+    """Match only this V2 device. Never rename another integration or displace existing IDs."""
+    registry = er.async_get(hass)
+    base = f"{runtime.entry.entry_id}_{pid}_"
+    rows = []
+    for row in er.async_entries_for_config_entry(registry, runtime.entry.entry_id):
+        if row.platform != DOMAIN or row.device_id != device_id or not row.unique_id.startswith(base):
+            continue
+        key = row.unique_id[len(base):]
+        if not re.fullmatch("[a-z][a-z0-9_]*", key):
+            continue
+        target = f"{row.domain}.{prefix}_{COMPAT.get(key, key)}"
+        state = ("unchanged" if target == row.entity_id else
+                 "occupied" if registry.async_get(target) or hass.states.get(target) else "available")
+        rows.append({"source": row.entity_id, "target": target, "state": state})
+    return sorted(rows, key=lambda row: row["source"])
+
+
+def migrate(hass, runtime, pid, data):
+    prefix = data["prefix"]
+    if not re.fullmatch("[a-z0-9]+(?:_[a-z0-9]+)*", prefix):
+        raise _invalid("migration_invalid")
+    plan = migration_plan(hass, runtime, pid, data["device_id"], prefix)
+    if data["dry_run"]:
+        return {"dry_run": True, "entities": plan}
+    # Require the exact pair from the preview and recheck availability in this loop turn.
+    pair = {"source": data.get("source"), "target": data.get("target"), "state": "available"}
+    if data.get("confirmed") is not True or pair not in plan:
+        raise _invalid("migration_invalid")
+    registry = er.async_get(hass)
+    registry.async_update_entity(pair["source"], new_entity_id=pair["target"])
+    return {"dry_run": False, "previous": pair["source"], "current": pair["target"]}
+
+
 def register(hass):
     """Register once per integration, including when a printer is temporarily unavailable."""
     async def handle(call):
@@ -111,6 +159,26 @@ def register(hass):
             if user is None:
                 raise Unauthorized(context=call.context)
         runtime, pid, authorized = _target(hass, call.data["device_id"], user)
+        if call.service in RESIN_ACTIONS or call.service == "migrate_entity_ids":
+            if user is None or not user.is_admin:
+                raise Unauthorized(context=call.context)
+            if call.service == "migrate_entity_ids":
+                return migrate(hass, runtime, pid, call.data)
+            key = RESIN_ACTIONS[call.service]
+            field = "layers" if key == "bottom_layers" else "time"
+            value = hardware.resin_number(key, call.data[field])
+            expected = hardware.resin_number(key, call.data["current"])
+            if value is None or expected is None or call.data["confirmed"] is not True:
+                raise _invalid("resin_invalid")
+            view = runtime.hardware_view(pid)
+            item = view.get("items", {}).get(key)
+            if not item or item.get("current") != expected or item.get("locked"):
+                raise _invalid("setting_changed")
+            if expected != value:
+                await runtime.adjust(pid, key, value, view["revision"], lambda: authorized() and user.is_admin)
+            if call.return_response:
+                return {"status": "accepted" if expected != value else "already_reported", field: value}
+            return None
         if call.service in ("start_printer_diagnostics", "export_printer_diagnostics"):
             if user is not None and not user.is_admin:
                 raise Unauthorized(context=call.context)
@@ -158,6 +226,16 @@ def register(hass):
         return None
 
     device = {vol.Required("device_id"): vol.All(str, vol.Length(min=1))}
+    for name, key in RESIN_ACTIONS.items():
+        fields = {**device, vol.Required("confirmed"): bool, vol.Required("current"): vol.Any(int, float, str),
+                  vol.Required("layers" if key == "bottom_layers" else "time"): vol.Any(int, float, str)}
+        hass.services.async_register(DOMAIN, name, handle, schema=vol.Schema(fields),
+                                     supports_response=SupportsResponse.OPTIONAL)
+    hass.services.async_register(DOMAIN, "migrate_entity_ids", handle, schema=vol.Schema({
+        **device, vol.Required("prefix"): vol.All(str, vol.Length(min=1, max=64)),
+        vol.Optional("dry_run", default=True): bool, vol.Optional("confirmed"): bool,
+        vol.Optional("source"): str, vol.Optional("target"): str,
+    }), supports_response=SupportsResponse.ONLY)
     for name in ("start_printer_diagnostics", "export_printer_diagnostics"):
         hass.services.async_register(DOMAIN, name, handle, schema=vol.Schema(device),
                                      supports_response=SupportsResponse.OPTIONAL)

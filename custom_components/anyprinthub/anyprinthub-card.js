@@ -734,7 +734,24 @@ class AnyPrintHubCard extends HTMLElement {
       add(panel,"p",tr("Spülmenge","Flush volume")+" · "+w.flush);
     const stages={install:["Installation","Installing"],download:["Download","Downloading"],
       done:["Abgeschlossen","Completed"],failed:["Fehlgeschlagen","Failed"]};
-    if (devices.length) add(panel,"h4","Firmware");
+    if (devices.length) {
+      add(panel,"h4","Firmware");
+      const updating=devices.some(([,d])=>["download","install"].includes(d.stage));
+      const note=updating ? tr("Update läuft. Stromversorgung und Verbindung aufrechterhalten.","Updating. Keep power and network connected.") :
+        devices.some(([,d])=>d.stage==="failed") ? tr("Update fehlgeschlagen. Prüfe den Hinweis am Gerät.","Update failed. Check the device.") :
+        devices.some(([,d])=>d.needed) ? tr("Vor dem Update Druck und Trocknung beenden. Am Gerät oder in der Anycubic-App installieren.",
+          "Finish printing and drying first. Install on the printer or in the Anycubic app.") :
+        tr("Vom Gerät gemeldete Versionen. Hier wird kein Update gestartet.","Versions reported by the device. Updates cannot be started here.");
+      add(panel,"small",note);
+      if(!updating && devices.some(([,d])=>d.needed)) {
+        const busy=a.work_state==="busy" || a.dry_status_is_drying || a.secondary_dry_status_is_drying;
+        const state=busy?tr("Warten · Drucker oder ACE aktiv","Wait · Printer or ACE busy"):
+          a.work_state==="free"?tr("Drucker im Leerlauf · ACE und Stromversorgung prüfen","Printer idle · Check ACE and power"):
+          tr("Betriebszustand am Gerät prüfen","Check device status");
+        const line=add(panel,"p",state);
+        line.prepend(icon(busy?"clock":"info"));
+      }
+    }
     for (const [k,d] of devices) {
       const row=add(panel,"div");
       row.className="fwRow";
@@ -2197,12 +2214,22 @@ class AnyPrintHubCard extends HTMLElement {
       } else if (source!=="cloud") {
         add(body,"p",path);
         if(listing.can_verify) {
-          add(body,"p",tr("Nur Lesen · Der Kobra X vergibt eigene Kennungen. Vergleiche den Ordner erneut, um Dateien freizugeben.",
+          add(body,"p",listing.reason==="no_path"?tr(
+            "Der Kobra X bestätigt den Pfad nicht. Vergleiche das Stammverzeichnis erneut. Dateien ohne Größe oder Zeitstempel bleiben gesperrt.",
+            "Kobra X did not confirm the path. Compare the root folder again. Files without size or timestamp stay locked."):
+            tr("Nur Lesen · Der Kobra X vergibt eigene Kennungen. Vergleiche den Ordner erneut, um Dateien freizugeben.",
             "Read only · Kobra X uses its own IDs. Compare the folder again to unlock files."));
           button(body,tr("Ordner prüfen","Verify folder"),()=>run("verify",{confirmed:true},result=>{listing=result;list();}),"refill");
         } else if(listing.read_only) add(body,"p",tr(
-          "Nur Lesen · Der Drucker meldet eine andere Auftragskennung. Druckstart und Löschen sind gesperrt.",
-          "Read only · The printer returned a different request ID. Printing and deletion are locked."));
+          "Nur Lesen · Druckstart und Löschen bleiben gesperrt. ",
+          "Read only · Printing and deletion remain locked. ")+(listing.reason==="no_id"?
+            tr("Die Antwort enthält keine Auftragskennung.","The reply has no request ID."):
+            listing.reason==="no_path"?tr("Der Drucker bestätigt den Ordnerpfad nicht.","The printer did not confirm the folder path."):
+            tr("Die Auftragskennung weicht ab.","The request ID does not match.")));
+        const locked=listing.items.filter(item=>item.locked).length;
+        if(!listing.read_only && locked) add(body,"p",locked+tr(" gesperrt · Größe oder Zeitstempel fehlt."," locked · Missing size or timestamp."));
+        add(body,"small",tr("Dateien","Files")+" · "+listing.items.filter(item=>!item.folder).length+
+          "   /   "+tr("Ordner","Folders")+" · "+listing.items.filter(item=>item.folder).length);
         if(path!=="/") button(body,"↑ "+tr("Eine Ebene höher","Up one level"),()=>folder(source,"parent",path.slice(0,path.lastIndexOf("/"))||"/"));
       }
       const tools=add(body,"div"); tools.className="fileTools";
@@ -2469,6 +2496,48 @@ class AnyPrintHubCard extends HTMLElement {
     status.role = "status";
     const start = iconButton(panel,"play","",() => void begin());
     let control, timer, video, legacy = false;
+    const localHTTP = location.protocol === "http:" && !window.isSecureContext &&
+      ["Kobra X","Kobra 3"].includes(device.model) && typeof this.source.fetchWithAuth === "function";
+    const receiverHint = add(panel,"div");
+    receiverHint.hidden = true;
+    const probe = new AbortController();
+    let receiver = false;
+    const detectReceiver = async () => {
+      start.disabled = true;
+      receiverHint.hidden = false;
+      receiverHint.textContent = tr("Kamera-Add-on wird geprüft …","Checking camera add-on …");
+      let state = "unavailable";
+      try {
+        const reply = await this.source.fetchWithAuth("/api/anyprinthub/camera",
+          {signal:probe.signal,cache:"no-store"});
+        if (reply.ok) state = (await reply.json()).state;
+      } catch { /* No automatic camera request on discovery failure. */ }
+      if (probe.signal.aborted || this.modal !== modal) return;
+      receiver = state === "ready";
+      start.disabled = false;
+      receiverHint.textContent = ({
+        ready:tr("AnyPrintHub Camera bereit. Das Livebild wird im LAN über HTTP unverschlüsselt übertragen.",
+          "AnyPrintHub Camera ready. HTTP video is unencrypted on your LAN."),
+        missing:tr("Für HTTP den Ordner anyprinthub_camera nach local_apps kopieren. Dann die Apps neu laden und AnyPrintHub Camera installieren.",
+          "For HTTP, copy anyprinthub_camera to local_apps. Reload local apps and install AnyPrintHub Camera."),
+        stopped:tr("Starte AnyPrintHub Camera unter Einstellungen → Apps.",
+          "Start AnyPrintHub Camera under Settings → Apps."),
+        unsupported:tr("Ohne HA Supervisor bitte HTTPS verwenden.","Use HTTPS without HA Supervisor.")
+      })[state] || tr("Kamera-Add-on nicht bereit oder ausgelastet.","Camera add-on unavailable or busy.");
+      if (!receiver) add(receiverHint,"p",tr(
+        "Ohne App kannst du Home Assistant über deine HTTPS-Adresse öffnen, zum Beispiel über Nabu Casa. Öffne dort AnyPrintHub und starte das Livebild.",
+        "Without the app, open Home Assistant at your HTTPS address, for example via Nabu Casa. Open AnyPrintHub there and start live view."));
+      if (!receiver && state !== "unsupported") {
+        const link = add(receiverHint,"a",tr("Apps öffnen","Open apps"));
+        link.href = state === "missing" ? "/config/apps/available" : "/config/apps";
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+      }
+      if (!receiver) {
+        action(tr("Erneut prüfen","Check again"),"refill");
+        start.onclick = () => void detectReceiver();
+      } else action(tr("Livebild starten","Start live view"),"play");
+    };
     const shots=add(panel,"div");
     shots.hidden=true;
     const take=()=>{
@@ -2554,6 +2623,7 @@ class AnyPrintHubCard extends HTMLElement {
     connection?.addEventListener?.("disconnected",close);
     window.addEventListener("pagehide",close);
     modal.onDismiss = () => {
+      probe.abort();
       connection?.removeEventListener?.("disconnected",close);
       window.removeEventListener("pagehide",close);
       cleanup();
@@ -2562,10 +2632,7 @@ class AnyPrintHubCard extends HTMLElement {
     const poster = async () => {
       cleanup();
       const state = this.source.states[entity_id];
-      const notice = window.isSecureContext === false
-        ? tr("Der Browser kann das Livebild über HTTP blockieren. Öffne HA möglichst über HTTPS, z. B. über Nabu Casa.",
-             "Your browser may block live video over HTTP. Use HTTPS if possible, e.g. via Nabu Casa.")
-        : option.detected ? tr("Kamera erkannt.","Camera detected.") :
+      const notice = option.detected ? tr("Kamera erkannt.","Camera detected.") :
           tr("Kamerastatus unbekannt.","Camera status unknown.");
       status.textContent = notice + " " +
         tr("Start öffnet die Kamera am Drucker über die Cloud.","Start opens the printer camera via the cloud.");
@@ -2643,6 +2710,12 @@ class AnyPrintHubCard extends HTMLElement {
     action(tr("Livebild starten","Start live view"),"play");
     const begin = async () => {
       if (start.disabled || document.hidden || !canUse(this.source.states[entity_id])) return;
+      if (localHTTP) {
+        await detectReceiver();
+        if (probe.signal.aborted || this.modal !== modal || !receiver || document.hidden ||
+            !canUse(this.source.states[entity_id])) return;
+        receiverHint.hidden=true;
+      }
       stop();
       cleanup();
       control = new AbortController();
@@ -2652,6 +2725,8 @@ class AnyPrintHubCard extends HTMLElement {
       modal.querySelector(this.workspace ? "button.expand" : "button.close").focus();
       let step="module";
       const cameraError={
+        receiver:tr("Kein Video vom Add-on. Prüfe AnyPrintHub Camera oder öffne HA über HTTPS.",
+          "No video from the add-on. Check AnyPrintHub Camera or open HA over HTTPS."),
         insecure:tr("Der Browser blockiert die Videoverbindung. Öffne HA über HTTPS, z. B. über Nabu Casa.",
           "The browser blocked the video connection. Open HA over HTTPS, e.g. via Nabu Casa."),
         module:tr("Videomodul nicht bereit. Prüfe WebRTC und lade die Seite neu.",
@@ -2710,9 +2785,12 @@ class AnyPrintHubCard extends HTMLElement {
       };
       wait(tr("Videomodul wird geladen …","Loading video module …"),20000);
       try {
-        const {connect,prepareViewer} = await import("/anyprinthub-static/viewer.js" + new URL(import.meta.url).search);
+        const {connect,prepareViewer,playReceiver} = await import("/anyprinthub-static/viewer.js" + new URL(import.meta.url).search);
         if (signal.aborted) return;
-        await prepareViewer(option.legacy);
+        if (receiver) {
+          step="receiver";
+          if (!window.MediaSource?.isTypeSupported('video/mp4; codecs="avc1.42C01E"')) throw Error();
+        } else await prepareViewer(option.legacy);
         if (signal.aborted || document.hidden || !canUse(this.source.states[entity_id])) return;
         step="cloud";
         wait(tr("Kamera wird geöffnet …","Opening camera …"),44000);
@@ -2723,7 +2801,7 @@ class AnyPrintHubCard extends HTMLElement {
           if (signal.aborted || document.hidden || !canUse(this.source.states[entity_id])) return;
           try {
             session = await this.source.callWS({type:"anyprinthub/camera", entity_id,
-              confirmed:true, legacy, revision:option.revision});
+              confirmed:true, legacy, revision:option.revision, ...(receiver ? {receiver:true} : {})});
             break;
           } catch (error) {
             if (signal.aborted) return;
@@ -2778,6 +2856,14 @@ class AnyPrintHubCard extends HTMLElement {
           } else if (video.readyState >= 2 && !video.paused) playing();
         };
         video.onwaiting = () => recover(true);
+        if (receiver) {
+          step="receiver";
+          if (session.transport!=="receiver" || !session.ticket) throw Error();
+          wait(tr("Warte auf das Kamera-Add-on …","Waiting for camera add-on …"),80000);
+          await playReceiver(this.source,session.ticket,video,signal);
+          if (!signal.aborted) fail("receiver");
+          return;
+        }
         await connect(session,video,signal,fail,recover,next=>{
           if(!signal.aborted) step=next;
         });
@@ -3449,6 +3535,7 @@ class AnyPrintHubCard extends HTMLElement {
       @container(min-width:480px) {
         .cameraControls { display:grid; grid-template-columns:1fr auto; column-gap:18px; align-items:center; }
         .cameraControls p { grid-column:1; }
+        .cameraControls a { color:var(--primary-color); margin-inline-start:.5em; }
         dialog .view .cameraControls button.play { grid-area:1/2/3/3; margin-top:0; padding:0 16px; }
         .cameraControls>div:not(:first-child),.cameraControls .chooseModel { grid-column:1/-1; }
       }
@@ -3714,6 +3801,12 @@ class AnyPrintHubCard extends HTMLElement {
           ["job_off_time","Belichtungspause","Light-off time"],["job_bottom_time","Bodenbelichtung","Bottom exposure"],
           ["job_bottom_layers","Bodenschichten","Bottom layers"],["resin_ml","Harzbedarf","Resin volume"]]) {
           if(valid(a[key])) metric(tr(de,en),precision.format(a[key])+(key==="resin_ml"?" ml":key.endsWith("time")?" s":""));
+        }
+        const changes=a.hardware_control?.feedback;
+        if(changes && ["on_time","off_time","bottom_time","bottom_layers"].includes(changes.action)) {
+          add(exposure,"small",changes.status==="confirmed"?tr("Wert bestätigt","Value confirmed"):
+            changes.status==="waiting"?tr("Warte auf Rückmeldung …","Waiting for feedback …"):
+            tr("Änderung nicht bestätigt. Bitte am Gerät prüfen.","Change unconfirmed. Check printer."));
         }
         if(!fields.childElementCount) add(exposure,"small",tr("Noch keine Belichtungswerte gemeldet.","No exposure settings reported yet."));
         for (const [key, de, en] of [
@@ -3991,6 +4084,17 @@ class AnyPrintHubCard extends HTMLElement {
           if (minutes % 60 || minutes === 0) duration.push(minutes % 60 + " min");
         }
         add(time, "dd", duration.join(" ") || "—");
+        const total=a[prefix+"total_duration"];
+        if(Number.isInteger(total) && total>0) {
+          const label=tr("Gesamtdauer","Total duration");
+          add(row,"small",label+" · "+Math.floor(total/60)+" h "+(total%60)+" min");
+          if(Number.isInteger(minutes) && minutes>=0 && minutes<=total) {
+            const bar=add(row,"progress");
+            bar.max=total; bar.value=total-minutes;
+            bar.style.cssText="display:block;width:100%;margin-top:6px;accent-color:var(--primary-color)";
+            bar.setAttribute("aria-label",tr("Trocknungsfortschritt","Drying progress"));
+          }
+        }
       }
     }
     if(detail && on) {
@@ -4171,6 +4275,26 @@ class AnyPrintHubCard extends HTMLElement {
       field(tr("Letzter MQTT-Bericht", "Last MQTT report"), when(a.last_mqtt_report));
       if (a.last_mqtt_report_type) field(tr("Berichtstyp", "Report type"), a.last_mqtt_report_type);
     }
+    if (typeof a.session_renewable==="boolean") field(tr("Sitzung erneuern","Session renewal"),
+      a.session_renewable?tr("Automatisch","Automatic"):tr("Erneut anmelden","Manual sign-in"));
+    if(a.last_session_renewal) field(tr("Zuletzt erneuert","Last renewed"),when(a.last_session_renewal));
+    const lamps=Object.entries(a.hardware_control?.items||{}).filter(([k])=>k.endsWith("_light"));
+    if(lamps.length) {
+      const states={disabled:tr("Deaktiviert","Disabled"),error:tr("Abfrage fehlgeschlagen","Query failed"),
+        pending:tr("Ausstehend","Pending"),sent:tr("Gesendet","Sent")};
+      if(Object.hasOwn(states,a.light_query)) field(tr("Lichtabfrage","Light query"),states[a.light_query]);
+      for(const [k,item] of lamps) if(Object.hasOwn(hardwareNames,k)) {
+        const value=item.current??item.last;
+        field(tr(...hardwareNames[k]),(typeof value==="boolean"?(value?tr("An","On"):tr("Aus","Off")):
+          tr("Keine Antwort","No reply"))+(item.reported_at?" · "+when(item.reported_at):""));
+      }
+    }
+    const checks={matched:["Bestätigt","Confirmed"],verified:["Geprüft","Verified"],no_id:["Kennung fehlt","Missing ID"],
+      no_path:["Pfad fehlt","Missing path"],read_only:["Nur Lesen","Read only"],source_mismatch:["Falsches Laufwerk","Wrong drive"],
+      path_mismatch:["Abweichender Pfad","Path mismatch"],no_reply:["Keine Antwort","No reply"],
+      id_mismatch:["Kennung abweichend","ID mismatch"],ambiguous:["Widersprüchliche Antworten","Conflicting replies"]};
+    for(const [drive,state] of Object.entries(a.directory_checks||{}))
+      if(Object.hasOwn(checks,state)) field(drive==="usb"?"USB":tr("Intern","Internal"),tr(...checks[state]));
     if (a.next_cloud_poll) field(tr("Cloud frühestens ab", "Cloud check due"), when(a.next_cloud_poll));
     if (a.mqtt_retry_at) field(tr("MQTT-Neuversuch", "MQTT retry"), when(a.mqtt_retry_at));
     if (a.last_error && Object.hasOwn(issues, a.last_error)) {

@@ -297,6 +297,10 @@ class AnyPrintHubPanel extends HTMLElement {
       const shortcuts=part(col,"div","quick paper");
       for(const [id,glyph,text] of this.tabs(p).slice(2))
         button(shortcuts,"",glyph,text,()=>this.go(id));
+      const device=this.source.entities?.[p.entity_id]?.device_id;
+      if(this.source.user?.is_admin && device) {
+        button(col,"migrationLink","info",this.tr("V1-Zuordnung prüfen","Preview V1 mapping"),()=>this.migration(p,device));
+      }
     } else if(this.tab==="stats") {
       this.charts=part(main,"section","column");
       this.statistics(p);
@@ -338,6 +342,46 @@ class AnyPrintHubPanel extends HTMLElement {
         (slot.estimated?"≈ ":"")+fmt(h,slot.remaining_g)+" g":"—");
       mass.title=slot.low?t("Wenig Material","Running low"):t("Restmenge","Remaining");
     }
+  }
+  migration(p,device) {
+    const t=this.tr;
+    const dialog=part(this.shadowRoot,"dialog","inbox migration");
+    const header=part(dialog,"div","between");
+    add(header,"h2",t("V1-Zuordnung","V1 mapping"));
+    button(header,"refresh","close","",()=>dialog.close()).setAttribute("aria-label",t("Schließen","Close"));
+    add(dialog,"b",title(p));
+    add(dialog,"p",t("Gib den bisherigen Namensteil vor dem Messwert an. Belegte IDs bleiben geschützt. Diese Vorschau ändert nichts.",
+      "Enter the previous name prefix before the measurement. Occupied IDs stay protected. This preview makes no changes."));
+    const label=add(dialog,"label",t("Bisheriges Präfix","Previous prefix"));
+    const input=add(label,"input");
+    input.maxLength=64;input.placeholder="kobra_x";input.autocomplete="off";
+    const run=button(dialog,"notice","info",t("Zuordnung prüfen","Preview mapping"),async()=>{
+      const prefix=input.value.trim().toLowerCase();
+      out.replaceChildren();
+      if(!/^[a-z0-9]+(?:_[a-z0-9]+)*$/.test(prefix)) {
+        out.textContent=t("Verwende kleine Buchstaben, Ziffern und Unterstriche.","Use lowercase letters, digits and underscores.");return;
+      }
+      run.disabled=input.disabled=true;
+      try {
+        const result=await this.source.callWS({type:"call_service",domain:"anyprinthub",service:"migrate_entity_ids",
+          service_data:{device_id:device,prefix,dry_run:true},return_response:true});
+        const rows=result.response.entities;
+        const names={available:t("Frei","Available"),occupied:t("Belegt","Occupied"),unchanged:t("Unverändert","Unchanged")};
+        add(out,"p",t("Einzelne freie IDs kannst du über die HA-Aktion „V1-kompatible Entitäts-IDs vorbereiten“ übernehmen. Prüfe danach deine Automationen.",
+          "Apply available IDs individually via the HA action “Prepare V1-compatible entity IDs”. Check your automations afterwards."));
+        for(const row of rows) {
+          const item=part(out,"div","mapping");
+          add(item,"b",names[row.state]);
+          add(item,"small",row.source);
+          if(row.source!==row.target) add(item,"small","→ "+row.target);
+        }
+      } catch {out.textContent=t("Zuordnung nicht verfügbar. Prüfe deine Adminrechte.","Mapping unavailable. Check your admin access.");}
+      finally {run.disabled=input.disabled=false;}
+    });
+    const out=add(dialog,"div");out.role="status";
+    input.oninput=()=>out.replaceChildren();
+    dialog.onclose=()=>dialog.remove();
+    dialog.showModal();
   }
   notifications() {
     const t=this.tr;
@@ -568,6 +612,10 @@ const styles=`
   .alerts.unread:after {content:"";position:absolute;top:8px;right:6px;border-radius:50%;width:9px;height:9px;background:var(--jade);}
   .inbox {padding:16px 20px;width:min(460px,94vw);max-height:80dvh;background:var(--surface);color:var(--ink);
     border:1px solid var(--border);border-radius:18px;overscroll-behavior:contain;}
+  .migration input {display:block;width:100%;margin-top:6px;padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--surface);color:inherit;}
+  .migration .mapping {padding:10px 0;border-top:1px solid var(--border);}
+  .mapping small {display:block;overflow-wrap:anywhere;}
+  .migrationLink {min-height:44px;justify-content:center;gap:8px;}
   .inbox::backdrop {background:#080f1c99;}
   .notice {min-height:64px;width:100%;padding:10px 0;border-top:1px solid var(--border);margin-top:8px;gap:12px;}
   .notice span {flex:1;overflow-wrap:anywhere;}

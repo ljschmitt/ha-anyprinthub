@@ -1,0 +1,11 @@
+name: AnyPrintHub Camera
+slug: anyprinthub_camera
+description: Receive-only Agora H.264 relay for AnyPrintHub over local HTTP.
+version: "0.2.0"
+stage: experimental
+arch: [amd64, aarch64]
+startup: application
+boot: manual
+init: false
+options: {}
+schema: {}

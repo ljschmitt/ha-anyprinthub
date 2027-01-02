@@ -1,6 +1,102 @@
 {
   "title": "AnyPrintHub",
   "services": {
+    "change_print_on_time": {
+      "name": "Harzdruck · Normalbelichtung ändern",
+      "description": "Nur für laufende Drucke am M5s und M7 Pro. Aktuellen Wert prüfen und Änderung bestätigen. Die Eingabegrenzen sind keine Materialempfehlung.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "current": {
+          "name": "Aktuell gemeldeter Wert"
+        },
+        "time": {
+          "name": "Normalbelichtung"
+        },
+        "confirmed": {
+          "name": "Änderung am laufenden Druck bestätigen"
+        }
+      }
+    },
+    "change_print_off_time": {
+      "name": "Harzdruck · Belichtungspause ändern",
+      "description": "Nur für laufende Drucke am M5s und M7 Pro. Aktuellen Wert prüfen und Änderung bestätigen. Die Eingabegrenzen sind keine Materialempfehlung.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "current": {
+          "name": "Aktuell gemeldeter Wert"
+        },
+        "time": {
+          "name": "Belichtungspause"
+        },
+        "confirmed": {
+          "name": "Änderung am laufenden Druck bestätigen"
+        }
+      }
+    },
+    "change_print_bottom_time": {
+      "name": "Harzdruck · Bodenbelichtung ändern",
+      "description": "Nur für laufende Drucke am M5s und M7 Pro. Aktuellen Wert prüfen und Änderung bestätigen. Die Eingabegrenzen sind keine Materialempfehlung.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "current": {
+          "name": "Aktuell gemeldeter Wert"
+        },
+        "time": {
+          "name": "Bodenbelichtung"
+        },
+        "confirmed": {
+          "name": "Änderung am laufenden Druck bestätigen"
+        }
+      }
+    },
+    "change_print_bottom_layers": {
+      "name": "Harzdruck · Bodenschichten ändern",
+      "description": "Nur für laufende Drucke am M5s und M7 Pro. Aktuellen Wert prüfen und Änderung bestätigen. Die Eingabegrenzen sind keine Materialempfehlung.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "current": {
+          "name": "Aktuell gemeldeter Wert"
+        },
+        "layers": {
+          "name": "Bodenschichten"
+        },
+        "confirmed": {
+          "name": "Änderung am laufenden Druck bestätigen"
+        }
+      }
+    },
+    "migrate_entity_ids": {
+      "name": "V1-kompatible Entitäts-IDs vorbereiten",
+      "description": "Zuerst Vorschau mit dem bisherigen Druckerpräfix erstellen. Zum Umbenennen einer freien V2-Entität das genaue Paar angeben, Vorschau ausschalten und bestätigen. Automationen anschließend prüfen.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        },
+        "prefix": {
+          "name": "Bisheriges Präfix, z. B. kobra_x"
+        },
+        "dry_run": {
+          "name": "Nur Vorschau"
+        },
+        "source": {
+          "name": "Aktuelle Entitäts-ID"
+        },
+        "target": {
+          "name": "Gewünschte Entitäts-ID"
+        },
+        "confirmed": {
+          "name": "Umbenennung bestätigen"
+        }
+      }
+    },
     "change_print_speed_mode": {
       "name": "Geschwindigkeitsmodus wählen",
       "description": "Wechselt bei laufendem FDM-Druck zu einem vom Drucker gemeldeten Modus.",
@@ -547,6 +643,12 @@
     }
   },
   "exceptions": {
+    "resin_invalid": {
+      "message": "Prüfe Istwert, Zielwert und Bestätigung."
+    },
+    "migration_invalid": {
+      "message": "Prüfe das Präfix, die freie Ziel-ID und die Bestätigung in der Vorschau."
+    },
     "printer_unavailable": {
       "message": "Drucker nicht verfügbar. Prüfe Geräteauswahl, Statussensor und Cloud-Verbindung. Für die Steuerung ist das Slicer- oder Android-Profil erforderlich."
     },
@@ -733,6 +835,12 @@
       }
     },
     "sensor": {
+      "dry_status_total_duration": {
+        "name": "ACE 1 Trocknungsdauer gesamt"
+      },
+      "secondary_dry_status_total_duration": {
+        "name": "ACE 2 Trocknungsdauer gesamt"
+      },
       "material_rack_spools": {
         "name": "Filamenthalter",
         "state": {
