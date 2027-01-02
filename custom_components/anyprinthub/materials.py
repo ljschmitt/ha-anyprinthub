@@ -146,7 +146,8 @@ def shelf(device):
             allowed = (spools._integer(slot.get("edit_status")) == 1 and not slot.get("sku")
                        and not spools._tag(slot) and (brand is not None or not raw_brand)
                        and group is not None and group[0][:3] == list(rgb)
-                       and ((icon == 0 and len(group) == 1) or (icon in (1, 2) and len(group) >= 2)))
+                       and ((icon == 0 and len(group) == 1) or (icon in (1, 2) and len(group) >= 2)
+                            or (icon == 3 and len(group) == 2)))
             result[box, index + 1] = dict(material=material, brand=brand, colors=group or [[*rgb, 255]],
                                           icon=icon, editable=allowed, color=list(rgb))
     return result
@@ -159,7 +160,8 @@ def selection(box, slot, data):
     group = colors(data["colors"])
     brand, material, icon = data["brand"], data["material"], data["icon"]
     if (not isinstance(brand, str) or material not in PROFILES.get(brand, ())
-            or not group or type(icon) is not int or icon not in (0, 1, 2)
+            or not group or type(icon) is not int or icon not in (0, 1, 2, 3)
+            or (icon == 3 and len(group) != 2)
             or (icon == 0) != (len(group) == 1) or any(c[3] not in (0, 255) for c in group)
             or any(c[3] == 0 and (len(group) != 1 or c[:3] not in ([0, 0, 0], [255, 255, 255])) for c in group)):
         raise ValueError

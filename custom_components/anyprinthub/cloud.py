@@ -220,7 +220,7 @@ class Cloud:
                 and str(body.get("msg", "")).strip().casefold() != "request error"
             )
             raise CloudError("invalid_auth" if denied else "cannot_connect", status, code)
-        if path == ORDER and isinstance(payload, dict) and payload.get("order_id") in (1232, 1236, 1238, 1242, 1243, 1253, 1254, *workbench.QUERIES.values()):
+        if path == ORDER and isinstance(payload, dict) and payload.get("order_id") in (1232, 1236, 1238, 1242, 1243, 1253, 1254, 1230, *workbench.QUERIES.values()):
             return None
         if path == ORDER and isinstance(payload, dict) and payload.get("order_id") == 1211 and "project_id" not in payload:
             return None  # Code 1 acknowledges receipt. Read actual values via MQTT or properties.
@@ -492,11 +492,11 @@ class Cloud:
         return workbench.task_detail(await self._request(workbench.DETAIL, printer_id=key), row)
 
     async def query_status(self, printer, name):
-        if self.profile not in ("android", "slicer") or name not in workbench.QUERIES:
+        if self.profile not in ("android", "slicer") or name not in (*workbench.QUERIES, "external"):
             raise CloudError("unsupported_profile")
         if not hardware.identifier(printer):
             raise ValueError("Invalid printer")
-        payload = {"printer_id": int(printer), "order_id": workbench.QUERIES[name]}
+        payload = {"printer_id": int(printer), "order_id": 1230 if name == "external" else workbench.QUERIES[name]}
         if name == "calibration":
             payload["data"] = {}
         # A delivery acknowledgement is not proof of any device state.

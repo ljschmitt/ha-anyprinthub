@@ -65,6 +65,13 @@ Open **Print assistant** in the printer view to check reported filament, belt, l
 
 ## Dashboard
 
+Click the cube logo on the left to return to the overview. The right side of the header shows the integration version and a six-character package fingerprint above the navigation tabs. HA uses one build identifier for the panel, card and video module. Reload open tabs after updates.
+
+- The internal rack and ACE appear one below the other. Feed information is independent of the extruder sensor. Refresh spools manually or enable the optional status query every three minutes. The material editor offers two gradient directions and day/night glow colors.
+- File buttons request the root folder or first cloud page. Sensors count listed files, with `folders` and `more` indicating directories and additional pages. They stay unknown until queried and omit names and paths. If the Kobra X reports a different request ID, a single unambiguous directory response is shown read-only. Printing and deletion remain locked for that listing. New print reviews default to leveling on supported printers. You can uncheck it. Existing automations keep their defaults.
+- External jobs can reuse the last saved or associated geometry in memory for up to one hour when printer, file ID and name match. Alternatively select the matching local file, including single-plate `.gcode.3mf` with up to 100 MiB of G-code. Previewing never uploads to the cloud or starts a camera. On HTTP, the camera view recommends HTTPS before starting and still allows a manual connection attempt.
+- Observed transitions fire `anyprinthub_print` with `entity_id` and `type` set to `started`, `paused`, `resumed`, `finished`, `failed` or `cancelled`. Use `anyprinthub.start_printer_diagnostics` to record 15 minutes in memory and `anyprinthub.export_printer_diagnostics` with a response variable to retrieve the sanitized report.
+
 Open **AnyPrintHub** in the HA sidebar. One dashboard is registered automatically across configured accounts. Reload the page if the entry is missing after an update. Navigation moves to the bottom on small screens. The panel follows HA light and dark mode.
 
 - **Overview** shows accessible printers, status, reported temperatures and progress. Kobra 3 and Kobra X product illustrations were generated with AI using the V1 images as references. Color dots and slot details reflect the actual reported materials.

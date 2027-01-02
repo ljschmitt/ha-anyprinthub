@@ -1,6 +1,9 @@
 """Register the bundled card once for this Home Assistant instance."""
 
 import asyncio
+import hashlib
+import json
+from urllib.parse import urlencode
 import sqlite3
 from pathlib import Path
 
@@ -20,6 +23,17 @@ URL = "/anyprinthub-static/anyprinthub-card.js"
 HARDWARE_IMAGE = "/anyprinthub-static/hardware.webp"
 
 
+def _asset_version(path):
+    root = path.parent
+    assets = [*root.iterdir(), *root.joinpath("translations").glob("*.json")]
+    hashes = {asset.relative_to(root).as_posix(): hashlib.sha256(asset.read_bytes()).hexdigest()
+              for asset in assets if asset.suffix in {".js", ".py", ".json", ".yaml", ".webp", ".txt"}
+              and not asset.is_symlink() and asset.is_file()}
+    digest = hashlib.sha256(json.dumps(hashes, sort_keys=True).encode())
+    release = json.loads(path.with_name("manifest.json").read_text(encoding="utf-8"))["version"]
+    return "?" + urlencode({"v": digest.hexdigest()[:16], "release": release})
+
+
 async def register_card(hass):
     shared = hass.data.setdefault(DOMAIN, {})
     async with shared.setdefault("card_lock", asyncio.Lock()):
@@ -33,7 +47,8 @@ async def register_card(hass):
             StaticPathConfig(HARDWARE_IMAGE, str(path.with_name("hardware.webp")), cache_headers=False),
         ])
         hass.http.register_view(UploadView())
-        frontend.add_extra_js_url(hass, URL)
+        shared["assets"] = await hass.async_add_executor_job(_asset_version, path)
+        frontend.add_extra_js_url(hass, URL + shared["assets"])
         websocket_api.async_register_command(hass, websocket_history)
         websocket_api.async_register_command(hass, websocket_camera)
         websocket_api.async_register_command(hass, websocket_files)
@@ -56,10 +71,13 @@ async def register_panel(hass, entry):
                 path = "anyprinthub-dashboard"
             if frontend.async_panel_exists(hass, path):
                 return
+            if "assets" not in shared:
+                shared["assets"] = await hass.async_add_executor_job(
+                    _asset_version, Path(__file__).with_name("anyprinthub-card.js"))
             await panel_custom.async_register_panel(
                 hass, webcomponent_name="anyprinthub-panel", frontend_url_path=path,
                 sidebar_title="AnyPrintHub", sidebar_icon="mdi:printer-3d-nozzle",
-                module_url="/anyprinthub-static/panel.js", require_admin=False,
+                module_url="/anyprinthub-static/panel.js" + shared["assets"], require_admin=False,
             )
             shared["panel"] = hass.data[frontend.DATA_PANELS][path]
         owners.add(entry.entry_id)
@@ -351,7 +369,7 @@ async def websocket_preferences(hass, connection, msg):
 @websocket_api.websocket_command({
     vol.Required("type"): "anyprinthub/assistant",
     vol.Required("entity_id"): cv.entity_id,
-    vol.Required("action"): vol.In(("inspect", "skip", "diagnostics")),
+    vol.Required("action"): vol.In(("inspect", "skip", "diagnostics", "record", "refresh_material")),
     vol.Optional("revision"): vol.Match(r"^[0-9a-f]{32}$"),
     vol.Optional("indices"): vol.All([int], vol.Length(min=1, max=127)),
     vol.Optional("confirmed"): bool,
@@ -370,6 +388,11 @@ async def websocket_assistant(hass, connection, msg):
     try:
         if action == "diagnostics":
             result = rt.export_status(pid)
+        elif action == "record":
+            result = rt.start_recording(pid)
+        elif action == "refresh_material":
+            await rt.refresh_material(pid)
+            result = {"requested": True}
         else:
             if ((action == "skip") != ("revision" in msg) or (action == "skip") != ("indices" in msg)):
                 raise ValueError

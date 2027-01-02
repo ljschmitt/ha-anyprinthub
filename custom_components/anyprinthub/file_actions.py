@@ -186,7 +186,8 @@ async def execute(call, rt, pid, authorized):
                         return None
                     items = [{k: item.get(k) for k in ("name", "folder", "size", "date")}
                              for item in browser.items.values()]
-                    return {"source": source, "path": browser.path, "items": items, "count": len(items)}
+                    return {"source": source, "path": browser.path, "items": items, "count": len(items),
+                            **({"read_only": True} if browser.read_only else {})}
                 matches = [k for k, item in browser.items.items()
                            if not item["folder"] and item["name"] == data["filename"]]
                 if len(matches) != 1:

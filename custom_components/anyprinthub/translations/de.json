@@ -526,6 +526,24 @@
           "description": "Bei jeder Ausführung ohne weiteren Dialog löschen."
         }
       }
+    },
+    "start_printer_diagnostics": {
+      "name": "Diagnose starten",
+      "description": "Zeichnet 15 Minuten lang Zustände und Meldungszähler im Speicher auf.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        }
+      }
+    },
+    "export_printer_diagnostics": {
+      "name": "Diagnose abrufen",
+      "description": "Gibt die bereinigten Diagnosedaten als Antwort zurück.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker"
+        }
+      }
     }
   },
   "exceptions": {
@@ -588,6 +606,9 @@
     },
     "file_unconfirmed": {
       "message": "Vorgang nicht bestätigt. Prüfe Datei, Cloud und Drucker vor einem erneuten Versuch. Keine automatische Wiederholung."
+    },
+    "read_failed": {
+      "message": "Abfrage nicht bestätigt. Bitte kurz warten und die Verbindung prüfen."
     }
   },
   "config": {
@@ -624,7 +645,8 @@
           "query_temperatures": "Temperaturen je nach Druckphase abfragen",
           "query_fans": "Lüfter je nach Druckphase abfragen",
           "query_calibration": "Kalibrierungsstatus abfragen",
-          "query_extruder": "Extruder und Filamentsensor abfragen"
+          "query_extruder": "Extruder und Filamentsensor abfragen",
+          "query_material": "ACE und Halter automatisch abfragen (etwa alle 3 Minuten)"
         }
       }
     },
@@ -681,7 +703,8 @@
           "query_temperatures": "Temperaturen je nach Druckphase abfragen",
           "query_fans": "Lüfter je nach Druckphase abfragen",
           "query_calibration": "Kalibrierungsstatus abfragen",
-          "query_extruder": "Extruder und Filamentsensor abfragen"
+          "query_extruder": "Extruder und Filamentsensor abfragen",
+          "query_material": "ACE und Halter automatisch abfragen (etwa alle 3 Minuten)"
         }
       }
     },
@@ -912,6 +935,15 @@
       },
       "job_z_down_speed": {
         "name": "Absenkgeschwindigkeit"
+      },
+      "file_list_local": {
+        "name": "Dateien · Intern"
+      },
+      "file_list_udisk": {
+        "name": "Dateien · USB"
+      },
+      "file_list_cloud": {
+        "name": "Dateien · Cloud"
       }
     },
     "button": {
@@ -956,6 +988,18 @@
       },
       "refresh_mqtt_connection": {
         "name": "Refresh MQTT connection"
+      },
+      "request_file_list_local": {
+        "name": "Dateiliste aktualisieren · Intern"
+      },
+      "request_file_list_udisk": {
+        "name": "Dateiliste aktualisieren · USB"
+      },
+      "request_file_list_cloud": {
+        "name": "Dateiliste aktualisieren · Cloud"
+      },
+      "request_ace_info": {
+        "name": "ACE und Halter aktualisieren"
       }
     },
     "light": {

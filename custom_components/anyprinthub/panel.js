@@ -1,5 +1,6 @@
 // Home Assistant sidebar. All interactive workflows are owned by the shared card.
-import {add, filamentColor, icon, jobLabels, label, printerArt, printerTitle, sources} from "./anyprinthub-card.js";
+const {add, filamentColor, icon, jobLabels, label, printerArt, printerTitle, sources} =
+  await import("./anyprinthub-card.js" + new URL(import.meta.url).search);
 
 function part(parent,kind,cls,text="") {
   const node=add(parent,kind,text);
@@ -51,6 +52,14 @@ class AnyPrintHubPanel extends HTMLElement {
     if(this.isConnected) this.update();
   }
   connectedCallback() {
+    // HA can set properties before the module finishes loading on direct navigation.
+    for(const key of ["narrow","hass"]) {
+      if(Object.hasOwn(this,key)) {
+        const value=this[key];
+        delete this[key];
+        this[key]=value;
+      }
+    }
     this.key=null;
     this.update();
   }
@@ -110,7 +119,14 @@ class AnyPrintHubPanel extends HTMLElement {
       this.menu.narrow=this.compact;
       const brand=button(bar,"brand","cube","AnyPrintHub",()=>this.go("overview"));
       brand.title=t("Zur Übersicht","Back to overview");
-      const nav=add(bar,"nav");
+      brand.setAttribute("aria-label","AnyPrintHub · "+brand.title);
+      const params=new URL(import.meta.url).searchParams;
+      const version=params.get("release"), build=params.get("v");
+      if(version && build) {
+        const badge=part(bar,"span","version","v"+version+" · "+build.slice(0,6));
+        badge.title=t("Integrationsversion und Paketkennung","Integration version and package build");
+      }
+      const nav=add(shell,"nav");
       nav.setAttribute("aria-label","AnyPrintHub");
       for(const [id,glyph,text] of tabs) {
         const b=button(nav,"tab",glyph,text,()=>this.go(id));
@@ -419,13 +435,17 @@ const styles=`
       --border:#2c3c4d; --accent:#58dece; --wash:#153d40; --well:#223548; --jade:#29bead; --red:#f47787;}
   }
   * {box-sizing:border-box;min-width:0;}
-  .shell {height:100%;position:relative; display:flex; flex-direction:column; background:var(--bg); container-type:inline-size;
+  .shell {height:100%;position:relative; display:flex; flex-direction:column; background:var(--primary-background-color,var(--bg)); container-type:inline-size;
+  }
+  .scroller {
     --primary-text-color:var(--ink); --secondary-text-color:var(--muted); --ha-card-background:var(--surface);
     --card-background-color:var(--surface); --divider-color:var(--border); --secondary-background-color:var(--well);
     --primary-color:var(--accent); --ha-card-border-width:0px; --ha-card-border-radius:16px;}
   .toolbar,.brand,button,nav,.top,.selection,.summary,.badge,.temperatures,.temperatures span,.quick,.colors,
   .between,.between>span,.slot,.outcome,.legendRow,.measures,.bill {display:flex;align-items:center;}
-  .toolbar {flex:none; padding:0 20px 0 8px; min-height:64px; gap:10px; background:var(--surface);border-bottom:1px solid var(--border);}
+  .toolbar {flex:none;padding:0 12px;min-height:var(--header-height,56px);gap:20px;
+    background:var(--app-header-background-color,var(--surface));color:var(--app-header-text-color,var(--ink));
+    border-bottom:1px solid var(--divider-color,var(--border));}
   ha-menu-button {flex:none;}
   button,select {font:inherit;color:inherit;cursor:pointer;background:none;border:0;padding:0;min-height:44px;
     border-radius:11px;gap:8px;justify-content:center;text-align:left;}
@@ -433,11 +453,14 @@ const styles=`
   button:focus-visible,select:focus-visible {outline:3px solid var(--jade);outline-offset:-3px;}
   svg {width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none;}
   svg.machine {stroke:none;}
-  .brand {font-size:19px;letter-spacing:-.6px;font-weight:720;flex:none;}
-  .brand svg {width:32px;height:32px;padding:5px;border-radius:10px;background:#087d76;color:white;}
-  nav {gap:4px;margin-left:auto;}
-  .tab {font-weight:550;font-size:14px;color:var(--muted);padding:0 13px;}
-  .tab[aria-current],.measures button[aria-pressed=true] {background:var(--wash); color:var(--accent);}
+  .version {margin-inline-start:auto;text-align:end;font-size:12px;opacity:.82;line-height:1.35;}
+  .brand {flex:none;font-size:20px;font-weight:var(--ha-font-weight-medium,500);}
+  .brand svg {width:30px;height:30px;padding:5px;border-radius:9px;background:#087d76;color:white;}
+  nav {flex:none;padding-inline:12px;border-bottom:1px solid var(--divider-color,var(--border));}
+  .tab {font-weight:500;font-size:14px;color:var(--secondary-text-color,var(--muted));padding:0 14px;border-radius:0;}
+  .tab:hover {background:color-mix(in srgb,currentColor 7%,transparent);}
+  .tab[aria-current] {color:var(--primary-color,var(--accent));box-shadow:inset 0 -3px currentColor;}
+  .measures button[aria-pressed=true] {background:var(--wash); color:var(--accent);}
   .scroller {flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;}
   main {max-width:1220px;margin:auto;padding:clamp(16px,3.8cqw,42px);}
   .top,.between {justify-content:space-between;gap:12px;}
@@ -556,14 +579,17 @@ const styles=`
     .files aside,.reel aside {display:none;}
     .frame svg {max-height:176px;}
   }
+  @container(max-width:440px) {
+    .toolbar:has(.version) {gap:6px;padding-inline-end:8px;}
+    .brand {font-size:16px;gap:6px;}
+    .brand svg {width:26px;height:26px;padding:4px;}
+    .version {font-size:11px;overflow-wrap:anywhere;}
+  }
   @container(max-width:745px) {
-    .toolbar {min-height:54px;padding-left:4px;}
-    .brand {font-size:18px;}
-    .brand svg {width:28px;height:28px;}
-    nav {position:absolute;bottom:0;inset-inline:0;z-index:3;gap:0;padding:3px 2px max(3px,env(safe-area-inset-bottom));
-      background:var(--surface);border-top:1px solid var(--border);}
-    .tab {flex:1;flex-direction:column;gap:3px;font-size:12px;min-height:54px;padding:4px 0;}
-    .scroller {margin-bottom:calc(60px + env(safe-area-inset-bottom));}
+    .toolbar {padding-left:4px;gap:12px;}
+    nav {padding-inline:0;}
+    .tab {flex:1;flex-direction:column;gap:2px;font-size:clamp(10px,3.2cqw,12px);min-height:49px;padding:4px 0;}
+    main {padding-bottom:calc(16px + env(safe-area-inset-bottom));}
     .top {margin-bottom:15px;}
     .selection:has(select),.selection select {width:100%;max-width:100%;}
     .content {gap:14px;}

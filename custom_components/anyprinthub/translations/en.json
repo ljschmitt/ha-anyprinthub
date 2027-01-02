@@ -526,6 +526,24 @@
           "description": "Delete on every run without another prompt."
         }
       }
+    },
+    "start_printer_diagnostics": {
+      "name": "Start diagnostics",
+      "description": "Records status changes and message counts in memory for 15 minutes.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        }
+      }
+    },
+    "export_printer_diagnostics": {
+      "name": "Export diagnostics",
+      "description": "Returns sanitized diagnostics in the action response.",
+      "fields": {
+        "device_id": {
+          "name": "Printer"
+        }
+      }
     }
   },
   "exceptions": {
@@ -588,6 +606,9 @@
     },
     "file_unconfirmed": {
       "message": "Operation not confirmed. Check the file, cloud and printer before trying again. There is no automatic retry."
+    },
+    "read_failed": {
+      "message": "Request unconfirmed. Wait a moment and check the connection."
     }
   },
   "config": {
@@ -624,7 +645,8 @@
           "query_temperatures": "Query temperatures based on print activity",
           "query_fans": "Query fans based on print activity",
           "query_calibration": "Query calibration status",
-          "query_extruder": "Query extruder and filament sensor"
+          "query_extruder": "Query extruder and filament sensor",
+          "query_material": "Query ACE and spool holder automatically (about every 3 minutes)"
         }
       }
     },
@@ -681,7 +703,8 @@
           "query_temperatures": "Query temperatures based on print activity",
           "query_fans": "Query fans based on print activity",
           "query_calibration": "Query calibration status",
-          "query_extruder": "Query extruder and filament sensor"
+          "query_extruder": "Query extruder and filament sensor",
+          "query_material": "Query ACE and spool holder automatically (about every 3 minutes)"
         }
       }
     },
@@ -912,6 +935,15 @@
       },
       "job_z_down_speed": {
         "name": "Retract speed"
+      },
+      "file_list_local": {
+        "name": "Files · Internal"
+      },
+      "file_list_udisk": {
+        "name": "Files · USB"
+      },
+      "file_list_cloud": {
+        "name": "Files · Cloud"
       }
     },
     "button": {
@@ -956,6 +988,18 @@
       },
       "refresh_mqtt_connection": {
         "name": "Refresh MQTT connection"
+      },
+      "request_file_list_local": {
+        "name": "Refresh files · Internal"
+      },
+      "request_file_list_udisk": {
+        "name": "Refresh files · USB"
+      },
+      "request_file_list_cloud": {
+        "name": "Refresh files · Cloud"
+      },
+      "request_ace_info": {
+        "name": "Refresh ACE and holder"
       }
     },
     "light": {

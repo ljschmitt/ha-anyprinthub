@@ -111,6 +111,12 @@ def register(hass):
             if user is None:
                 raise Unauthorized(context=call.context)
         runtime, pid, authorized = _target(hass, call.data["device_id"], user)
+        if call.service in ("start_printer_diagnostics", "export_printer_diagnostics"):
+            if user is not None and not user.is_admin:
+                raise Unauthorized(context=call.context)
+            report = (runtime.start_recording(pid) if call.service == "start_printer_diagnostics"
+                      else runtime.export_status(pid))
+            return report if call.return_response else None
         if call.service in file_actions.ACTIONS:
             if user is not None and not user.is_admin:
                 raise Unauthorized(context=call.context)
@@ -152,6 +158,9 @@ def register(hass):
         return None
 
     device = {vol.Required("device_id"): vol.All(str, vol.Length(min=1))}
+    for name in ("start_printer_diagnostics", "export_printer_diagnostics"):
+        hass.services.async_register(DOMAIN, name, handle, schema=vol.Schema(device),
+                                     supports_response=SupportsResponse.OPTIONAL)
     for name in file_actions.ACTIONS:
         hass.services.async_register(DOMAIN, name, handle, schema=file_actions.schema(name, device),
                                      supports_response=SupportsResponse.OPTIONAL)

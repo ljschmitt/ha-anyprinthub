@@ -419,6 +419,11 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
     def test_profile_wire_format_and_bounds(self):
         from custom_components.anyprinthub import materials
         data = {"colors": [[0, 0, 0, 0]], "icon": 0, "brand": "generic", "material": "PETG"}
+        glow = dict(material="PLA Glow", brand="anycubic", icon=3,
+                    colors=[[255, 255, 255, 255], [20, 240, 40, 255]])
+        self.assertEqual(materials.selection(0, 1, glow)["multi_color_box"][0]["slots"][0]["icon_type"], 3)
+        with self.assertRaises(ValueError):
+            materials.selection(0, 1, dict(glow, colors=glow["colors"] * 2))
         order = materials.selection(-1, 4, data)["multi_color_box"][0]
         self.assertEqual(order["id"], -1)
         self.assertEqual(order["slots"][0]["index"], 3)
@@ -705,10 +710,10 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
     async def test_workbench_status_orders_only_and_cloud_routes(self):
         from custom_components.anyprinthub import workbench as wb
         self.api.token = "session"
-        self.http.request.side_effect = [response({"code": 1}) for _ in wb.QUERIES] + [
+        self.http.request.side_effect = [response({"code": 1}) for _ in range(len(wb.QUERIES) + 1)] + [
             response({"code": 1, "data": {}}) for _ in range(4)]
         for key, order in (("temperatures", 1222), ("fans", 1241), ("accessories", 1231),
-                           ("extruder", 1262), ("calibration", 1260)):
+                           ("extruder", 1262), ("calibration", 1260), ("external", 1230), ("material", 1206)):
             await self.api.query_status("5", key)
             expected = {"order_id": order, "printer_id": 5}
             if key == "calibration":
@@ -721,7 +726,7 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
         await self.api.profile_choices("5")
         await self.api.task_detail({"id": 7, "taskid": 9, "printer_id": "5"})
         await self.api.reasons("de")
-        for call, path, args in zip(self.http.request.call_args_list[5:],
+        for call, path, args in zip(self.http.request.call_args_list[len(wb.QUERIES)+1:],
                                     (wb.HOME, wb.OPTIONS, wb.DETAIL, wb.REASONS),
                                     ({"printer_id": "5"}, {"print_id": "5"}, {"task_id": "9"}, None), strict=True):
             self.assertEqual(call.args[0], "GET")

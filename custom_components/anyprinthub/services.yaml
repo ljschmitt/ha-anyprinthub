@@ -201,3 +201,10 @@ delete_file_cloud:
         text:
     filename: *filename
     confirmed: *confirmation
+
+start_printer_diagnostics:
+  fields:
+    device_id: *printer
+export_printer_diagnostics:
+  fields:
+    device_id: *printer

@@ -10,6 +10,7 @@ import time
 from . import archive, files, materials
 from .cloud import CloudError
 from .image import load_picture
+from .models import KOBRA_X
 from .transfer import Transfer
 from .telemetry import ACTIVE, PREPARATION
 
@@ -33,6 +34,7 @@ class Browser:
     space: dict = field(default_factory=dict)
     retain_upload: bool = False
     strict: bool = False
+    read_only: bool = False
     deletion: tuple | None = None
     selected: tuple | None = None
     review: tuple | None = None
@@ -44,7 +46,7 @@ class Browser:
                 self.items[token()] = row
 
     def listing(self):
-        return dict(path=self.path, space=self.space, more=self.more,
+        return dict(path=self.path, space=self.space, more=self.more, read_only=self.read_only,
                     items=[dict(key=k, **public(v)) for k, v in self.items.items()])
 
 
@@ -59,6 +61,10 @@ class FileManager:
         self.cooldown = {}
         self.objects = {}
         self.upcoming = {}
+        self.saved_preview = {}
+        self.counts = {}
+        self.directory_state = {}
+        self.last_refresh = {}
         self.images = asyncio.Semaphore(3)
         self.timer = None
 
@@ -77,6 +83,7 @@ class FileManager:
         self.browsers.clear()
         self.objects.clear()
         self.upcoming.clear()
+        self.saved_preview.clear()
         if self.timer:
             self.timer.cancel()
 
@@ -95,8 +102,45 @@ class FileManager:
             return
         expected, path, queue = self.pending[pid]
         source, actual, msgid, items = report
-        if source == expected and actual in (path, None) and not queue.full():
-            queue.put_nowait((msgid, items))
+        if source != expected:
+            self.directory_state[pid, expected] = "source_mismatch"
+            return
+        if isinstance(actual, str):
+            actual = actual.replace("\\", "/")
+            actual = "/" + actual.strip("/")
+        if actual not in (path, None):
+            self.directory_state[pid, expected] = "path_mismatch"
+            return
+        if not queue.full():
+            queue.put_nowait((msgid, items, actual))
+
+    def remember_count(self, pid, browser):
+        if browser.path != "/":
+            return
+        self.counts[pid, browser.source] = {
+            "files": sum(not item["folder"] for item in browser.items.values()),
+            "folders": sum(item["folder"] for item in browser.items.values()),
+            "more": browser.more, "updated": int(time.time()),
+        }
+        self.rt._notify()
+
+    async def refresh_root(self, pid, source):
+        now = time.monotonic()
+        if self.last_refresh.get((pid, source), -60) + 15 > now or not self.ready_source(pid, source):
+            raise ValueError
+        self.last_refresh[pid, source] = now
+        browser = Browser(source, dict(self.rt._routes[pid]))
+        if source == "cloud":
+            await self.page(pid, browser)
+        else:
+            await self.directory(pid, browser, lambda: self.ready_source(pid, source))
+
+    def ready_source(self, pid, source):
+        rt = self.rt
+        if source == "cloud":
+            return not rt._closed and rt.cloud_status == "connected" and bool(rt._routes.get(pid))
+        return (self.ready(pid, True) and (source != "usb" or
+                getattr(rt.current(pid).get("peripheral_usb"), "value", None) != "off"))
 
     def ready(self, pid, directory=False):
         rt = self.rt
@@ -122,23 +166,53 @@ class FileManager:
     async def directory(self, pid, browser, authorize, internal=False):
         rt = self.rt
         source, path = browser.source, browser.path
-        if (pid in self.pending or (rt._lock.locked() and not internal) or not self.ready(pid, True) or not authorize()
+        if not internal and rt._lock.locked():
+            # A background poll can overlap a manual folder request.
+            async with asyncio.timeout(6):
+                async with rt._lock:
+                    pass
+        if (pid in self.pending or not self.ready(pid, True) or not authorize()
+                or rt._routes.get(pid) != browser.route
                 or source == "usb" and getattr(rt.current(pid).get("peripheral_usb"), "value", None) == "off"):
             raise ValueError
         queue = asyncio.Queue(4)
         self.pending[pid] = source, path, queue
+        self.directory_state[pid, source] = "no_reply"
         try:
             expected = await rt.api.file_order(files.directory_order(pid, source, path))
+            fallback = None
             async with asyncio.timeout(12):
                 while True:
-                    response = await queue.get()
-                    if not response or not self.ready(pid, True) or rt._routes.get(pid) != browser.route:
+                    try:
+                        response = await asyncio.wait_for(queue.get(), 1 if fallback else None)
+                    except TimeoutError:
+                        if not fallback:
+                            raise
+                        items, state = fallback
+                        browser.read_only = True
+                        break
+                    if not response:
                         raise ValueError
-                    msgid, items = response
-                    if (not browser.strict and msgid is None) or (msgid is not None and str(msgid) == expected):
-                        browser.add(items)
-                        browser.more = False
-                        return
+                    msgid, items, actual = response
+                    missing = msgid is None or (type(msgid) in (str, int) and str(msgid) in ("", "0"))
+                    if not missing and str(msgid) == expected:
+                        state = "matched"
+                        break
+                    self.directory_state[pid, source] = "id_mismatch"
+                    # Kobra X may generate its own message ID. Prefer an exact reply.
+                    # Never use an ambiguous response for a print or delete operation.
+                    if (not browser.strict and (actual == path or actual is None and path == "/")
+                            and (missing or rt.profile(pid).model.number == KOBRA_X)):
+                        if fallback and fallback[0] != items:
+                            self.directory_state[pid, source] = "ambiguous"
+                            raise ValueError
+                        fallback = items, "no_id" if missing else "read_only"
+            if not self.ready(pid, True) or rt._routes.get(pid) != browser.route or not authorize():
+                raise ValueError
+            self.directory_state[pid, source] = state
+            browser.add(items)
+            browser.more = False
+            self.remember_count(pid, browser)
         finally:
             self.pending.pop(pid, None)
 
@@ -156,6 +230,7 @@ class FileManager:
                 seen.add(item["_id"])
         browser.page = page
         browser.more = len(rows) == files.LIMIT and page < 100
+        self.remember_count(pid, browser)
         if page == 1:
             try:
                 browser.space = await self.rt.api.space()
@@ -245,6 +320,12 @@ class FileManager:
             self.objects.pop(pid, None)
         elif self.objects.get(pid, {}).get("context") != context:
             self.objects[pid] = {"context": context, "key": token(), "data": None}
+        saved = self.saved_preview.get(pid)
+        if saved and (saved["expires"] < time.monotonic() or saved["route"] != route):
+            self.saved_preview.pop(pid, None)
+        elif (saved and active and context[2] == saved["name"] and not self.objects[pid]["data"]
+              and str(job.get("file_id")) == str(saved["file"])):
+            self.objects[pid].update(data=saved["data"], animation=saved["animation"])
         pending = self.upcoming.get(pid)
         if pending and (pending["expires"] < time.monotonic() or pending["route"] != route):
             self.upcoming.pop(pid, None)
@@ -285,9 +366,16 @@ class FileManager:
             browser = self.browsers.get(identity)
             if not browser or browser.source != "upload" or tx.key not in browser.items:
                 raise ValueError
-            await tx.send(False)
+            file_id = await tx.send(False)
+            item = browser.items[tx.key]
+            if files.identifier(file_id) and item.get("_paths"):
+                self.saved_preview[pid] = dict(route=browser.route, file=file_id, name=item["name"],
+                                               data=item["_paths"], animation=item.get("_animation"),
+                                               expires=time.monotonic() + 3600)
             return {"saved": True}
         try:
+            if tx.name.lower().endswith(".gcode.3mf") and not msg.get("preview_job"):
+                raise ValueError
             item = await tx.inspect(rt.profile(pid).model)
         except (ValueError, OSError):
             await tx.close()
@@ -300,6 +388,11 @@ class FileManager:
                     raise ValueError
                 view["data"] = item["_paths"]
                 view["animation"] = item.get("_animation")
+                file_id = files.identifier(rt.jobs[pid].get("file_id"))
+                if file_id:
+                    self.saved_preview[pid] = dict(route=view["context"][0], file=file_id, name=item["name"],
+                                                   data=view["data"], animation=view["animation"],
+                                                   expires=time.monotonic() + 3600)
                 return {"paths": view["data"], "animation": view["animation"]}
             finally:
                 await tx.close()
@@ -351,7 +444,7 @@ class FileManager:
             return (b and b.expires > time.monotonic() and self.browsers.get(identity) is b
                     and rt._routes.get(pid) == b.route and authorize())
 
-        if not valid():
+        if not valid() or b.read_only:
             raise ValueError
         if action == "more" and b.source == "cloud":
             await self.page(pid, b)

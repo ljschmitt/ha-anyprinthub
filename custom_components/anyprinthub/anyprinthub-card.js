@@ -134,10 +134,11 @@ const hardwareNames = {
   fan_speed_pct:["Bauteillüfter","Part fan"],aux_fan_speed_pct:["Zusatzlüfter","Auxiliary fan"],
   box_fan_level:["Gehäuselüfter","Chamber fan"],print_speed_mode:["Geschwindigkeit","Speed"]
 };
-const threadPaint=colors=>{
+const threadPaint=(colors,kind=1)=>{
   if(colors[0][3]===0) return "repeating-conic-gradient(#c6cbd3 0 25%, #f8fafc 0 50%) 0 0/14px 14px";
   const rgb=colors.map(c=>"rgb("+c.slice(0,3).join(",")+")");
-  return rgb.length===1?rgb[0]:"linear-gradient(120deg,"+rgb.join(",")+")";
+  if(kind===3 && rgb.length===2)return "linear-gradient(90deg,"+rgb[0]+" 50%,"+rgb[1]+" 50%)";
+  return rgb.length===1?rgb[0]:"linear-gradient("+(kind===2?"90deg":"0deg")+","+rgb.join(",")+")";
 };
 const plates = {textured_pei_plate:["Strukturierte PEI-Platte","Textured PEI plate"],
   smooth_transfer_plate:["Glatte Transferplatte","Smooth transfer plate"],
@@ -1207,20 +1208,20 @@ class AnyPrintHubCard extends HTMLElement {
     const hex=rgb=>"#"+rgb.slice(0,3).map(n=>n.toString(16).padStart(2,"0")).join("");
     const fmt=n=>n.toLocaleString(this.source.language,{maximumFractionDigits:2});
     const money=n=>n.toLocaleString(this.source.language,{style:"currency",currency:"EUR"});
-    const kinds={solid:tr("Einfarbig","Solid"),gradient:tr("Farbverlauf","Gradient"),clear:tr("Transparent","Transparent")};
-    const active=v.icon===1||v.icon===2?"gradient":v.colors[0][3]===0?"clear":"solid";
+    const kinds={solid:tr("Einfarbig","Solid"),gradient:tr("Farbverlauf","Gradient"),glow:tr("Nachleuchtend","Glow in the dark"),clear:tr("Transparent","Transparent")};
+    const active=v.icon===3?"glow":v.icon===1||v.icon===2?"gradient":v.colors[0][3]===0?"clear":"solid";
     let brand=v.brand || "anycubic",material=v.material,kind=active,orientation=v.icon===2?2:1;
     let colors=v.colors.map(hex);
     const profile=()=>({
-      material,brand,icon:kind==="gradient"?orientation:0,
-      colors:colors.slice(0,kind==="gradient"?4:1).map(c=>[...c.slice(1).match(/../g).map(x=>parseInt(x,16)),kind==="clear"?0:255])
+      material,brand,icon:kind==="gradient"?orientation:kind==="glow"?3:0,
+      colors:colors.slice(0,kind==="gradient"?4:kind==="glow"?2:1).map(c=>[...c.slice(1).match(/../g).map(x=>parseInt(x,16)),kind==="clear"?0:255])
     });
     const check=()=>{
       const data=profile();
       body.replaceChildren();
       add(body,"h3",tr("Änderung prüfen","Review change"));
       add(body,"p",name+" · "+v.material+" → "+(brand==="generic"?"Generic":"Anycubic")+" "+material);
-      const swatch=add(body,"div");swatch.className="threadPreview";swatch.style.background=threadPaint(data.colors);
+      const swatch=add(body,"div");swatch.className="threadPreview";swatch.style.background=threadPaint(data.colors,data.icon);
       add(body,"strong",kinds[kind]+" · "+data.colors.map(hex).join(" → ").toUpperCase());
       add(body,"p",tr("Speichert nur die Materialdaten am Drucker. Bitte danach die lokale Rollenzuordnung prüfen.",
         "Updates material details on the printer. Check the local spool assignment afterwards."));
@@ -1244,7 +1245,7 @@ class AnyPrintHubCard extends HTMLElement {
       const info=add(preview,"div");
       const caption=add(info,"strong",v.material);
       const hint=add(info,"small",kinds[active]);
-      const paint=()=>coil.style.setProperty("--filament",threadPaint(profile().colors));
+      const paint=()=>coil.style.setProperty("--filament",threadPaint(profile().colors,profile().icon));
       paint();
       if(roll){
         const facts=add(body,"div");facts.className="rollFacts";
@@ -1286,12 +1287,16 @@ class AnyPrintHubCard extends HTMLElement {
       dropdown(tr("Farbe","Color"),Object.entries(kinds),kind,x=>{
         kind=x;
         if(kind==="clear") colors=["#ffffff"];
-        if(kind==="gradient" && colors.length===1) colors.push(colors[0]==="#ffffff"?"#347add":"#ffffff");
+        if((kind==="gradient" || kind==="glow") && colors.length===1) colors.push(colors[0]==="#ffffff"?"#347add":"#ffffff");
         render();
       });
+      if(kind==="gradient") dropdown(tr("Richtung","Direction"),
+        [["1",tr("Von unten nach oben","Bottom to top")],["2",tr("Von links nach rechts","Left to right")]],
+        String(orientation),x=>{orientation=Number(x);update();});
       const palette=add(body,"div");palette.className="tintList";
-      colors.slice(0,kind==="gradient"?4:1).forEach((value,i)=>{
+      colors.slice(0,kind==="gradient"?4:kind==="glow"?2:1).forEach((value,i)=>{
         const line=add(palette,"label");
+        if(kind==="glow")add(line,"span",i?tr("Nacht","Night"):tr("Tag","Day"));
         const sample=add(line,"input");sample.type="color";sample.value=value;
         sample.setAttribute("aria-label",tr("Farbe ","Color ")+(i+1));
         const code=add(line,"input");code.type="text";code.value=value.toUpperCase();code.maxLength=7;
@@ -1898,6 +1903,7 @@ class AnyPrintHubCard extends HTMLElement {
           tr("Daten nicht verfügbar oder geändert. Lade die Dateiliste neu.","Unavailable or changed data. Reload the file list.");
         if (source==="upload") {button(body,tr("Zur Cloud","Back to cloud"),backCloud,"cloud");return;}
         if (action!=="start" && error?.code!=="unauthorized") {
+          if(action==="directory") button(body,tr("Ordner erneut anfordern","Retry directory"),()=>run(action,data,done),"refill");
           if(action==="cloud") { listing={items:[],path:"/"}; tabs(); }
           else button(body,tr("Zur Cloud","Back to cloud"),cloud,"cloud");
         }
@@ -1922,7 +1928,7 @@ class AnyPrintHubCard extends HTMLElement {
       const box=add(parent,"span");
       box.className=small?"fileIcon":"fileHero";
       box.append(icon(item.folder?"files":"cube"));
-      if (item.folder) return;
+      if (item.folder || listing?.read_only) return;
       try {
         const key=item.key+small;
         if (!cache.has(key)) cache.set(key,request("preview",{key:item.key,small}));
@@ -2160,6 +2166,9 @@ class AnyPrintHubCard extends HTMLElement {
         bar.max=space.total_bytes; bar.value=space.used_bytes;
       } else if (source!=="cloud") {
         add(body,"p",path);
+        if(listing.read_only) add(body,"p",tr(
+          "Nur Lesen · Der Drucker meldet eine andere Auftragskennung. Druckstart und Löschen sind gesperrt.",
+          "Read only · The printer returned a different request ID. Printing and deletion are locked."));
         if(path!=="/") button(body,"↑ "+tr("Eine Ebene höher","Up one level"),()=>folder(source,"parent",path.slice(0,path.lastIndexOf("/"))||"/"));
       }
       const tools=add(body,"div"); tools.className="fileTools";
@@ -2187,11 +2196,12 @@ class AnyPrintHubCard extends HTMLElement {
           for(const item of visible.slice(shown,shown+20)) {
             const b=button(rows,"",()=>item.folder?folder(source,item.key,path.replace(/\/$/,"")+"/"+item.name):
               run("detail",{key:item.key},detail=>prepare(item,detail)),null,"fileRow");
+            if(listing.read_only && !item.folder)b.disabled=true;
             picture(b,item,true);
             const text=add(b,"span");
             add(text,"b",item.name);
             add(text,"small",join([item.folder?tr("Ordner","Folder"):format(item.size),date(item.date)]));
-            b.append(icon("arrow"));
+            if(!b.disabled)b.append(icon("arrow"));
           }
           shown+=20;
           if(shown<visible.length) button(rows,tr("Mehr anzeigen","Show more"),batch,null,"batch");
@@ -2241,6 +2251,7 @@ class AnyPrintHubCard extends HTMLElement {
     };
     const prepare = (item,detail,chosen=[],options={}) => {
       reset();
+      if(detail.options.includes("auto_leveling")) options.auto_leveling ??= true;
       this.modal.querySelector("header strong").textContent=tr("Dateien","Files");
       const localUpload=source==="upload";
       button(body,"‹ "+tr("Dateien","Files"),localUpload?backCloud:list);
@@ -2352,7 +2363,7 @@ class AnyPrintHubCard extends HTMLElement {
         meta.append(icon("cube"));
         const info=add(meta,"div");
         add(info,"b",result.name);
-        const printer=this.source.states[entity_id]?.attributes?.friendly_name;
+        const printer=printerTitle(this.source.states[entity_id]?.attributes || {});
         add(info,"small",join([result.model,printer!==result.model && printer,
           localUpload?tr("Temporärer Cloud-Upload","Temporary cloud upload"):names[result.source],
           ["local","usb"].includes(result.source) && result.path]));
@@ -2516,8 +2527,12 @@ class AnyPrintHubCard extends HTMLElement {
     const poster = async () => {
       cleanup();
       const state = this.source.states[entity_id];
-      status.textContent = (option.detected ? tr("Kamera erkannt.","Camera detected.") :
-        tr("Kamerastatus unbekannt.","Camera status unknown.")) + " " +
+      const notice = window.isSecureContext === false
+        ? tr("Der Browser kann das Livebild über HTTP blockieren. Öffne HA möglichst über HTTPS, z. B. über Nabu Casa.",
+             "Your browser may block live video over HTTP. Use HTTPS if possible, e.g. via Nabu Casa.")
+        : option.detected ? tr("Kamera erkannt.","Camera detected.") :
+          tr("Kamerastatus unbekannt.","Camera status unknown.");
+      status.textContent = notice + " " +
         tr("Start öffnet die Kamera am Drucker über die Cloud.","Start opens the printer camera via the cloud.");
       const active = (option.job || state.attributes.job_state || state.attributes.work_state==="busy") &&
         !["finished","cancelled","failed"].includes(state.attributes.job_state);
@@ -2538,7 +2553,8 @@ class AnyPrintHubCard extends HTMLElement {
         cache = result;
         const colors=result.animation?.mapped?tr("Slotfarben","Slot colors"):
           Object.keys(result.animation?.colors||{}).length?tr("Dateifarben","File colors"):tr("Standardfarbe","Default color");
-        status.textContent=colors+" · "+tr("Ziehen zum Drehen. Düsenposition simuliert.","Drag to rotate. Nozzle position simulated.");
+        if(!start.classList.contains("refill"))
+          status.textContent=colors+" · "+tr("Ziehen zum Drehen. Düsenposition simuliert.","Drag to rotate. Nozzle position simulated.");
       };
       try {
         const result = cache || await request("object",{key:option.job});
@@ -2550,14 +2566,14 @@ class AnyPrintHubCard extends HTMLElement {
       pick.append(tr("3D aus lokaler Datei","3D from local file"));
       const file = document.createElement("input");
       file.type="file";
-      file.accept=".gcode,.gcode.gz";
+      file.accept=".gcode,.gcode.gz,.gcode.3mf";
       file.onchange = async () => {
         const source = file.files?.[0];
         if (!source || task.signal.aborted) return;
         file.value = "";
-        if (!source.size || source.size>104857600 || !/\.gcode(?:\.gz)?$/i.test(source.name) ||
+        if (!source.size || source.size>104857600 || !/\.gcode(?:\.gz|\.3mf)?$/i.test(source.name) ||
             (state.attributes.job_name && state.attributes.job_name!==source.name)) {
-          status.textContent = tr("Bitte wähle den gleichnamigen G-Code bis 100 MiB.","Select the matching G-code file up to 100 MiB.");
+          status.textContent = tr("Gleichnamigen G-Code oder G-Code-3MF mit einer Platte wählen (max. 100 MiB).","Choose matching G-code or single-plate G-code 3MF (up to 100 MiB).");
           return;
         }
         let key;
@@ -2581,6 +2597,7 @@ class AnyPrintHubCard extends HTMLElement {
     };
     const action = (text,key) => {
       start.hidden = false;
+      start.classList.toggle("refill",key==="refill");
       if (key !== "stop") start.onclick = () => void begin();
       start.disabled = false;
       start.title = text;
@@ -2598,21 +2615,37 @@ class AnyPrintHubCard extends HTMLElement {
       start.disabled = true;
       start.hidden = true;
       modal.querySelector(this.workspace ? "button.expand" : "button.close").focus();
-      let preparing = true;
-      const fail = () => {
+      let step="module";
+      const cameraError={
+        insecure:tr("Der Browser blockiert die Videoverbindung. Öffne HA über HTTPS, z. B. über Nabu Casa.",
+          "The browser blocked the video connection. Open HA over HTTPS, e.g. via Nabu Casa."),
+        module:tr("Videomodul nicht bereit. Prüfe WebRTC und lade die Seite neu.",
+          "Video module unavailable. Check WebRTC and reload the page."),
+        cloud:tr("Anycubic konnte die Kamerasitzung nicht bereitstellen.","Anycubic could not provide a camera session."),
+        join:tr("Der Browser konnte dem Videokanal nicht beitreten.","The browser could not join the video channel."),
+        publisher:tr("Videokanal verbunden, aber keine Videospur des Druckers empfangen.",
+          "Connected to the channel but no printer video track arrived."),
+        subscribe:tr("Die Videospur des Druckers konnte nicht abonniert werden.","Could not subscribe to the printer video track."),
+        frames:tr("Videospur verbunden, aber kein Bild empfangen. Prüfe WebRTC und Netzwerk.",
+          "Video track connected but no frames received. Check WebRTC and your network."),
+        playback:tr("Der Browser konnte das Video nicht wiedergeben.","The browser could not play the video."),
+        session:tr("Die Videositzung ist ungültig oder abgelaufen.","Video session invalid or expired."),
+        disconnected:tr("Verbindung zum Videokanal verloren.","Video channel disconnected."),
+        left:tr("Die Kamera hat den Videokanal verlassen.","The camera left the video channel.")
+      };
+      const fail = reason => {
         if (signal.aborted) return;
         stop();
         poster();
-        status.textContent = preparing ?
-          tr("Videomodul nicht bereit. Prüfe WebRTC und lade die Seite neu.",
-            "Video module unavailable. Check WebRTC and reload the page.") :
-          this.source.states[entity_id]?.attributes.device_profile?.camera===false ?
+        const code=typeof reason==="string" && Object.hasOwn(cameraError,reason)?reason:step;
+        const attrs=this.source.states[entity_id]?.attributes;
+        status.textContent = attrs?.device_profile?.camera===false ?
           tr("Kamera getrennt. Prüfe den Anschluss am Drucker.","Camera disconnected. Check the printer connection.") :
-          this.source.states[entity_id]?.attributes.cloud_status!=="connected" ?
+          attrs?.cloud_status && attrs.cloud_status!=="connected" ?
           tr("Cloud getrennt. Prüfe die Verbindung.","Cloud disconnected. Check the connection.") :
-          location.protocol==="http:" && !window.isSecureContext ?
-          tr("Kein Livebild. Versuche HA über HTTPS und prüfe WebRTC.","No live view. Try HA via HTTPS and check WebRTC.") :
-          tr("Kein Livebild. Prüfe Kamera und Verbindung.","No video. Check the camera and connection.");
+          cameraError[code];
+        if(!window.isSecureContext && ["module","join","playback"].includes(code))
+          status.textContent+=tr(" Versuche HA über HTTPS."," Try HA over HTTPS.");
         action(tr("Erneut verbinden","Reconnect"),"refill");
       };
       const wait = (text,ms) => {
@@ -2624,6 +2657,7 @@ class AnyPrintHubCard extends HTMLElement {
       };
       const playing = () => {
         if (signal.aborted) return;
+        step="frames";
         clearTimeout(timer);
         stage.dataset.state = "live";
         shots.hidden=false;
@@ -2641,11 +2675,11 @@ class AnyPrintHubCard extends HTMLElement {
       };
       wait(tr("Videomodul wird geladen …","Loading video module …"),20000);
       try {
-        const {connect,prepareViewer} = await import("/anyprinthub-static/viewer.js");
+        const {connect,prepareViewer} = await import("/anyprinthub-static/viewer.js" + new URL(import.meta.url).search);
         if (signal.aborted) return;
         await prepareViewer(option.legacy);
         if (signal.aborted || document.hidden || !canUse(this.source.states[entity_id])) return;
-        preparing = false;
+        step="cloud";
         wait(tr("Kamera wird geöffnet …","Opening camera …"),44000);
         // Only camera_busy guarantees that HA has sent no order. Never replay a failed start.
         const deadline = performance.now() + 5000;
@@ -2682,8 +2716,25 @@ class AnyPrintHubCard extends HTMLElement {
         video = document.createElement("video");
         video.muted = video.autoplay = video.playsInline = true;
         video.onplaying = playing;
-        video.onerror = fail;
+        video.onerror = () => fail("playback");
+        const playHere=async()=>{
+          if(signal.aborted || !video?.srcObject || !video.paused) return;
+          const stream=video.srcObject;
+          try { await video.play(); }
+          catch(error) {
+            if(signal.aborted || stream!==video?.srcObject || error.name==="AbortError") return;
+            if(error.name!=="NotAllowedError") {fail("playback");return;}
+            clearTimeout(timer);
+            caption.textContent=tr("Video bereit","Video ready");
+            status.textContent=tr("Der Browser wartet auf deine Freigabe zur Wiedergabe.","The browser needs your permission to play.");
+            action(tr("Video abspielen","Play video"),"play");
+            start.onclick=()=>{wait(tr("Video startet …","Starting video …"),15000);void playHere();};
+            timer=setTimeout(()=>fail("playback"),60000);
+          }
+        };
+        video.onloadedmetadata=playHere;
         stage.replaceChildren(video,caption);
+        step="join";
         wait(tr("Warte auf das erste Bild …","Waiting for video …"),30000);
         const recover = active => {
           if (signal.aborted) return;
@@ -2692,8 +2743,12 @@ class AnyPrintHubCard extends HTMLElement {
           } else if (video.readyState >= 2 && !video.paused) playing();
         };
         video.onwaiting = () => recover(true);
-        await connect(session,video,signal,fail,recover);
-      } catch { fail(); }
+        await connect(session,video,signal,fail,recover,next=>{
+          if(!signal.aborted) step=next;
+        });
+      } catch (error) {
+        fail(error?.code==="WEB_SECURITY_RESTRICT" && !window.isSecureContext ? "insecure" : step);
+      }
     };
   }
 
@@ -3402,7 +3457,13 @@ class AnyPrintHubCard extends HTMLElement {
       :host([data-detail]) ha-card { background:none; box-shadow:none; padding:0; border:0; }
       .printerDesk,.rackRow,.infoRow { display:grid; gap:16px; align-items:start; min-width:0; }
       .printerDesk { grid-template-columns:minmax(0,1.12fr) minmax(0,1fr); }
-      .rackRow,.infoRow { grid-column:1/-1; grid-template-columns:repeat(auto-fit,minmax(min(100%,395px),1fr)); }
+      .rackRow,.infoRow { grid-column:1/-1; grid-template-columns:minmax(0,1fr); }
+      .infoRow { grid-template-columns:repeat(auto-fit,minmax(min(100%,395px),1fr)); }
+      .flowLine {display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:.88rem;}
+      .flowLine span {display:flex;align-items:center;gap:6px;}
+      .flowLine svg {width:20px;height:20px;color:var(--primary-color);}
+      .flowLine button {margin-inline-start:auto;display:flex;align-items:center;gap:6px;min-height:44px;
+        padding:6px 12px;border:0;border-radius:10px;background:var(--secondary-background-color);color:inherit;cursor:pointer;}
       .rackRow:empty { display:none; }
       .overviewBox,.rackRow>section,.infoRow>details {
         margin:0; min-width:0; padding:16px; border:1px solid var(--divider-color);
@@ -3411,16 +3472,16 @@ class AnyPrintHubCard extends HTMLElement {
       .infoRow>details[open] { padding-bottom:16px; }
       .infoRow>details:only-child { grid-column:1/-1; }
       .rackRow .conditions { margin:0 0 0 auto; font-size:.8rem; }
-      .rackRow .slots { gap:8px; }
-      .rackRow .slot { background:var(--secondary-background-color); }
-      .rackRow .materials:only-child .slots { gap:12px; }
-      .rackRow .materials:only-child .slot { display:grid; grid-template-columns:auto 1fr; align-content:center; align-items:center; }
-      .rackRow .materials:only-child .spool { grid-area:1/1/6/2; width:54px; margin:4px 8px; }
+      .rackRow .slots { gap:12px; }
+      .rackRow .slot { background:var(--secondary-background-color); display:grid; grid-template-columns:auto minmax(0,1fr);
+        align-content:center; align-items:center; padding:8px; min-height:82px; box-sizing:border-box; }
+      .rackRow .spool { grid-area:1/1/7/2; width:54px; margin:4px 8px; }
+      .rackRow .slot>:not(.spool) { grid-column:2; }
       @container(max-width:820px) {
         .printerDesk,.rackRow,.infoRow { grid-template-columns:minmax(0,1fr); gap:12px; }
-        .rackRow .materials:only-child .slot { display:block; }
-        .rackRow .materials:only-child .spool { margin:0 auto 6px; width:min(94%,62px); }
-        .rackRow .slots,.rackRow .materials:only-child .slots { gap:5px; }
+        .rackRow .slot { display:block; padding:7px 1px 5px; }
+        .rackRow .spool { margin:0 auto 6px; width:min(94%,62px); }
+        .rackRow .slots { gap:5px; }
         .overviewBox,.rackRow>section { padding:12px; }
       }
       :host([data-detail]) .identity .model { width:60px; }
@@ -3666,6 +3727,29 @@ class AnyPrintHubCard extends HTMLElement {
       this.hardwareSection(card,a,tr);
       const rack=desk?add(desk,"div"):card;
       if(desk) rack.className="rackRow";
+      if(desk && groups && Object.values(groups).some(g=>g?.spool_info?.length)){
+        const flow=add(rack,"div");flow.className="flowLine";
+        const fed=Object.values(groups).flatMap(g=>g.spool_info||[]).filter(s=>s.fed && s.spool_loaded && !s.reserved_by_ace);
+        const inlet=add(flow,"span");
+        inlet.append(icon("reel"),fed.length===1?tr("Eingezogen · Slot ","Fed · Slot ")+fed[0].display_slot:
+          tr("Zufuhr unbekannt","Feed unknown"));
+        add(flow,"b","→");
+        const sensor=a.workbench?.filament;
+        add(flow,"span").append(icon("nozzle"),tr("Extruder · ","Extruder · ")+
+          (sensor==="on"?tr("Filament erkannt","Filament detected"):sensor==="off"?tr("Kein Filament","No filament"):tr("Unbekannt","Unknown")));
+        if(this.source.user?.is_admin && this.source.callWS && a.mqtt_ready){
+          const title=tr("Spulen aktualisieren","Refresh spools");
+          const refresh=iconButton(flow,"refill",title,async()=>{
+            refresh.disabled=true;
+            try {
+              await this.source.callWS({type:"anyprinthub/assistant",action:"refresh_material",entity_id:this.config.entity});
+              refresh.lastChild.textContent=tr("Status angefragt","Status requested");
+            } catch {refresh.lastChild.textContent=tr("Später erneut versuchen","Retry later");}
+            refresh.disabled=false;
+          });
+          refresh.append(title);
+        }
+      }
       const boxSections = {};
       for (const [key, box] of [["material_rack_spools", 0], ["ace_spools", 1], ["secondary_ace_spools", 2]]) {
         const group = groups?.[key];
@@ -3727,7 +3811,7 @@ class AnyPrintHubCard extends HTMLElement {
             if (Array.isArray(s.color) && s.color.length === 3 &&
                 s.color.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) {
               const rgb = s.color.join(", ");
-              coil.style.setProperty("--filament", aligned?threadPaint(profile.colors):"rgb(" + rgb + ")");
+              coil.style.setProperty("--filament", aligned?threadPaint(profile.colors,profile.icon):"rgb(" + rgb + ")");
               text.push("RGB " + rgb);
             } else {
               text.push(tr("Farbe unbekannt", "Color unknown"));
@@ -4034,6 +4118,15 @@ class AnyPrintHubCard extends HTMLElement {
         } catch { save.lastChild.textContent=tr("Export fehlgeschlagen","Export failed"); }
         finally {save.disabled=false;}
       });
+      const startLabel=tr("15 Minuten aufzeichnen","Record for 15 minutes");
+      const record=iconButton(details,"clock",startLabel,async()=>{
+        record.disabled=true;
+        try {
+          await this.source.callWS({type:"anyprinthub/assistant",action:"record",entity_id});
+          record.lastChild.textContent=tr("Aufzeichnung läuft","Recording");
+        } catch { record.disabled=false;record.lastChild.textContent=tr("Erneut versuchen","Retry"); }
+      });
+      record.classList.add("diagDownload");record.append(startLabel);
       save.classList.add("diagDownload");
       save.append(title);
       add(details,"small",tr("Nur dieser Drucker · bis zu 15 Minuten · ohne Namen und Kennungen",

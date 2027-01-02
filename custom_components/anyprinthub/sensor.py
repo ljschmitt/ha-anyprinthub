@@ -17,6 +17,8 @@ async def async_setup_entry(hass, entry, async_add_entities):
     entities = []
     for pid in entry.data["printers"]:
         entities.append(PrinterStatus(entry, pid))
+        if entry.data.get("profile") != "web":
+            entities.extend(FileCount(entry, pid, "file_list_" + key) for key in ("local", "udisk", "cloud"))
     async_add_entities(entities)
     discover(hass, entry, async_add_entities, SpoolSensor, {key: key for key in SOURCES}, SOURCES)
     discover(hass, entry, async_add_entities, Measurement, SOURCES_BY_KEY, OPTIONAL)
@@ -62,7 +64,62 @@ class SpoolSensor(PrinterEntity):
         }
 
 
+class FileCount(Monitor, SensorEntity):
+    """Report only counts, never record file names or paths in HA history."""
+    _attr_icon = "mdi:folder-outline"
+
+    def _refresh(self):
+        source = self._key.removeprefix("file_list_").replace("udisk", "usb")
+        data = self._runtime.files.counts.get((self._pid, source), {})
+        self._attr_native_value = data.get("files")
+        self._attr_extra_state_attributes = {k: v for k, v in data.items() if k != "files"}
+
+    @callback
+    def _update(self):
+        before = self.native_value, self.extra_state_attributes
+        self._refresh()
+        if before != (self.native_value, self.extra_state_attributes):
+            self.async_write_ha_state()
+
+
 class PrinterStatus(PrinterEntity):
+    _previous_job = None
+
+    @callback
+    def _update(self):
+        super()._update()
+        if self.native_value != "online":
+            return
+        attrs = self.extra_state_attributes
+        state = attrs.get("job_state")
+        if state not in ACTIVE | TERMINAL | {"paused", "idle"}:
+            if attrs.get("work_state") != "free":
+                return
+            state = "idle"
+        job = self._runtime._tracked.get(self._pid)
+        previous = self._previous_job
+        self._previous_job = job, state
+        if not previous:
+            return
+        old, before = previous
+        changed = old and job and old != job
+        event = None
+        if state in ACTIVE and (changed or before in TERMINAL | {"idle"}):
+            event = "started"
+        elif not changed and before in ACTIVE and state == "paused":
+            event = "paused"
+        elif not changed and before == "paused" and state in ACTIVE:
+            event = "resumed"
+        elif not changed and before in ACTIVE | {"paused"} and state in TERMINAL:
+            event = state
+        if event:
+            self.hass.bus.async_fire("anyprinthub_print", {"type": event, "entity_id": self.entity_id})
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        if self.native_value == "online":
+            self._previous_job = (self._runtime._tracked.get(self._pid), self.extra_state_attributes.get("job_state") or "idle")
+
     _attr_options = ["online", "offline"]
     _unrecorded_attributes = frozenset({"filament", "job_name", "device_profile", "ace_control", "hardware_control"})
 

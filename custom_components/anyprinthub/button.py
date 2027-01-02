@@ -2,6 +2,9 @@
 
 from homeassistant.components.button import ButtonEntity
 from homeassistant.const import EntityCategory
+from homeassistant.exceptions import HomeAssistantError
+
+from .cloud import CloudError
 
 from . import ace
 from .cloud import PRINT_ACTIONS
@@ -18,9 +21,33 @@ async def async_setup_entry(hass, entry, async_add_entities):
     if entry.runtime_data.mqtt_enabled:
         async_add_entities([RefreshMqtt(entry)])
     async_add_entities(
+        ReadButton(entry, pid, key) for pid in entry.data["printers"]
+        for key in ("request_file_list_cloud", "request_file_list_local", "request_file_list_udisk", "request_ace_info")
+        if key == "request_file_list_cloud" or entry.runtime_data.mqtt_enabled
+    )
+    async_add_entities(
         PrintButton(entry, pid, action)
         for pid in entry.data["printers"] for action in PRINT_ACTIONS
     )
+
+
+class ReadButton(Monitor, ButtonEntity):
+    _attr_icon = "mdi:refresh"
+
+    def _refresh(self):
+        rt = self._runtime
+        self.source = self._key.removeprefix("request_file_list_").replace("udisk", "usb")
+        self._attr_available = ((self._pid, "material") in rt._query_targets(manual=True)
+                                if self._key == "request_ace_info" else rt.files.ready_source(self._pid, self.source))
+
+    async def async_press(self):
+        try:
+            if self._key == "request_ace_info":
+                await self._runtime.refresh_material(self._pid)
+            else:
+                await self._runtime.files.refresh_root(self._pid, self.source)
+        except (CloudError, TimeoutError, ValueError) as err:
+            raise HomeAssistantError(translation_domain="anyprinthub", translation_key="read_failed") from err
 
 
 class DryButton(Monitor, ButtonEntity):

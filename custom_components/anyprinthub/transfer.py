@@ -4,6 +4,8 @@ import asyncio
 import secrets
 import tempfile
 import time
+import zipfile
+import zlib
 
 from aiohttp import web
 from homeassistant.components.http import HomeAssistantView, KEY_HASS, KEY_HASS_USER
@@ -35,9 +37,45 @@ class UploadView(HomeAssistantView):
         return web.json_response({"received": upload.received})
 
 
+def plate_preview(fp, model):
+    """Read one bounded print plate. Never extract archive paths or upload a 3MF."""
+    try:
+        # Bound central directory allocation before constructing ZipFile.
+        fp.seek(-22, 2)
+        footer = fp.read(22)
+        if (footer[:4] != b"PK\x05\x06" or footer[-2:] != b"\0\0"
+                or int.from_bytes(footer[10:12], "little") > 512
+                or int.from_bytes(footer[12:16], "little") > 256 * 1024):
+            raise ValueError
+        with zipfile.ZipFile(fp) as archive, tempfile.TemporaryFile() as plate:
+            entries = [e for e in archive.infolist() if e.filename.lower().endswith(".gcode")]
+            if len(entries) != 1:
+                raise ValueError
+            item = entries[0]
+            if (item.flag_bits & 1 or item.compress_type not in (zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED)
+                    or not 0 < item.file_size <= min(gcode.MAX_BYTES, 200 * item.compress_size)):
+                raise ValueError
+            with archive.open(item) as source:
+                while block := source.read(CHUNK):
+                    if plate.tell() + len(block) > item.file_size:
+                        raise ValueError
+                    plate.write(block)
+            if plate.tell() != item.file_size:
+                raise ValueError
+            result = gcode.analyze(plate, "plate.gcode", item.file_size, model)
+            if result["reason"] or model.technology != "fdm":
+                raise ValueError
+            animation = result["_animation"] = {}
+            result["_paths"] = toolpath.preview(plate, "plate.gcode", animation)
+            animation["colors"] = {str(p["index"]): p["color"] for p in result["paints"] if p.get("color")}
+            return result
+    except (OSError, EOFError, RuntimeError, zipfile.BadZipFile, zlib.error):
+        raise ValueError from None
+
+
 class Transfer:
     def __init__(self, rt, owner, authorize, name, size):
-        if (not files.valid_name(name) or not name.lower().endswith(gcode.SUFFIXES)
+        if (not files.valid_name(name) or not name.lower().endswith((*gcode.SUFFIXES, ".gcode.3mf"))
                 or type(size) is not int or not 0 < size <= gcode.MAX_BYTES):
             raise ValueError
         self.rt, self.owner, self.authorize = rt, owner, authorize
@@ -77,6 +115,11 @@ class Transfer:
             if self.phase != "local" or self.received != self.size:
                 raise ValueError
             self.phase = "analyzing"
+            if self.name.lower().endswith(".gcode.3mf"):
+                result = await self.rt.hass.async_add_executor_job(plate_preview, self.fp, model)
+                self.check()
+                self.phase = "preview"
+                return dict(result, name=self.name)
             result = await self.rt.hass.async_add_executor_job(gcode.analyze, self.fp, self.name, self.size, model)
             self.check()
             if not result["reason"] and model.technology == "fdm":

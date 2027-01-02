@@ -9,6 +9,10 @@
 | Untertitel | Deine Anycubic-Drucker in Home Assistant · Your Anycubic printers in Home Assistant |
 | Ausgangsstand vom 31.12.2026 | `2.0.0-alpha.1` auf `feature/standalone-v2`, Commit `faf9ba5` |
 
+## Geplanter Beta-Zweig
+
+Die Migration läuft auf `feature/anyprinthub-v2-migration`. Für geprüfte Zwischenstände ist ein separater Zweig `beta` vorgesehen. Vor der ersten Übernahme müssen die zugehörigen Tests, die Paketprüfung samt Datenschutzkontrolle und die dokumentierte Geräteprüfung vorliegen. Die Paketkennung im Header unterscheidet Teststände innerhalb derselben Alpha-Version. Korrekturen aus der Beta werden in den Entwicklungszweig übernommen. Ein stabiler Stand geht nach Abnahme über einen separaten PR nach `master`. Branchanlage und Veröffentlichung sind eigene Schritte.
+
 ## Architekturentscheidungen
 
 - Das frühere Beobachterkonzept (`cdac9f5`) ist abgelöst. Installation, Laufzeit, Anmeldung, Fehlerbehebung und Updates müssen ohne V1 funktionieren. Die Migration von Einstellungen, Entitäten und Dashboards braucht eine ausdrücklich ausgelöste Zuordnung mit Rückweg. Derzeit bleiben V1-Einträge unverändert.
@@ -73,7 +77,7 @@ Die Geräteansicht trennt aktive Überwachung und echte Störungen. Firmwarefort
 
 ## V1 als fachliche Referenz
 
-Vergleichsstände in [hass-anycubic_cloud_v3](https://github.com/ljschmitt/hass-anycubic_cloud_v3) sind `master` bei `e8a3b50d` (0.5.6) und `beta` bei `379d2594` (0.5.7-beta.5). Die folgenden Dateinamen beziehen sich auf dessen Verzeichnis `tests/` im Beta-Stand. Verwende die Fälle als Vorlage für eigene V2-Tests mit synthetischen Daten. Keine Laufzeitabhängigkeit von V1 einbauen.
+Vergleichsstände in [hass-anycubic_cloud_v3](https://github.com/ljschmitt/hass-anycubic_cloud_v3) sind `master` bei `e8a3b50d` (0.5.6) und `beta` bei `1babb24e` (0.5.7-beta.6). Die folgenden Dateinamen beziehen sich auf dessen Verzeichnis `tests/` im Beta-Stand. Verwende die Fälle als Vorlage für eigene V2-Tests mit synthetischen Daten. Keine Laufzeitabhängigkeit von V1 einbauen.
 
 | Prüffall | Referenztests |
 | --- | --- |

@@ -138,7 +138,9 @@ async def test_failed_then_valid_login_and_cloud_only(hass, app):
         entities = er.async_entries_for_config_entry(registry, entry.entry_id)
         sensors = [row for row in entities if row.domain == "sensor"]
         buttons = [row for row in entities if row.domain == "button"]
-        assert len(buttons) == 6 and all(row.disabled for row in buttons)
+        refreshing = [row for row in buttons if row.translation_key == "request_file_list_cloud"]
+        assert len(refreshing) == 2 and all(not row.disabled for row in refreshing)
+        assert len(buttons) == 8 and all(row.disabled for row in buttons if row not in refreshing)
         assert not any(r.unique_id.endswith("_spools") for r in sensors)
         sensors = [row for row in sensors if row.unique_id.endswith("_printer_status")]
         assert len(sensors) == 2
@@ -152,10 +154,12 @@ async def test_failed_then_valid_login_and_cloud_only(hass, app):
         assert hass.data[DOMAIN]["card_registered"]
         assert frontend.async_panel_exists(hass, DOMAIN)
         panel = hass.data[frontend.DATA_PANELS][DOMAIN]
-        assert panel.config["_panel_custom"]["module_url"] == "/anyprinthub-static/panel.js"
+        version = hass.data[DOMAIN]["assets"]
+        assert version.startswith("?v=") and len(version.split("&")[0]) == 19 and "&release=" in version
+        assert panel.config["_panel_custom"]["module_url"] == "/anyprinthub-static/panel.js" + version
         assert not panel.require_admin
         modules = hass.data[frontend.DATA_EXTRA_MODULE_URL]
-        assert list(modules.urls).count("/anyprinthub-static/anyprinthub-card.js") == 1
+        assert list(modules.urls).count("/anyprinthub-static/anyprinthub-card.js" + version) == 1
         active = entry.runtime_data
         assert await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
@@ -1438,7 +1442,22 @@ async def test_workbench_status_gating_and_archive(hass, app):
         rt._mqtt_event("ready")
         await hass.async_block_till_done()
         assert {c.args for c in status.await_args_list} == {(pid, name) for name in config_flow.QUERIES}
-        assert status.await_count == 5
+        assert status.await_count == len(config_flow.QUERIES)
+        with pytest.raises(ValueError):
+            await rt.refresh_material(pid)
+        rt._queried[pid, "material"] -= 21
+        await rt.refresh_material(pid)
+        status.assert_awaited_with(pid, "material")
+        observed = []
+        hass.bus.async_listen("anyprinthub_print", lambda event: observed.append(event.data))
+        for phase in ("printing", "printing", "paused", "printing", "finished", "finished", "printing", "failed"):
+            rt.values[pid]["job_state"] = Reading(phase)
+            rt._notify()
+            await hass.async_block_till_done()
+        assert [event["type"] for event in observed] == ["started", "paused", "resumed", "finished", "started", "failed"]
+        assert all(set(event) == {"type", "entity_id"} for event in observed)
+        rt.values[pid].pop("job_state")
+        rt._notify()
         now = time.monotonic()
         assert not rt._next_query(now + 35)
         rt._busy.add(pid)
@@ -2801,6 +2820,11 @@ async def test_file_browser_explicit_orders_and_single_use_review(hass, app, has
         result = await request("directory", source="usb", confirmed=True)
         result = await request("directory", source="usb", key=result["items"][0]["key"], confirmed=True)
         assert result["path"] == "/models" and result["items"] == []
+        assert rt.files.counts[pid, "usb"]["folders"] == 1
+        assert rt.export_status(pid)["directories"]["usb"] == "matched"
+        assert "models" not in str(rt.export_status(pid))
+        assert rt.start_recording(pid) == {"duration_s": 900}
+        assert rt.export_status(pid)["recording"]["active"]
         assert "Gear.gcode" not in str(hass.states.get(status).attributes)
         rt.files.cooldown.clear()
         record = {"name":"demo.gcode","folder":False,"size":123,"date":100}
@@ -2815,6 +2839,20 @@ async def test_file_browser_explicit_orders_and_single_use_review(hass, app, has
                 rt._mqtt_event("deleted", pid, ("usb", "ack"))
             return "ack"
 
+        from dataclasses import replace
+        profile = rt.profiles[pid]
+        rt.profiles[pid] = replace(profile, model=replace(profile.model, number="20030"))
+
+        async def alternative_id(order):
+            rt._mqtt_event("files", pid, ("usb", "/", "printer-id", [record.copy()]))
+            return "cloud-id"
+
+        send.side_effect = alternative_id
+        result = await request("directory", source="usb", confirmed=True)
+        assert result["read_only"] and rt.files.directory_state[pid, "usb"] == "read_only"
+        for action in ("delete_review", "detail", "preview"):
+            await request(action, False, key=result["items"][0]["key"])
+        rt.profiles[pid] = profile
         send.side_effect = remove_reply
         result = await request("directory", source="usb", confirmed=True)
         remote = result["items"][0]["key"]
@@ -3031,6 +3069,10 @@ async def test_upload_and_delete_are_explicit_and_scoped(hass, app, hass_ws_clie
             await rt._sync_account()
             await request("object", False, key=view["key"])
             second = rt.files.job_preview(pid)
+            assert second["data"] == geometry  # saved file, same printer, ID and name
+            job.update(id=457, file_id=14)
+            await rt._sync_account()
+            second = rt.files.job_preview(pid)
             assert not second["data"]
             key = await stage()
             await request("inspect", False, key=key, preview_job=second["key"])
@@ -3040,6 +3082,23 @@ async def test_upload_and_delete_are_explicit_and_scoped(hass, app, hass_ws_clie
             assert (await http.post("/api/anyprinthub/transfer", data=content, headers=headers)).status == 200
             assert (await request("inspect", key=result["key"], preview_job=second["key"]))["paths"] == geometry
             assert not rt.files.transfer.fp
+            import io
+            import zipfile
+            job.update(id=458, file_id=15, gcode_name="Example.gcode.3mf")
+            await rt._sync_account()
+            third = rt.files.job_preview(pid)
+            for count in (1, 2):
+                packet = io.BytesIO()
+                with zipfile.ZipFile(packet, "w", zipfile.ZIP_DEFLATED) as archive:
+                    for index in range(count):
+                        archive.writestr(f"Metadata/plate_{index+1}.gcode", content)
+                data = packet.getvalue()
+                result = await request("begin", name=job["gcode_name"], size=len(data))
+                headers = {"X-Offset": "0", "X-Transfer": result["key"]}
+                assert (await http.post("/api/anyprinthub/transfer", data=data, headers=headers)).status == 200
+                response = await request("inspect", count == 1, key=result["key"], preview_job=third["key"])
+                if count == 1:
+                    assert response["paths"] == geometry
             row["is_printing"] = 1
             await rt._sync_account()
             assert not rt.files.job_preview(pid)

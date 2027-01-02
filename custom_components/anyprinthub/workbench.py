@@ -12,7 +12,7 @@ REASONS = "/portal/index/reason"
 QUEUE = "/farm/device/bulkProjectList"
 PARAMS = {QUEUE: "printer_id", HOME: "printer_id", OPTIONS: "print_id", DETAIL: "task_id"}
 # These are query IDs only. Never accept arbitrary orders or data from options.
-QUERIES = {"accessories": 1231, "temperatures": 1222, "fans": 1241, "calibration": 1260, "extruder": 1262}
+QUERIES = {"accessories": 1231, "temperatures": 1222, "fans": 1241, "calibration": 1260, "extruder": 1262, "material": 1206}
 FEATURES = {"fod_support", "calibration_support", "auto_leveling_support", "camera_timelapse_support",
             "vibration_compensation_support", "flow_calibration_support", "preheating_support"}
 STEPS = {"pid_calibration", "shaper_calibration", "auto_leveling", "active_noise_reduction"}

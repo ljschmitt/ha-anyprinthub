@@ -116,6 +116,7 @@ class Runtime:
         self.parts = parts.Parts(self)
         self.preferences = controls.Preferences(self)
         self._events = {}
+        self._recordings = {}
         self._light_queried = set()
         self._light_retry_after = {}
         self._hardware_pending = {}
@@ -497,6 +498,11 @@ class Runtime:
                 self._ace_feedback.pop(pid, None)
                 self._ace_finish.pop(pid, None)
                 self._events.pop(pid, None)
+                self._recordings.pop(pid, None)
+                for cache in (self.files.counts, self.files.directory_state, self.files.last_refresh):
+                    for key in list(cache):
+                        if key[0] == pid:
+                            cache.pop(key)
                 self._traffic.pop(pid, None)
                 self._updates.pop(pid, None)
                 self._recent.pop(pid, None)
@@ -758,7 +764,7 @@ class Runtime:
         view.update(self.preferences.summary(pid))
         return view
 
-    def _query_targets(self):
+    def _query_targets(self, manual=False):
         if (self._closed or self.mqtt_status != "ready" or not self.broker or not self.mqtt_enabled
                 or self.api.profile not in ("android", "slicer") or self.api.token != self.entry.data.get("token")):
             return {}
@@ -773,6 +779,8 @@ class Runtime:
                 targets[pid, "lights"] = None
             if profile.model.technology != "fdm":
                 continue
+            if profile.model.number == KOBRA_X or profile.boxes or spools.inventory(values):
+                targets[pid, "material"] = 180
             home = self._homes.get(pid, {})
             if 22 in (profile.functions or ()):
                 targets[pid, "accessories"] = 150
@@ -787,7 +795,31 @@ class Runtime:
                 targets[pid, "extruder"] = 25 if _value(values, "wb_extruder") in (
                     "heating", "switching", "extruding") else 115
         return {key: delay for key, delay in targets.items()
-                if self.entry.options.get("query_" + key[1]) is True}
+                if (manual and key[1] == "material") or self.entry.options.get("query_" + key[1]) is True}
+
+    def _material_order(self, pid):
+        rack = spools.inventory(self.current(pid)).get(spools.RACK, {})
+        return "external" if rack.get("source") == "external" else "material"
+
+    async def refresh_material(self, pid):
+        target = pid, "material"
+        async with self._lock:
+            now = time.monotonic()
+            if (self.cloud_status != "connected" or target not in self._query_targets(manual=True)
+                    or cooldowns(self.hass).get(self.entry.entry_id, 0) > now
+                    or self._queried.get(target, -1000) + 20 > now):
+                raise ValueError
+            self._queried[target] = now
+            try:
+                await self.api.query_status(pid, self._material_order(pid))
+                self._query_errors.discard(target)
+            except CloudError as error:
+                self._query_errors.add(target)
+                if error.reason == "rate_limited":
+                    self._cloud_error(error)
+                raise
+            finally:
+                self._notify()
 
     def _schedule_queries(self):
         """Coalesce reconnects and cloud ticks. Never send queries from a UI render."""
@@ -824,7 +856,7 @@ class Runtime:
                     if name == "lights":
                         await self.api.query_lights(pid)
                     else:
-                        await self.api.query_status(pid, name)
+                        await self.api.query_status(pid, self._material_order(pid) if name == "material" else name)
                     self._query_errors.discard(target)
                 except CloudError as error:
                     self._query_errors.add(target)
@@ -1264,11 +1296,41 @@ class Runtime:
                 events.append((now, event))
             events[:] = [row for row in events[-30:] if now - row[0] <= 900]
 
+            recording = self._recordings.get(pid)
+            if recording and now < recording["start"] + 900:
+                rows = recording["changes"]
+                state = (*event, _value(values, "job_state"))
+                if not rows or rows[-1][1] != state:
+                    rows.append((now, state))
+                    del rows[:-180]
+                recording["reports"] = self.printer_traffic(pid, breakdown=True)["mqtt_types"]
+
+    def start_recording(self, pid):
+        baseline = self.printer_traffic(pid, breakdown=True)["mqtt_types"]
+        self._recordings[pid] = {"start": time.monotonic(), "baseline": baseline, "changes": [], "reports": {}}
+        self._record_status()
+        return {"duration_s": 900}
+
+    def _recording(self, pid, now):
+        data = self._recordings.get(pid)
+        if not data:
+            return None
+        elapsed = now - data["start"]
+        return {"active": elapsed < 900, "seconds": min(900, int(elapsed)),
+                "reports": {kind: {k: max(0, v - data["baseline"].get(kind, {}).get(k, 0))
+                                   for k, v in counts.items()} for kind, counts in data["reports"].items()},
+                "changes": [{"second": int(stamp - data["start"]), "cloud": cloud, "mqtt": mqtt,
+                             "work": work, "error_code": code, "job": job}
+                            for stamp, (cloud, mqtt, work, code, job) in data["changes"]]}
+
     def export_status(self, pid):
         self._record_status()
         now = time.monotonic()
         info = self.printer_traffic(pid, breakdown=True)
         return {"schema": 1, "subscribed": info["mqtt_subscribed"], "reports": info["mqtt_types"],
+                "recording": self._recording(pid, now),
+                "directories": {key: state for (target, key), state in self.files.directory_state.items()
+                                if target == pid},
                 "queries_failed": [k for k, item in info["status_queries"].items() if item["error"]],
                 "events": [{"age_s": int(now - stamp), "cloud": cloud, "mqtt": mqtt,
                             "work": work, "error_code": code}

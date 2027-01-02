@@ -38,9 +38,15 @@ def native_camera(browser, script, origin="https://example.test/"):
       window.sdk = {setLogLevel(){},disableLogUpload(){},createClient:() => ({
         on(name,cb){this[name]=cb;}, removeAllListeners(){}, async leave(){leaves++;},
         setEncryptionConfig(mode,key,salt){if(mode!=="aes-128-gcm2" || salt.length!==32)throw Error();},
-        async join(){window.client=this;}, remoteUsers:[{uid:7,hasVideo:true},{uid:5,hasVideo:true}],
+        async join(){
+          window.client=this;
+          if(window.announceEarly) this["user-published"]({uid:5},"video");
+          this.joined=true;
+        }, remoteUsers:[{uid:7,hasVideo:true},{uid:5,hasVideo:true}],
         async subscribe(user,type){
-          if(user.uid!==5 || type!=="video") throw Error();
+          if(!this.joined || user.uid!==5 || type!=="video") throw Error();
+          this.attempts=(this.attempts||0)+1;
+          if(window.failOnce){window.failOnce=false;throw Error();}
           return {getMediaStreamTrack:track,stop(){}};
         }
       })};
@@ -87,6 +93,8 @@ def native_camera(browser, script, origin="https://example.test/"):
         assert not page.evaluate("window.isSecureContext")
         page.evaluate('show(true,"Kobra 3","first");next="busy"')
         button.click()
+        assert "HTTPS" in modal.inner_text() and "Nabu Casa" in modal.inner_text()
+        assert play.is_enabled()
         assert page.evaluate("!window.sdkLoaded && !calls.length")
         page.evaluate("window.rtc=window.RTCPeerConnection;window.RTCPeerConnection=undefined")
         play.click()
@@ -97,10 +105,16 @@ def native_camera(browser, script, origin="https://example.test/"):
         modal.get_by_text("Waiting for the cloud …").wait_for()
         modal.locator("[data-state=live]").wait_for()
         assert page.evaluate("calls.length===2 && calls.every(c=>c.revision==='first')")
-        page.evaluate('show(true,"Kobra X","second")')
+        page.evaluate('window.announceEarly=true;window.failOnce=true;show(true,"Kobra X","second")')
         button.click()
         play.click()
         modal.locator("[data-state=live]").wait_for()
+        assert page.evaluate("client.attempts===2 && calls.length===3")
+        page.evaluate('client["user-unpublished"]({uid:5},"video")')
+        modal.locator("[data-state=loading]").wait_for()
+        page.evaluate('client["user-published"]({uid:7},"video");client["user-published"]({uid:5},"video")')
+        modal.locator("[data-state=live]").wait_for()
+        assert page.evaluate("client.attempts===3 && calls.length===3")
         page.evaluate('show(true,"Kobra 3","third")')
         button.click()
         play.click()
@@ -110,8 +124,10 @@ def native_camera(browser, script, origin="https://example.test/"):
         assert modal.locator("[data-state=live]").count() == 1
         page.evaluate('client["user-left"]({uid:5});next="failed"')
         modal.get_by_text("Reconnect").wait_for()
+        assert "camera left" in modal.inner_text() and "HTTPS" not in modal.inner_text()
         play.click()
         modal.get_by_text("Reconnect").wait_for()
+        assert "could not provide a camera session" in modal.inner_text()
         page.wait_for_timeout(650)
         assert page.evaluate("calls.length===5")
         page.evaluate('next="busy"')
@@ -247,14 +263,23 @@ def dashboard(browser):
     page.route("https://example.test/", lambda r: r.fulfill(
         content_type="text/html", body="<!doctype html><style>html,body{margin:0;height:100%;overflow:hidden}</style>"))
     for name in ("panel.js", "anyprinthub-card.js"):
-        page.route("**/"+name, lambda route: route.fulfill(content_type="text/javascript",
-                   path=Path("custom_components/anyprinthub") / route.request.url.split("/")[-1]))
+        page.route("**/"+name+"*", lambda route: route.fulfill(content_type="text/javascript",
+                   path=Path("custom_components/anyprinthub") / route.request.url.split("/")[-1].split("?")[0]))
     page.goto("https://example.test/")
     for asset in ("kobra-3.webp","kobra-x.webp"):
         page.route("**/"+asset, lambda route: route.fulfill(content_type="image/webp",
-                   path=Path("custom_components/anyprinthub") / route.request.url.split("/")[-1]))
-    page.add_script_tag(url="/anyprinthub-static/panel.js", type="module")
+                   path=Path("custom_components/anyprinthub") / route.request.url.split("/")[-1].split("?")[0]))
+    page.evaluate("""() => {
+      const first=document.createElement("anyprinthub-panel");
+      first.id="direct";
+      first.hass={language:"de",states:{},user:{is_admin:true}};
+      first.narrow=true;
+      document.body.append(first);
+    }""")
+    page.add_script_tag(url="/anyprinthub-static/panel.js?v=aabbccdd&release=2.0.0-test", type="module")
     page.wait_for_function("() => !!customElements.get('anyprinthub-panel')")
+    assert page.locator("#direct .toolbar").is_visible()
+    page.evaluate("document.getElementById('direct').remove()")
     page.evaluate("""() => {
       const slots=[[27,194,182],[255,157,49],[241,230,212],[117,124,242]].map((color,i)=>({
         slot:i+1,source:"ace",color,material:i===2?"PETG":"PLA",roll:String(i+1)}));
@@ -302,12 +327,19 @@ def dashboard(browser):
       document.body.append(host);
       host.append(panel);
     }""")
+    assert "v2.0.0-test · aabbcc" in page.locator(".toolbar").inner_text()
+    assert page.locator(".brand svg").is_visible()
+    assert page.locator(".version").evaluate("""el=>{
+      const toolbar=el.parentElement.getBoundingClientRect();
+      return toolbar.right-el.getBoundingClientRect().right<=16;
+    }""")
     nav = page.locator("nav")
+    assert nav.bounding_box()["y"] >= page.locator(".toolbar").bounding_box()["height"]
 
     def fit():
         assert page.evaluate("""() => {
           const root=panel.shadowRoot;
-          const nodes=[...root.querySelectorAll(".scroller,main,nav"),...Array.from(root.querySelectorAll("anyprinthub-card"),
+          const nodes=[...root.querySelectorAll(".toolbar,.scroller,main,nav"),...Array.from(root.querySelectorAll("anyprinthub-card"),
             el=>el.shadowRoot.querySelector("dialog .view") || el.shadowRoot.querySelector("ha-card"))];
           return nodes.every(el=>el.scrollWidth<=el.clientWidth+1);
         }""")
@@ -324,6 +356,10 @@ def dashboard(browser):
     assert page.locator(".selection select option:checked").inner_text() == "Anycubic Kobra X"
     assert page.locator(".overviewBox .identity strong").inner_text() == "Anycubic Kobra X"
     assert page.locator(".rackRow .materials").count() == 2
+    assert page.locator(".rackRow .materials").evaluate_all("""rows=>{
+        const [a,b]=rows.map(r=>r.getBoundingClientRect());
+        return a.width>900 && a.x===b.x && a.width===b.width && a.bottom<b.top;
+    }""")
     assert "Filament im Extruder" in page.locator(".overviewBox .wbStrip").inner_text()
     assert page.locator(".infoRow details").count() == 2
     page.set_viewport_size({"width": 1200, "height": 510})
@@ -372,7 +408,8 @@ def dashboard(browser):
       panel.hass={...source,language:"en",user:{is_admin:false},states:{'sensor.one':{...one,state:'offline'}}};
     }""")
     assert not nav.locator("[data-tab=files],[data-tab=reel]").count()
-    nav.locator("[data-tab=overview]").click()
+    page.locator(".brand").click()
+    assert nav.locator("[data-tab=overview]").get_attribute("aria-current") == "page"
     assert page.locator(".tile").count()==1 and "Offline" in page.locator(".tile").inner_text()
     assert not page.locator("progress").count()
     page.evaluate("panel.hass={...source,language:'en',states:{}}")
@@ -960,6 +997,9 @@ def main():
         modal.locator(".fileRow").first.click()
         modal.locator(".spoolChoice button").first.wait_for()
         assert "Cloud-Datei-ID 12" in modal.inner_text()
+        leveling=modal.get_by_role("checkbox",name="Nivellierung",exact=True)
+        assert leveling.is_checked()
+        leveling.uncheck()
         assert modal.locator(".spoolChoice button").nth(1).is_disabled()
         assert modal.locator(".spoolChoice button").last.get_attribute("aria-pressed") == "true"
         assert "Druckvorprüfung" in modal.inner_text() and "Profil prüfen" in modal.inner_text()
@@ -972,13 +1012,15 @@ def main():
         modal.locator(".spoolChoice button").first.click()
         modal.locator("button.primary").click()
         modal.locator(".replacement button").wait_for()
+        assert page.evaluate("orders.at(-1).options.auto_leveling===false")
         assert "Lagune" in modal.inner_text() and "Farbabweichung prüfen" in modal.inner_text()
         assert "Druck jetzt starten" not in modal.inner_text()
         assert modal.locator(".view").evaluate("el=>el.scrollWidth<=el.clientWidth")
         modal.locator(".replacement button").click()
         assert modal.locator(".spoolChoice button").nth(2).get_attribute("aria-pressed") == "true"
         assert not page.evaluate("orders.some(m=>m.action==='start')")
-        modal.locator("input").first.check()
+        assert not leveling.is_checked()
+        leveling.check()
         assert modal.locator(".view").evaluate("el=>el.scrollWidth<=el.clientWidth")
         modal.locator("button.primary").click()
         modal.get_by_text("Druck jetzt starten").wait_for()
