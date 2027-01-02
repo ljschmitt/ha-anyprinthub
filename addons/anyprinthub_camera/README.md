@@ -11,6 +11,8 @@ Experimentelle, optionale HA-App für die Druckerkameras von Kobra 3 und Kobra X
 
 Eine bereits manuell unter `local_apps` installierte App hat Vorrang. Beim Entfernen der App bleibt die Projektquelle im App-Katalog, bis du sie dort entfernst.
 
+**Updates** findest du für die Katalogversion unter **Einstellungen → Apps → AnyPrintHub Camera**. Wähle **Aktualisieren**, sobald eine neue Version verfügbar ist. Die App startet dabei neu. Öffne das Livebild anschließend bei Bedarf erneut. Ein Neustart von HA Core ist dafür nicht erforderlich.
+
 Die App hat keine eigene Weboberfläche. Ohne HA Supervisor oder bei Problemen HA über HTTPS öffnen. Die App kann unter **Einstellungen → Apps** gestoppt und entfernt werden. Andere Druckerfunktionen sind davon unabhängig.
 
 ## Datenweg und Grenzen
@@ -25,6 +27,8 @@ Die App hat keine eigene Weboberfläche. Ohne HA Supervisor oder bei Problemen H
 ## English
 
 Over local HTTP, select **Start live view** as an administrator. Choose **Install camera app** to add the AnyPrintHub GitHub repository, download and start the prebuilt app via Supervisor. Progress shows the current step and elapsed time. The app downloads and verifies Agora libraries on first use and caches them locally. Video buffers for about two seconds before playback. Use **Start camera app** for an existing stopped app. A manually installed local copy takes priority. Only **Start live view** requests a camera session after setup. HTTP video is unencrypted on the LAN. Use HTTPS for direct playback without this app. Playback tests use synthetic video.
+
+For catalog installations, open **Settings → Apps → AnyPrintHub Camera** and select **Update** when available. Only the app restarts. Reopen the live view afterwards.
 
 Since 0.2.2 the receiver joins as a visible Agora host like the slicer, subscribes only to video and publishes no tracks. The remuxer timestamps frames on arrival to handle cameras whose delivery rate differs from the advertised rate.
 
@@ -48,4 +52,4 @@ docker run --rm --platform linux/arm64 --network none --read-only \
 python check_card.py "$work/stream.mp4"
 ```
 
-Der lokale ARM64-Test unter QEMU lieferte 90 dekodierbare Bilder mit 640 × 360 bei 15 fps. Die Card spielte das Video in Chromium über HTTP ab und brach den Abruf beim Schließen ab. Das unkomprimierte Image belegte rund 178 MiB. Eine Docker-Stichprobe im Leerlauf unter Emulation ergab 58 MiB RAM. Der Emulationsaufwand und die fehlende echte Kanalverbindung schließen eine Hochrechnung auf den Pi aus.
+Der lokale ARM64-Test unter QEMU mit dem Empfänger aus 0.2.2 lieferte 90 dekodierbare Bilder mit 640 × 360 in rund neun Sekunden. Die Card spielte das Video in Chromium über HTTP ab und brach den Abruf beim Schließen ab.
