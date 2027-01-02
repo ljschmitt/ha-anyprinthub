@@ -15,7 +15,7 @@ from homeassistant.components import frontend, panel_custom, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.helpers import config_validation as cv, entity_registry as er
 
-from . import DOMAIN, ace, hardware, rolls
+from . import DOMAIN, ace, hardware, maintenance, rolls
 from .cloud import CloudError
 from .camera_relay import CameraView, reserve
 from .transfer import UploadView
@@ -388,8 +388,10 @@ async def websocket_preferences(hass, connection, msg):
 @websocket_api.websocket_command({
     vol.Required("type"): "anyprinthub/assistant",
     vol.Required("entity_id"): cv.entity_id,
-    vol.Required("action"): vol.In(("inspect", "skip", "diagnostics", "record", "refresh_material")),
+    vol.Required("action"): vol.In(("inspect", "skip", "diagnostics", "record", "stop_record", "check_install",
+                                      "firmware_review", "firmware_install", "refresh_material")),
     vol.Optional("revision"): vol.Match(r"^[0-9a-f]{32}$"),
+    vol.Optional("unit"): vol.In(("printer", "ace0", "ace1")),
     vol.Optional("indices"): vol.All([int], vol.Length(min=1, max=127)),
     vol.Optional("confirmed"): bool,
 })
@@ -400,7 +402,7 @@ async def websocket_assistant(hass, connection, msg):
     if not connection.user.is_admin:
         connection.send_error(msg["id"], "unauthorized", "Administrator required")
         return
-    target = _control_target(hass, connection, msg, reading=action != "skip")
+    target = _control_target(hass, connection, msg, reading=action not in ("skip", "firmware_install"))
     if not target:
         return
     _, rt, pid, authorized = target
@@ -409,6 +411,22 @@ async def websocket_assistant(hass, connection, msg):
             result = rt.export_status(pid)
         elif action == "record":
             result = rt.start_recording(pid)
+        elif action == "stop_record":
+            result = rt.stop_recording(pid)
+        elif action == "check_install":
+            ok = await rt.history._db(maintenance.database_check)
+            if not authorized() or not connection.user.is_admin:
+                raise ValueError
+            result = dict(database=ok, subscribed=rt.printer_traffic(pid)["mqtt_subscribed"],
+                          cloud=rt.cloud_status, known=bool(rt.profile(pid).model.label),
+                          limited=rt.profile(pid).model.observation_only or rt.profile(pid).model.conflict)
+        elif action in ("firmware_review", "firmware_install"):
+            install = action == "firmware_install"
+            if install != ("revision" in msg) or install != (msg.get("confirmed") is True):
+                raise ValueError
+            result = await rt.firmware.request(pid, msg["unit"], connection.user.id,
+                                               lambda: connection.user.is_admin and authorized(),
+                                               msg.get("revision"))
         elif action == "refresh_material":
             await rt.refresh_material(pid)
             result = {"requested": True}
@@ -421,6 +439,6 @@ async def websocket_assistant(hass, connection, msg):
         connection.send_error(msg["id"], "unconfirmed", "Status unavailable or changed")
         return
     finally:
-        if action == "skip":
+        if action in ("skip", "firmware_install"):
             rt._notify()
     connection.send_result(msg["id"], result)

@@ -28,6 +28,7 @@ from .ca_store import CACHE_FILENAME, CONSENT_VERSION, valid_cache
 from .capabilities import Profile, detect
 from .models import KOBRA_X, model_number
 from .history import History
+from .maintenance import Firmware
 from .file_manager import FileManager
 from .rolls import Inventory
 from .cloud import Application, Cloud, CloudError
@@ -121,6 +122,7 @@ class Runtime:
         self.notices = {}
         self._notice_seq = 0
         self._recordings = {}
+        self.firmware = Firmware(self)
         self._light_queried = set()
         self._light_retry_after = {}
         self._hardware_pending = {}
@@ -172,6 +174,7 @@ class Runtime:
         )
         self.api = Cloud(self.session, application, self.entry.data["token"],
                          profile=self.entry.data.get("profile", "slicer"), device_id=self.entry.data.get("device_id"))
+        self.api.observer = self._api_sample
         try:
             await self._sync_account(startup=True)
         except CloudError as error:
@@ -313,6 +316,7 @@ class Runtime:
             self.entry, data={**self.entry.data, "token": candidate.token}
         )
         self.api = candidate
+        self.api.observer = self._api_sample
         self.last_renewal = _utc()
         self.files.disconnect()
 
@@ -799,6 +803,8 @@ class Runtime:
             view["v5"] = not home.get("legacy_only")
             if home.get("diameter"):
                 view["diameter"] = home["diameter"]
+        if pid in self.firmware.pending and self.firmware.locked(pid):
+            view["firmware_pending"] = True
         if reason := self._issue(pid, current):
             view["issue"] = {"code": reason, **{lang: items[reason] for lang, items in self._reasons.items()
                                                 if reason in items}}
@@ -1063,6 +1069,9 @@ class Runtime:
         elif self._pending_commands.get(pid, 0) > now:
             for item in options.values():
                 item["locked"] = "waiting"
+        if self.firmware.locked(pid):
+            for item in options.values():
+                item.setdefault("locked", "waiting")
         context = (route, profile.model, project_id, options, printing)
         last = self._hardware_views.get(pid)
         if not last or last[0] != context:
@@ -1120,7 +1129,7 @@ class Runtime:
         profile = self.profile(pid)
         values = self.current(pid)
         route = self._routes.get(pid)
-        if (self._closed or self.api.profile not in ("android", "slicer")
+        if (self._closed or self.firmware.locked(pid) or self.api.profile not in ("android", "slicer")
                 or self.cloud_status != "connected" or self.api.token != self.entry.data.get("token")
                 or not route or not route.get("key") or profile.model.conflict
                 or profile.model.technology != "fdm" or not profile.model.label or profile.model.observation_only
@@ -1360,13 +1369,34 @@ class Runtime:
             events[:] = [row for row in events[-30:] if now - row[0] <= 900]
 
             recording = self._recordings.get(pid)
-            if recording and now < recording["start"] + 900:
+            if recording and "stop" not in recording and now < recording["start"] + 900:
                 rows = recording["changes"]
                 state = (*event, _value(values, "job_state"))
                 if not rows or rows[-1][1] != state:
                     rows.append((now, state))
                     del rows[:-180]
                 recording["reports"] = self.printer_traffic(pid, breakdown=True)["mqtt_types"]
+
+    def _sample(self, pid, source, kind, outcome, duration=None):
+        data = self._recordings.get(pid)
+        if not data:
+            return
+        elapsed = time.monotonic() - data["start"]
+        if elapsed < 900 and "stop" not in data:
+            samples = data.setdefault("samples", [])
+            samples.append(dict(second=int(elapsed), source=source, kind=kind, result=outcome, ms=duration))
+            del samples[:-120]
+
+    def _api_sample(self, pid, kind, outcome, duration):
+        for selected in tuple(self._recordings):
+            if pid is None or pid == selected:
+                self._sample(selected, "cloud", kind, outcome, duration)
+
+    def stop_recording(self, pid):
+        self._record_status()
+        if data := self._recordings.get(pid):
+            data.setdefault("stop", time.monotonic())
+        return self.export_status(pid)
 
     def start_recording(self, pid):
         baseline = self.printer_traffic(pid, breakdown=True)["mqtt_types"]
@@ -1378,8 +1408,8 @@ class Runtime:
         data = self._recordings.get(pid)
         if not data:
             return None
-        elapsed = now - data["start"]
-        return {"active": elapsed < 900, "seconds": min(900, int(elapsed)),
+        elapsed = data.get("stop", now) - data["start"]
+        return {"active": "stop" not in data and elapsed < 900, "samples": data.get("samples", []), "seconds": min(900, int(elapsed)),
                 "reports": {kind: {k: max(0, v - data["baseline"].get(kind, {}).get(k, 0))
                                    for k, v in counts.items()} for kind, counts in data["reports"].items()},
                 "changes": [{"second": int(stamp - data["start"]), "cloud": cloud, "mqtt": mqtt,
@@ -1492,6 +1522,7 @@ class Runtime:
         if event in ("message", "report"):
             if self.mqtt_status != "ready" or pid not in self._routes:
                 return
+            self._sample(pid, "mqtt", kind if kind in MESSAGE_KINDS else "other", event)
             stats = self._traffic.setdefault(pid, PrinterTraffic())
             live = kind in ("light", "peripherie", "video", "extrudeControl", "calibration", "fan", "tempature")
             if event == "message" or (live and _value(self.values.get(pid, {}), "printer_online") != "on"):

@@ -229,6 +229,7 @@ const artwork = {
   yes: "m4 12 5 5L20 6",
   no: "M5 12h14",
   unknown: "M8 8a4 4 0 1 1 6 3.5q-2 1-2 3M12 19v.2",
+  plug: "M8 3v5m8-5v5M5 8h14v4a7 7 0 0 1-14 0ZM12 19v3",
   light: "M9 17c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9ZM10 21h4",
   level: "M3 19h18M3 5v9h18V5M7 9h10M12 5v4",
   files: "M2 5h8l2 3h10v12H2Z",
@@ -867,14 +868,15 @@ class AnyPrintHubCard extends HTMLElement {
       add(panel,"p",tr("Spülmenge","Flush volume")+" · "+w.flush);
     const stages={install:["Installation","Installing"],download:["Download","Downloading"],
       done:["Abgeschlossen","Completed"],failed:["Fehlgeschlagen","Failed"]};
+    const updating=devices.some(([,d])=>["download","install"].includes(d.stage));
     if (devices.length) {
       add(panel,"h4","Firmware");
-      const updating=devices.some(([,d])=>["download","install"].includes(d.stage));
-      const note=updating ? tr("Update läuft. Stromversorgung und Verbindung aufrechterhalten.","Updating. Keep power and network connected.") :
+      const note=w.firmware_pending&&!updating?tr("Update angefordert. Prüfe den Stand am Gerät. Weitere Aufträge sind vorerst gesperrt.",
+        "Update requested. Check the device. Further submissions are temporarily blocked."):updating ? tr("Update läuft. Stromversorgung und Verbindung aufrechterhalten.","Updating. Keep power and network connected.") :
         devices.some(([,d])=>d.stage==="failed") ? tr("Update fehlgeschlagen. Prüfe den Hinweis am Gerät.","Update failed. Check the device.") :
-        devices.some(([,d])=>d.needed) ? tr("Vor dem Update Druck und Trocknung beenden. Am Gerät oder in der Anycubic-App installieren.",
-          "Finish printing and drying first. Install on the printer or in the Anycubic app.") :
-        tr("Vom Gerät gemeldete Versionen. Hier wird kein Update gestartet.","Versions reported by the device. Updates cannot be started here.");
+        devices.some(([,d])=>d.needed) ? tr("Vor dem Update Druck und Trocknung beenden. Prüfe vor der Installation das Zielgerät und die Stromversorgung.",
+          "Finish printing and drying first. Check the target device and power supply before installing.") :
+        tr("Vom Gerät gemeldete Versionen. Bei einer neuen Version erscheint hier die Updateprüfung.","Versions reported by the device. When a new version is available, review it here.");
       add(panel,"small",note);
       if(!updating && devices.some(([,d])=>d.needed)) {
         const busy=a.work_state==="busy" || a.dry_status_is_drying || a.secondary_dry_status_is_drying;
@@ -896,12 +898,78 @@ class AnyPrintHubCard extends HTMLElement {
       const state=Object.hasOwn(stages,d.stage)?tr(...stages[d.stage]):
         d.needed?tr("Verfügbar","Available"):d.needed===false?tr("Aktuell","Up to date"):"–";
       add(row,"span",state+(Number.isFinite(d.progress)?" · "+d.progress+" %":""));
+      if (!updating && d.needed && d.current && d.target && this.source.user?.is_admin &&
+          ["printer","ace0","ace1"].includes(k) && !a.device_profile?.observation_only) {
+        const check=add(row,"button",tr("Update prüfen","Review update"));
+        check.className="reviewFirmware";
+        check.dataset.unit=k;
+        check.disabled=!!w.firmware_pending || a.work_state!=="free" || !a.mqtt_ready || a.cloud_status!=="connected" ||
+          a.dry_status_is_drying===true || a.secondary_dry_status_is_drying===true;
+        check.onclick=()=>this.firmwareDialog(k,unit,d,tr);
+      }
       if (Number.isFinite(d.progress)) {
         const bar=add(row,"progress");
         bar.max=100; bar.value=d.progress;
         bar.setAttribute("aria-label",unit+" · "+state);
       }
     }
+  }
+
+  async firmwareDialog(unit,name,expected,tr) {
+    const entity_id=this.config.entity;
+    const body=this.openView("firmware","Firmware · "+name,tr), modal=this.modal;
+    body.classList.add("prefBody","updateReview");
+    modal.origin=".reviewFirmware[data-unit="+unit+"]";
+    const call=(action,args={})=>this.source.callWS({type:"anyprinthub/assistant",entity_id,action,unit,...args});
+    const message=text=>{body.replaceChildren();add(body,"p",text).role="status";};
+    const valid=()=>this.modal===modal && this.source.user?.is_admin && this.config.entity===entity_id;
+    const state=()=>this.source.states[entity_id];
+    const idle=()=>valid() && state()?.state==="online" && state()?.attributes.work_state==="free" &&
+      state().attributes.workbench?.firmware?.[unit]?.target===expected.target;
+    message(tr("Freigabe wird geprüft …","Checking eligibility …"));
+    let review;
+    try{
+      review=await call("firmware_review");
+      if(!idle() || review.current!==expected.current || review.target!==expected.target || review.unit!==unit ||
+          !review.revision)throw Error();
+    }catch{
+      if(valid()) message(tr("Update gesperrt. Prüfe Slicer-Anmeldung, MQTT, Leerlauf, ACE und die gemeldeten Versionen. Bei unklaren Angaben nutze die Hersteller-App.",
+        "Update locked. Check slicer sign-in, MQTT, idle state, ACE and reported versions. Use the vendor app if data is incomplete."));
+      return;
+    }
+    body.replaceChildren();
+    add(body,"b",printerTitle(state().attributes)+" · "+name);
+    add(body,"h3",review.current+" → "+review.target);
+    add(body,"small",tr("Freigabe für 60 Sekunden · nur dieses Gerät","Valid for 60 seconds · this device only"));
+    add(body,"p",tr("Der Hersteller bestimmt die angebotene Version. Das Gerät kann neu starten. Während des Updates weder ausschalten noch den Stecker ziehen.",
+      "The vendor selects the offered version. The device may restart. Keep power connected throughout the update."));
+    const row=add(body,"label"), ack=add(row,"input");
+    ack.type="checkbox";
+    add(row,"span",tr("Gerät geprüft, Druck und Trocknung beendet, Stromversorgung gesichert.",
+      "I checked the device, stopped printing and drying, and verified power."));
+    const cancel=add(body,"button",tr("Abbrechen","Cancel"));
+    cancel.onclick=()=>this.dismiss();
+    const apply=add(body,"button",tr("Firmware jetzt installieren","Install firmware now"));
+    apply.className="destructive";
+    apply.disabled=true;
+    ack.onchange=()=>{apply.disabled=!ack.checked || !idle();};
+    const stale=tr("Freigabe abgelaufen oder Zustand geändert. Bitte erneut prüfen.",
+      "Approval expired or status changed. Review again.");
+    const deadline=Date.now()+60000;
+    modal.onState=()=>{if(!idle() || Date.now()>deadline)message(stale);};
+    apply.onclick=async()=>{
+      if(apply.disabled || !apply.isConnected || !ack.checked || !idle() || Date.now()>deadline)return message(stale);
+      modal.onState=null;
+      message(tr("Auftrag wird übermittelt …","Submitting request …"));
+      try{
+        const result=await call("firmware_install",{revision:review.revision,confirmed:true});
+        if(!result.accepted) throw Error();
+        if(valid())message(tr("Auftrag angenommen. Lass das Gerät eingeschaltet und prüfe den Fortschritt am Gerät.",
+          "Request accepted. Keep power connected and check progress on the device."));
+      }catch{if(valid())message(tr("Keine Bestätigung. Vor einem neuen Versuch den Stand direkt am Gerät prüfen.",
+        "No confirmation. Check the device before trying again."));}
+    };
+    cancel.focus();
   }
 
   async preferenceDialog(group,title,names,tr) {
@@ -1964,6 +2032,52 @@ class AnyPrintHubCard extends HTMLElement {
         }
         add(body,"p",tr("Nur gebuchte Mengen zum damaligen Rollenpreis. ≈ enthält Slicer-Schätzungen.","Booked usage at the spool price at booking. ≈ includes slicer estimates."));
         if(data.stats.all.missing) add(body,"small",tr("* Rollen ohne Preis fehlen in den Kosten.","* Cost excludes unpriced spools."));
+        if(data.rolls.some(r=>r.used>0)){
+          const chart=add(body,"section");chart.className="usageChart";
+          add(chart,"h4",tr("Gebuchter Verbrauch","Booked usage"));
+          const by=add(chart,"select");by.setAttribute("aria-label",tr("Gruppieren nach","Group by"));
+          for(const [k,text] of [["manufacturer",tr("Hersteller","Manufacturer")],["material","Material"],
+            ["color",tr("Farbe","Color")],["id",tr("Rolle","Spool")]])by.add(new Option(text,k));
+          const bars=add(chart,"div");
+          const plot=()=>{
+            bars.replaceChildren();
+            const groups=new Map();
+            for(const r of data.rolls){
+              if(!(r.used>0))continue;
+              const key=by.value==="color"?r.color?.join(","):r[by.value]?.trim();
+              const group=groups.get(key)||{label:by.value==="color"?filamentColor(r.color,tr):
+                by.value==="id"?r.name:key||tr("Ohne Angabe","Unspecified"),weight:0,approx:false,rgb:r.color};
+              group.weight+=r.used;group.approx||=r.used_estimated;
+              groups.set(key,group);
+            }
+            const sorted=[...groups.values()].sort((a,b)=>b.weight-a.weight);
+            for(const g of sorted){
+              const row=add(bars,"div");row.className="usageBar";
+              add(row,"span",g.label);add(row,"b",(g.approx?"≈ ":"")+grams(g.weight));
+              const line=add(row,"div"), bar=add(line,"i");
+              bar.style.width=(100*g.weight/sorted[0].weight)+"%";
+              if(by.value==="color"&&g.rgb){
+                bar.style.backgroundColor="rgb("+g.rgb.join(",")+")";
+                row.title="RGB "+g.rgb.join(", ");
+              }
+            }
+          };
+          by.onchange=plot;plot();
+          add(chart,"small",tr("Seit Einrichtung · nach aktuellem Rollenprofil, inklusive Archiv.",
+            "Since setup · grouped by current spool profile, including archived spools."));
+        }
+        const shopping=add(body,"details");shopping.className="shopping";
+        const need=stock.filter(low);
+        add(shopping,"summary",tr("Einkaufsliste","Shopping list")+" · "+need.length);
+        if(!need.length)add(shopping,"p",tr("Alle Rollen über der Warnschwelle.","All spools above threshold."));
+        for(const r of need){
+          const spare=stock.filter(s=>s!==r && stored(s) && !low(s) && s.material===r.material && r.color && String(s.color)===String(r.color));
+          const item=add(shopping,"div");
+          add(item,"b",r.name+" · "+grams(r.remaining));
+          add(item,"small",[r.manufacturer,r.material,filamentColor(r.color,tr)].filter(Boolean).join(" · "));
+          add(item,"small",spare.length?tr("Passend im Lager","Matching stock")+" · "+spare.length:
+            tr("Nachkaufen prüfen","Consider restocking"));
+        }
         add(body,"h4",tr("Aktueller Bestand","Current stock"));
         for(const [id,title,items] of [["stored",tr("Im Lager","In stock"),stock.filter(stored)],
             ["all",tr("Alle Rollen","All spools"),stock],["low",tr("Wenig Material","Running low"),stock.filter(low)]]){
@@ -3508,7 +3622,10 @@ class AnyPrintHubCard extends HTMLElement {
     this.modal?.onState?.(state);
     if (this.stream) this.stream.hass = this.source;
     const admin=this.source.user?.is_admin===true;
-    if (this.last === state && lang === this.lang && this.rendered && this.preview === preview && admin===this.admin) return;
+    const linked=["switch","camera","light"].map(k=>this.source.states[this.config.display?.[k]]);
+    if (this.last === state && lang === this.lang && this.rendered && this.preview === preview && admin===this.admin &&
+        linked.every((s,i)=>this.linked?.[i]===s)) return;
+    this.linked=linked;
     this.admin=admin;
     this.preview = preview;
     this.last = state;
@@ -3728,6 +3845,16 @@ class AnyPrintHubCard extends HTMLElement {
         color:var(--primary-text-color,#202c39); background:var(--card-background-color,#fff); font-size:.8rem; }
       .stockFilter {display:flex;gap:6px;flex-wrap:wrap;}
       dialog .library .stockFilter button {width:auto;flex:1;padding:6px 3px;font-size:.81rem;}
+      .usageChart,.shopping {padding:13px;border:1px solid var(--divider-color);border-radius:14px;margin:14px 0;overflow-wrap:anywhere;}
+      .usageChart h4 {margin:0 0 8px;}
+      .usageChart select {width:100%;min-height:44px;font-size:1rem;border-radius:10px;padding:8px;
+        border:1px solid var(--divider-color);background:var(--secondary-background-color,var(--card-background-color));color:inherit;}
+      .usageBar {display:grid;gap:7px;grid-template-columns:1fr auto;margin:15px 0;}
+      .usageBar div {grid-column:1/-1;background:var(--divider-color);border-radius:8px;}
+      .usageBar i {display:block;height:8px;background:var(--primary-color);border-radius:8px;box-shadow:inset 0 0 0 1px #8887;}
+      .shopping summary {cursor:pointer;min-height:32px;line-height:32px;}
+      .shopping div {border-top:1px solid var(--divider-color);padding:10px 0;}
+      .shopping small {display:block;line-height:1.6;}
       .stockLine span {flex:1;text-align:start;}
       .inventory progress { margin:18px 0 9px; }
       .rollMass { color:var(--primary-color,#1688ab); }
@@ -3898,6 +4025,14 @@ class AnyPrintHubCard extends HTMLElement {
       .guideFlags .enabled svg,.guideFlags .enabled b { color:var(--primary-color); }
       .fwRow { padding:8px 0; border-top:1px solid var(--divider-color); font-size:.85rem; flex-wrap:wrap; }
       .fwRow small { display:block; font-size:.8rem; color:var(--secondary-text-color); }
+      .reviewFirmware,.updateReview button {display:block;width:100%;min-height:44px;background:var(--secondary-background-color,#8881);border-radius:11px;color:inherit;padding:8px;cursor:pointer;}
+      .reviewFirmware {border:1px solid var(--divider-color);}
+      .reviewFirmware:disabled {opacity:.55;cursor:default;}
+      .prefBody.updateReview {gap:10px;padding-top:14px;}
+      .updateReview h3,.updateReview p {margin:4px 0;line-height:1.55;}
+      .updateReview label {display:flex;align-items:center;gap:12px;padding:12px 0;line-height:1.55;}
+      .updateReview input {width:22px;height:22px;flex:none;}
+      .updateReview button {margin:8px 0;}
       .fwRow progress { width:100%; accent-color:var(--primary-color); }
       .diagDownload,.partOpen { padding:9px 14px; border:0; border-radius:10px; cursor:pointer; margin:12px 0 5px;
         background:var(--secondary-background-color); font:inherit; font-weight:600; color:var(--primary-text-color); }
@@ -4128,6 +4263,16 @@ class AnyPrintHubCard extends HTMLElement {
         .rackRow .slots { gap:5px; }
         .overviewBox,.rackRow>section { padding:12px; }
       }
+      :host([data-arrangement=stack]) .printerDesk {grid-template-columns:minmax(0,1fr);}
+      :host([data-arrangement=status]) .overviewBox {order:-1;}
+      :host([data-density=large]) .metrics>div dd {font-size:1.45rem;}
+      :host([data-density=compact]) .overviewBox .metrics>div {padding:6px;}
+      .haLinks:not(:empty) {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(126px,100%),1fr));gap:7px;margin:12px 0;}
+      .haLinks button {display:grid;grid-template-columns:20px auto;gap:3px 7px;text-align:start;padding:9px;min-height:48px;
+        border:1px solid var(--divider-color);border-radius:11px;background:transparent;color:inherit;cursor:pointer;overflow-wrap:anywhere;}
+      .haLinks svg {grid-row:span 2;align-self:center;}
+      .haLinks small {color:var(--secondary-text-color);}
+      .haLinks .activeLink {color:var(--primary-color);}
       :host([data-detail]) .identity .model { width:60px; }
       :host([data-detail]) .metrics { gap:7px; grid-template-columns:repeat(auto-fit,minmax(min(116px,100%),1fr)); }
       :host([data-detail]) .metrics>div { padding:10px; border-radius:12px; background:var(--secondary-background-color,#8881); }
@@ -4181,11 +4326,29 @@ class AnyPrintHubCard extends HTMLElement {
     } else head.append(icon("cube"));
     const name = add(head,"div");
     name.className = "name";
-    add(name, "strong", printerTitle(a));
+    const display=this.config.display||{};
+    add(name, "strong", display.alias||printerTitle(a));
+    if(display.alias && display.alias!==printerTitle(a))add(name,"small",printerTitle(a));
     if(resin) add(name,"small",tr("Harzdruck · LCD","Resin · LCD"));
     if(device?.observation_only) add(name,"small",tr("Nur Anzeige","Monitoring only"));
     const status = on ? "Online" : state.state === "offline" ? "Offline" : tr("Nicht verfügbar", "Unavailable");
     add(head, "span", status).className = on ? "status online" : "status";
+    if(detail){
+      const links=add(card,"div");links.className="haLinks";
+      for(const [domain,glyph,text] of [["switch","plug",tr("Steckdose","Power")],["light","light",tr("Licht","Light")],
+        ["camera","camera",tr("Externe Kamera","External camera")]]){
+        const id=display[domain];
+        if(!id || !id.startsWith(domain+"."))continue;
+        const el=add(links,"button"), s=this.source.states[id];
+        el.append(icon(glyph));add(el,"span",text);
+        el.disabled=!s || s.state==="unavailable";
+        const status=add(el,"small",el.disabled?tr("Nicht verfügbar","Unavailable"):domain==="camera"?tr("Öffnen","Open"):
+          s.state==="on"?tr("An","On"):s.state==="off"?tr("Aus","Off"):"—");
+        status.className=s?.state==="on"?"activeLink":"";
+        el.title=s?.attributes.friendly_name||text;
+        el.onclick=()=>this.dispatchEvent(new CustomEvent("hass-more-info",{detail:{entityId:id},bubbles:true,composed:true}));
+      }
+    }
     const number = new Intl.NumberFormat(german(this.source) ? "de" : "en", {maximumFractionDigits: 2});
     const states = jobLabels(tr);
     const phase = Object.hasOwn(states, a.job_phase) ? states[a.job_phase] :
@@ -4356,7 +4519,7 @@ class AnyPrintHubCard extends HTMLElement {
         ["secondary_ace_humidity", "ACE 2 · Feuchte", "ACE 2 · Humidity"],
         ["print_count", "Drucke", "Prints"], ["total_print_time", "Druckzeit", "Print time"],
         ["total_material_used", "Material", "Material"], ["nozzle_diameter", "Durchmesser", "Diameter"]
-      ].filter(([key]) => Number.isFinite(a[key])
+      ].filter(([key]) => Number.isFinite(a[key]) && !display.hidden?.includes(key)
         && (!resin || ["print_count","total_print_time","total_material_used"].includes(key))
         && ((active && !detail) || (!active && a.work_state !== "free") || !["print_count","total_print_time","total_material_used"].includes(key))
         && !(key.startsWith("ace_") && groups?.ace_spools)
@@ -4376,8 +4539,10 @@ class AnyPrintHubCard extends HTMLElement {
           const target = a["target_" + key];
           const heating = (key === "nozzle_temperature" || key === "bed_temperature")
             && Number.isFinite(target) && target > 0 && a["target_" + key + "_unit"] === unit;
-          const formatted = number.format(value) + (heating ? " → " + number.format(target) : "");
-          add(metric, "dd", (formatted + " " + unit).trim());
+          const fahrenheit=display.temp==="F" && ["nozzle_temperature","bed_temperature"].includes(key) && unit==="°C";
+          const format=v=>number.format(fahrenheit?v*1.8+32:v);
+          const formatted = format(value) + (heating ? " → " + format(target) : "");
+          add(metric, "dd", (formatted + " " + (fahrenheit?"°F":unit)).trim());
         }
       }
     }

@@ -791,6 +791,30 @@ class CloudTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("wb_phase_target", read("hotbed_heating", target_temp=260))
         self.assertEqual(read("ace_filament_feeding", unit_no=1, channel_no=0)["wb_channel_no"].value, "0")
 
+    async def test_firmware_wire_and_redacted_monitor(self):
+        from custom_components.anyprinthub import maintenance
+        self.api.token = "session"
+        self.http.request.side_effect = [response({"code": 1, "data": data}) for data in (
+            {"update_status": 1}, {"target_version": "1.1"}, {"target_version": "1.2"}, [], {"id": 5})]
+        calls = []
+        self.api.observer = lambda *args: calls.append(args)
+        await self.api.install_firmware("5", "printer", "1.0", "1.1")
+        req = self.http.request.call_args
+        assert req.args[0] == "GET" and req.args[1].endswith("/work/printer/update_version")
+        assert req.kwargs["params"] == {"id": "5", "target_version": "1.0"}
+        await self.api.install_firmware("5", "ace1", "1.0", "1.1")
+        req = self.http.request.call_args
+        assert req.args[0] == "POST" and req.args[1].endswith("/v2/printer/update_multi_color_box_version")
+        assert req.kwargs["json"] == {"id": 5, "box_id": 1}
+        with self.assertRaises(CloudError):
+            await self.api.install_firmware("5", "ace0", "1.0", "1.1")
+        assert not calls and self.http.request.call_count == 3
+        assert maintenance.newer("1.9", "1.10") and not maintenance.newer("1.10", "1.9")
+        assert not maintenance.newer("2.0", "2.0-beta")
+        await self.api.printers()
+        await self.api.info("5")
+        assert [x[:3] for x in calls] == [(None, "printers", "ok"), ("5", "detail", "ok")]
+
     async def test_workbench_status_orders_only_and_cloud_routes(self):
         from custom_components.anyprinthub import workbench as wb
         self.api.token = "session"

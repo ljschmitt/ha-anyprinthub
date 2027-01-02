@@ -32,6 +32,8 @@ PROJECT_INFO = "/v2/project/info"
 PROJECTS = "/work/project/getProjects"
 PROPERTIES = "/v5/printer/properties/query"
 ORDER = "/work/operation/sendOrder"
+UPDATE_PRINTER = "/work/printer/update_version"
+UPDATE_ACE = "/v2/printer/update_multi_color_box_version"
 FILES = "/work/index/files"
 STORE = "/work/index/getUserStore"
 GCODE = "/work/gcode/infoFdm"
@@ -159,11 +161,31 @@ class Cloud:
     device_id: str | None = None
     retry_at: float = field(default=0, init=False)
 
-    async def _request(self, path, *, access=None, printer_id=None, payload=None, page=1, language="US"):
+    observer: object = field(default=None, init=False, repr=False)
+
+    async def _request(self, path, **kwargs):
+        # Record only fixed categories for polling, never URLs, account IDs, bodies or headers.
+        category = {PRINTERS: "printers", INFO: "detail", PROJECTS: "projects",
+                    PROFILE: "account"}.get(path)
+        started = time.monotonic()
+        result = "error"
+        try:
+            data = await self._send_request(path, **kwargs)
+            result = "ok"
+            return data
+        except CloudError as error:
+            if error.reason in ("invalid_auth", "rate_limited", "cannot_connect"):
+                result = error.reason
+            raise
+        finally:
+            if category and self.observer:
+                self.observer(kwargs.get("printer_id"), category, result, round((time.monotonic()-started)*1000))
+
+    async def _send_request(self, path, *, access=None, printer_id=None, payload=None, page=1, language="US"):
         if time.monotonic() < self.retry_at:
             raise CloudError("rate_limited", retry_at=self.retry_at)
         if path not in (LOGIN, PROFILE, PRINTERS, INFO, PROJECTS, PROJECT_INFO, PROPERTIES, ORDER, FILES, STORE, GCODE, workbench.REASONS, guide.FILE_DETAILS,
-                        *workbench.PARAMS, *FILE_WRITES):
+                        *workbench.PARAMS, UPDATE_PRINTER, UPDATE_ACE, *FILE_WRITES):
             raise ValueError("Unsupported operation")
         if path == LOGIN:
             if self.profile != "slicer" or not valid_token(access):
@@ -179,7 +201,9 @@ class Cloud:
                 args = {"params": {workbench.PARAMS[path]: printer_id}}
             if path == PROJECTS:
                 args = {"params": {"page": str(page), "limit": "50"}}
-            if path in (PROPERTIES, ORDER, FILES, STORE, guide.FILE_DETAILS, *FILE_WRITES):
+            if path == UPDATE_PRINTER:
+                args = {"params": payload}
+            if path in (PROPERTIES, ORDER, FILES, STORE, guide.FILE_DETAILS, UPDATE_ACE, *FILE_WRITES):
                 args = {"json": payload}
         try:
             async with self.session.request(
@@ -566,6 +590,21 @@ class Cloud:
             payload["data"] = {}
         # A delivery acknowledgement is not proof of any device state.
         await self._request(ORDER, payload=payload)
+
+    async def install_firmware(self, pid, unit, current, target):
+        """One vendor request. The printer endpoint uses the *installed* version (V1)."""
+        if (self.profile != "slicer" or not hardware.identifier(pid) or not guide.version(current)
+                or not guide.version(target) or current == target or unit not in ("printer", "ace0", "ace1")):
+            raise ValueError
+        if unit == "printer":
+            reply = await self._request(UPDATE_PRINTER, payload={"id": str(pid), "target_version": current})
+            accepted = (isinstance(reply, dict) and type(reply.get("update_status")) is int
+                        and reply["update_status"] == 1 and reply.get("target_version", target) == target)
+        else:
+            reply = await self._request(UPDATE_ACE, payload={"id": int(pid), "box_id": int(unit[-1])})
+            accepted = isinstance(reply, dict) and reply.get("target_version") == target
+        if not accepted:
+            raise CloudError()
 
     async def query_lights(self, printer):
         """Slicer HTTP query. Only an MQTT response can confirm the actual state."""

@@ -94,11 +94,22 @@ class AnyPrintHubPanel extends HTMLElement {
   update() {
     const h=this.source, t=this.tr;
     if(!h) return;
-    const list=sources(h).sort((a,b)=>title(a).localeCompare(title(b),h.language,{numeric:true}));
+    const prefs=this.optionsForUser();
+    const priority=p=>prefs.order?.indexOf(p.entity_id) ?? -1;
+    const list=sources(h).map(p=>{
+      const alias=prefs.devices?.[p.entity_id]?.alias;
+      if(!alias)return p;
+      if(this.named?.get(p)?.alias!==alias){
+        this.named??=new WeakMap();
+        this.named.set(p,{alias,value:{...p,attributes:{...p.attributes,friendly_name:alias}}});
+      }
+      return this.named.get(p).value;
+    }).sort((a,b)=>(priority(a)<0?Infinity:priority(a))-(priority(b)<0?Infinity:priority(b)) ||
+      title(a).localeCompare(title(b),h.language,{numeric:true}));
     let p=list.find(s=>s.entity_id===this.selected);
     if(!p) {
       this.tab="overview";
-      p=list[0];
+      p=list.find(s=>s.entity_id===prefs.favorite) || list[0];
       this.selected=p?.entity_id;
     }
     const tabs=this.tabs(p);
@@ -236,8 +247,9 @@ class AnyPrintHubPanel extends HTMLElement {
           if(busy && finite(a.job_on_time) && !finite(a.resin_ml)) add(temperatures,"span",fmt(h,a.job_on_time,3)+" s").prepend(icon("clock"));
         } else for(const [field,glyph,desc] of [["nozzle_temperature","nozzle",t("Düse","Nozzle")],
           ["bed_temperature","bed",t("Druckbett","Bed")]]) {
-          if(!finite(a[field])) continue;
-          const val=add(temperatures,"span",fmt(h,a[field])+" °C");
+          const display=this.optionsForUser().devices[p.entity_id];
+          if(!finite(a[field]) || display?.hidden?.includes(field)) continue;
+          const val=add(temperatures,"span",display?.temp==="F"?fmt(h,a[field]*1.8+32)+" °F":fmt(h,a[field])+" °C");
           val.prepend(icon(glyph));val.title=desc;val.setAttribute("aria-label",desc+" "+val.textContent);
         }
         if(!temperatures.childElementCount && finite(a.print_count))
@@ -280,12 +292,21 @@ class AnyPrintHubPanel extends HTMLElement {
   }
   card(node,p,view) {
     const card=add(node,"anyprinthub-card");
-    card.setConfig({entity:p.entity_id});
+    card.setConfig({entity:p.entity_id,display:this.optionsForUser().devices?.[p.entity_id]});
     if(!view) card.setAttribute("data-detail","");
     card.hass=this.source;
     if(view) card.mountWorkspace(view);
     this.cards.push(card);
     return card;
+  }
+  optionsForUser(data) {
+    const key="anyprinthub.preferences."+this.source.user?.id;
+    try{
+      if(data)localStorage.setItem(key,JSON.stringify(data));
+      const saved=JSON.parse(localStorage.getItem(key));
+      return saved && typeof saved==="object" && !Array.isArray(saved) && Array.isArray(saved.order) &&
+        saved.devices && typeof saved.devices==="object" ? saved : {order:[],devices:{}};
+    }catch{return data?null:{order:[],devices:{}};}
   }
   layout(entity,save) {
     const key="anyprinthub.layout."+this.source.user?.id+"."+entity;
@@ -298,7 +319,12 @@ class AnyPrintHubPanel extends HTMLElement {
   applyLayout(entity) {
     if(this.tab!=="printer" || entity!==this.selected) return;
     const card=this.content.querySelector("anyprinthub-card[data-detail]");
-    if(card) card.setAttribute("data-hide",this.layout(entity).join(" "));
+    if(card){
+      card.setAttribute("data-hide",this.layout(entity).join(" "));
+      const display=this.optionsForUser().devices?.[entity]||{};
+      card.dataset.arrangement=display.arrangement||"auto";
+      card.dataset.density=display.density||"normal";
+    }
   }
   page(p) {
     const main=this.content,a=p.attributes,t=this.tr;
@@ -373,12 +399,14 @@ class AnyPrintHubPanel extends HTMLElement {
     const sections=[
       ["printers","printer",t("Drucker","Printers"),t("Drucker auswählen und verwalten","Select and manage printers")],
       ["layout","grid",t("Darstellung","Appearance"),t("Druckeransicht anpassen","Customize printer view")],
+      ["links","light",t("HA-Geräte","HA devices"),t("Steckdose, Licht und Kamera verknüpfen","Link power, lighting and camera")],
       ["camera","camera",t("Kamera","Camera"),t("App-Status, Version und Updates","App status, version and updates")],
       ["filament","reel",t("Filament","Filament"),t("Verbrauch und Einstellungen je Rolle","Usage and individual spool settings")],
       ["cost","euro",t("Kosten","Costs"),t("Material, Leistung und Strompreis","Material, power and electricity rates")],
       ["diagnostics","pulse",t("Diagnose","Diagnostics"),admin?t("Verbindung und Diagnoseexport","Connection and diagnostic export"):t("Verbindungsstatus","Connection status")],
       ["about","info",t("Über AnyPrintHub","About AnyPrintHub"),t("Version und Änderungen","Version and changes")],
-      ["migration","history",t("Migration","Migration"),t("V1-Zuordnung prüfen","Preview V1 mapping")]
+      ["migration","history",t("Migration","Migration"),t("V1-Zuordnung und Automationen prüfen","Review V1 mapping and automations")],
+      ["check","yes",t("Installationscheck","Installation check"),t("Datenbank, Sicherung und Beta-Bereitschaft","Database, backup and beta readiness")]
     ];
     let selected=this.selected, section, signature, inventoryChanged=false;
     const identity=()=>JSON.stringify(this.previous.map(p=>[p.entity_id,title(p),p.attributes.device_profile?.technology,
@@ -417,7 +445,7 @@ class AnyPrintHubPanel extends HTMLElement {
         return btn;
       };
       const open=()=>{dialog.close();this.go("printer",selected);};
-      const perPrinter=["layout","cost","diagnostics","migration","filament"].includes(key);
+      const perPrinter=["layout","cost","diagnostics","migration","filament","links","check"].includes(key);
       if(perPrinter && current) {
         const label=part(page,"label","prefPrinter",t("Drucker","Printer"));
         const select=add(label,"select");
@@ -428,9 +456,33 @@ class AnyPrintHubPanel extends HTMLElement {
         select.value=selected;
         select.onchange=()=>{selected=select.value;show(key);};
       }
+      const prefs=this.optionsForUser();
+      const entry=prefs.devices[selected]||{};
+      const save=()=>{
+        prefs.devices[selected]=entry;
+        if(!this.optionsForUser(prefs)){
+          add(page,"p",t("Speichern im Browser nicht möglich.","Browser storage unavailable.")).role="alert";return;
+        }
+        dialog.close();
+        this.previous=[];
+        if(this.tab==="printer" && this.selected===selected){
+          const card=this.content.querySelector("anyprinthub-card[data-detail]");
+          if(card)card.setConfig({entity:selected,display:entry});
+          this.applyLayout(selected);
+        }
+        this.update();
+      };
+      const selectOption=(root,text,options,value,change)=>{
+        const wrap=part(root,"label","prefPrinter",text), el=add(wrap,"select");
+        for(const [id,label] of options)el.add(new Option(label,id));
+        el.value=value;
+        el.onchange=()=>change(el.value);
+        return el;
+      };
+      const submit=()=>button(page,"prefAction","yes",t("Im Browser speichern","Save in browser"),save);
       if(!key) {
         for(const [id,glyph,text,hint] of sections) {
-          if(!admin && ["migration","camera"].includes(id)) continue;
+          if(!admin && ["migration","camera","check"].includes(id)) continue;
           if(id==="filament" && (!admin || current?.attributes.device_profile?.technology!=="fdm")) continue;
           if(id==="migration") part(page,"h3","prefGroup",t("Erweitert","Advanced"));
           row(id,glyph,text,hint,()=>show(id));
@@ -439,8 +491,8 @@ class AnyPrintHubPanel extends HTMLElement {
         field(t("Version","Version"),version || "—");
         field("Build",build || "—");
         part(page,"h3","prefGroup",t("Neu in diesem Build","New in this build"));
-        add(page,"p",t("Passe die Druckeransicht an, verwalte Lagerrollen und prüfe den Verbindungsverlauf. Im Dateimanager kannst du 3MF-Druckplatten lokal ansehen.",
-          "Customize the printer view, track spare spools and review connectivity. Preview 3MF plates locally in Files."));
+        add(page,"p",t("Verknüpfe HA-Geräte, vergleiche den Materialverbrauch und prüfe V1-Verweise. Firmwareupdates erfordern eine eigene Bestätigung im Druckassistenten.",
+          "Link HA devices, compare material usage and check V1 references. Firmware updates require separate confirmation in the print assistant."));
         const log=link(t("Änderungen auf GitHub","Changes on GitHub"),
           "https://github.com/ljschmitt/ha-anyprinthub/commits/feature/anyprinthub-v2-migration/");
         log.target="_blank";log.rel="noopener noreferrer";
@@ -456,12 +508,54 @@ class AnyPrintHubPanel extends HTMLElement {
           btn.setAttribute("aria-pressed",String(active));
           btn.lastChild.remove();
         }
+        const original=printerTitle(this.source.states[selected].attributes);
+        const label=part(page,"label","prefPrinter",t("Anzeigename","Display name"));
+        const alias=add(label,"input");
+        alias.maxLength=50;alias.placeholder=original;alias.value=entry.alias||"";
+        alias.oninput=()=>entry.alias=alias.value.trim();
+        add(page,"small",t("Nur in diesem Browser. Die Namen in HA und auf dem Drucker bleiben erhalten.",
+          "Only in this browser. HA and printer names stay unchanged."));
+        const pos=list.findIndex(p=>p.entity_id===selected);
+        const ids=list.map(p=>p.entity_id);
+        selectOption(page,t("Position","Position"),ids.map((_,i)=>[String(i),String(i+1)]),String(pos),index=>{
+          const ordered=ids.filter(id=>id!==selected);
+          ordered.splice(Number(index),0,selected);
+          prefs.order=ordered;
+        });
+        selectOption(page,t("Standarddrucker","Default printer"),[["",t("Erster der Liste","First in list")],
+          ...list.map(p=>[p.entity_id,title(p)])],prefs.favorite||"",id=>prefs.favorite=id);
+        const orphan=[...new Set([...Object.keys(prefs.devices),...prefs.order,prefs.favorite])].filter(id=>id&&!ids.includes(id));
+        if(orphan.length){
+          add(page,"p",orphan.length+t(" gespeicherte Drucker fehlen in der aktuellen Ansicht. Prüfe zuerst deine Geräteauswahl.",
+            " saved printers missing from this view. Check selected devices first."));
+          button(page,"prefAction","close",t("Lokale Verweise entfernen","Clear local references"),e=>{
+            for(const id of orphan)delete prefs.devices[id];
+            prefs.order=prefs.order.filter(id=>ids.includes(id));
+            if(orphan.includes(prefs.favorite))prefs.favorite="";
+            e.currentTarget.disabled=true;
+          });
+        }
+        submit();
         button(page,"prefAction","printer",t("Druckeransicht öffnen","Open printer view"),open);
         if(admin && device) link(t("Gerät in HA verwalten","Manage device in HA"),
           "/config/devices/device/"+encodeURIComponent(device));
         page.update=()=>page.querySelectorAll(".prefRow small").forEach((el,i)=>{
           el.textContent=online(this.source.states[list[i].entity_id])?"Online":"Offline";
         });
+      } else if(key==="links"){
+        add(page,"p",t("Öffne verknüpfte Geräte in der Druckeransicht über den HA-Gerätedialog. Es wird nichts automatisch geschaltet.",
+          "Open linked entities in the printer view using the HA dialog. Nothing switches automatically."));
+        for(const [domain,text] of [["switch",t("Steckdose","Power switch")],["light",t("Beleuchtung","Lighting")],["camera",t("Externe Kamera","External camera")]]){
+          const choices=Object.values(this.source.states).filter(s=>s.entity_id?.startsWith(domain+".") &&
+            !s.attributes?.anyprinthub && (!device || this.source.entities?.[s.entity_id]?.device_id!==device))
+            .map(s=>[s.entity_id,(s.attributes.friendly_name||s.entity_id)+" · "+s.entity_id])
+            .sort((a,b)=>a[1].localeCompare(b[1]));
+          if(entry[domain]&&!choices.some(([id])=>id===entry[domain]))choices.unshift([entry[domain],t("Nicht verfügbar","Unavailable")]);
+          selectOption(page,text,[["",t("Keine Verknüpfung","No link")],...choices],entry[domain]||"",value=>entry[domain]=value);
+        }
+        submit();
+      } else if(key==="check" && admin) {
+        this.installationCheck(page,current);
       } else if(key==="layout") {
         const hidden=new Set(this.layout(selected));
         const switches=part(page,"div","layoutRows");
@@ -491,6 +585,23 @@ class AnyPrintHubPanel extends HTMLElement {
           el.setAttribute("aria-checked",String(!hidden.has(id)));
           part(el,"i","toggleTrack");
         }
+        const extra=part(page,"details","extraLayout");
+        add(extra,"summary",t("Anordnung & Messwerte","Arrangement & readings"));
+        selectOption(extra,t("Anordnung","Arrangement"),[["auto",t("Automatisch","Auto")],["stack",t("Untereinander","Stacked")],
+          ["status",t("Status zuerst","Status first")]],entry.arrangement||"auto",v=>entry.arrangement=v);
+        selectOption(extra,t("Messwertgröße","Reading size"),[["normal","Standard"],["large",t("Groß","Large")],["compact",t("Kompakt","Compact")]],
+          entry.density||"normal",v=>entry.density=v);
+        if(current.attributes.device_profile?.technology!=="resin"){
+          selectOption(extra,t("Düse und Druckbett","Nozzle and bed"),[["C","°C"],["F","°F"]],entry.temp||"C",v=>entry.temp=v);
+          const omit=new Set(entry.hidden||[]);
+          for(const [key,text] of [["nozzle_temperature",t("Düse","Nozzle")],["bed_temperature",t("Druckbett","Bed")],
+               ["nozzle_diameter",t("Durchmesser","Diameter")]]){
+            const row=add(extra,"label"), tick=add(row,"input");
+            tick.type="checkbox";tick.checked=!omit.has(key);add(row,"span",text);
+            tick.onchange=()=>{if(tick.checked)omit.delete(key);else omit.add(key);entry.hidden=[...omit];};
+          }
+        }
+        button(extra,"prefAction","yes",t("Im Browser speichern","Save in browser"),save);
         button(page,"prefAction","refill",t("Alle Bereiche anzeigen","Show all sections"),()=>{
           hidden.clear();persist();show(key);
         });
@@ -557,6 +668,56 @@ class AnyPrintHubPanel extends HTMLElement {
     show();
     dialog.showModal();
   }
+  async installationCheck(page,printer) {
+    const t=this.tr;
+    const out=part(page,"section","checks");
+    out.role="status";
+    const load=async()=>{
+      reload.disabled=true;
+      out.textContent=t("Prüfe Installation und Sicherungsstand …","Checking installation and backups …");
+      const [health,info]=await Promise.allSettled([
+        this.source.callWS({type:"anyprinthub/assistant",action:"check_install",entity_id:printer.entity_id}),
+        this.source.callWS({type:"backup/info"})
+      ]);
+      if(!out.isConnected)return;
+      out.replaceChildren();
+      const data=health.value, list=info.value?.backups||[];
+      const times=list.filter(b=>b.homeassistant_included===true).map(b=>Date.parse(b.date))
+        .filter(time=>Number.isFinite(time)&&time<=Date.now());
+      const last=times.length?Math.max(...times):null;
+      const report={version,build,checks:{}};
+      const line=(key,text,ok,details)=>{
+        const row=part(out,"div","checkLine");
+        row.append(icon(ok?"yes":"info"));
+        row.classList.toggle("pass",!!ok);
+        const value=add(row,"span");
+        add(value,"b",text);add(value,"small",details);
+        report.checks[key]=!!ok;
+      };
+      const review=t("Prüfen","Review");
+      line("panel",t("Dashboard","Dashboard"),version&&build,[version,build].filter(Boolean).join(" · ")||review);
+      line("database",t("Lokaler Verlauf","Local history"),data?.database,data?.database?t("SQLite-Prüfung bestanden","SQLite check passed"):review);
+      line("model",t("Modellprofil","Model profile"),data?.known&&!data.limited,printer.attributes.device_profile?.model||review);
+      line("cloud","Cloud",data?.cloud==="connected",data?.cloud==="connected"?t("Verbunden","Connected"):review);
+      line("mqtt","MQTT",data?.subscribed,data?.subscribed?t("Abonnements bestätigt","Subscriptions confirmed"):t("Aus oder unbestätigt","Off or unconfirmed"));
+      line("backup",t("Sicherung mit HA-Konfiguration","HA configuration backup"),
+        last && Date.now()-last<7*86400000 && !Object.keys(info.value?.agent_errors||{}).length,
+        last?new Date(last).toLocaleString(this.source.language):t("Keine Sicherung nachweisbar","No backup verified"));
+      const link=part(out,"a","prefAction",t("Sicherungen öffnen","Open backups"));link.href="/config/backup";
+      button(out,"prefAction","save",t("Prüfbericht speichern","Save check report"),()=>this.exportChecks(report,"installation"));
+      reload.disabled=false;
+    };
+    add(page,"p",t("Hinweis bei fehlender oder über sieben Tage alter Sicherung. Kein Wiederherstellungstest. Prüfe vor dem Umstieg auch deine Automationen.",
+      "Flags missing backups and backups over seven days old. No restore is performed. Review automations before switching."));
+    const reload=button(page,"prefAction","refill",t("Erneut prüfen","Check again"),load);
+    await load();
+  }
+  exportChecks(report,name){
+    const link=document.createElement("a");
+    link.download="anyprinthub-"+name+".json";
+    link.href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:"application/json"}));
+    link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+  }
   diagnosticHistory(page,entity_id) {
     const t=this.tr;
     const root=part(page,"section","historyBox");
@@ -602,6 +763,28 @@ class AnyPrintHubPanel extends HTMLElement {
           add(line,"time",new Date(Date.now()-1000*e.age_s).toLocaleTimeString(this.source.language));
           add(line,"span","Cloud · "+(names[e.cloud]||t("Prüfen","Check"))+" / MQTT · "+(names[e.mqtt]||t("Prüfen","Check")));
         }
+        const rec=result.recording;
+        const trace=part(content,"div","trace");
+        add(trace,"b",t("Kurzdiagnose","Short recording"));
+        add(trace,"small",rec?t("Aufzeichnung","Recording")+" · "+rec.seconds+" s · "+(rec.active?t("Aktiv","Active"):t("Beendet","Ended")):
+          t("15 Minuten · API-Zeiten und MQTT-Typen ohne Inhalte","15 minutes · API timings and MQTT types without payloads"));
+        const samples=rec?.samples||[];
+        if(samples.length){
+          const details=part(trace,"details","extraLayout");
+          add(details,"summary",samples.length+t(" Einträge"," events"));
+          for(const s of samples.slice(-12).reverse()){
+            add(details,"small","+"+s.second+" s · "+(s.source==="mqtt"?"MQTT":"API")+" · "+s.kind+" · "+s.result+
+              (Number.isFinite(s.ms)?" · "+s.ms+" ms":""));
+          }
+        }
+        const toggle=button(trace,"traceButton",rec?.active?"close":"pulse",rec?.active?t("Aufnahme beenden","Stop recording"):
+          t("15 Minuten aufzeichnen","Record for 15 minutes"),async()=>{
+          toggle.disabled=true;
+          try{
+            await this.source.callWS({type:"anyprinthub/assistant",entity_id,action:rec?.active?"stop_record":"record"});
+            await load();
+          }catch{toggle.disabled=false;add(trace,"small",t("Aufnahme nicht verfügbar.","Recording unavailable."));}
+        });
       }catch{add(content,"p",t("Verlauf nicht verfügbar. Versuche es erneut.","History unavailable. Try again."));}
       finally{refresh.disabled=false;}
     };
@@ -633,6 +816,39 @@ class AnyPrintHubPanel extends HTMLElement {
     }
     button(page,"prefAction","refill",t("Status prüfen","Check status"),refresh);
   }
+  compatibility(row){
+    const t=this.tr, old=this.source.states[row.target], current=this.source.states[row.source];
+    const warnings=[];
+    const key=row.target.split(".").pop();
+    if(key.endsWith("_current_status")) warnings.push(t("V1 meldet busy / available. V2 meldet online / offline. Nutze für Aktivität die Binärsensoren.",
+      "V1 reports busy / available. V2 reports online / offline. Use the activity binary sensors."));
+    if(/_file_list_(local|udisk|cloud)$/.test(key))warnings.push(t("V2 zählt Dateien. Ersetze die V1-Abfrage auf loaded und file_info. Dateinamen sind optional.",
+      "V2 counts files. Replace V1 checks for loaded and file_info. File names are optional."));
+    if(key.endsWith("_job_state"))warnings.push(t("Prüfe die Zustandsnamen und die separate Druckphase.","Check state names and the separate job phase."));
+    if(row.source!==row.target && old && current){
+      const a=old.attributes,b=current.attributes;
+      if(a.unit_of_measurement!==b.unit_of_measurement)warnings.push(t("Einheit","Unit")+" · "+(a.unit_of_measurement||"—")+" → "+(b.unit_of_measurement||"—"));
+      const missing=Object.keys(a).filter(k=>!Object.hasOwn(b,k)&&!["friendly_name","icon","entity_picture"].includes(k));
+      if(missing.length)warnings.push(t("Fehlende Attribute","Missing attributes")+" · "+missing.slice(0,8).join(", "));
+      if(a.options && JSON.stringify(a.options)!==JSON.stringify(b.options))warnings.push(t("Zustandswerte weichen ab.","State options differ."));
+    }
+    return warnings;
+  }
+  async references(row,host){
+    const t=this.tr;
+    host.textContent=t("Suche Verweise …","Looking up references …");
+    try{
+      const refs=new Set();
+      for(const id of new Set([row.target,row.source])){
+        const found=await this.source.callWS({type:"search/related",item_type:"entity",item_id:id});
+        for(const ref of [...(found.automation||[]),...(found.script||[])])refs.add(ref);
+      }
+      host.replaceChildren();
+      for(const id of refs)add(host,"small",this.source.states[id]?.attributes.friendly_name||id);
+      if(!refs.size)add(host,"small",t("Keine direkten Verweise gefunden.","No direct references found."));
+      add(host,"small",t("Vorlagen und YAML zusätzlich prüfen.","Also check templates and YAML."));
+    }catch{host.textContent=t("Verweise in HA manuell prüfen.","Check references manually in HA.");}
+  }
   migration(dialog,device) {
     const t=this.tr;
     add(dialog,"p",t("Wähle den bisherigen Namensanfang des Druckers oder tippe ihn ein. Bei sensor.kobra_x_current_status ist das kobra_x.",
@@ -654,6 +870,14 @@ class AnyPrintHubPanel extends HTMLElement {
         const names={available:t("Frei","Available"),occupied:t("Belegt","Occupied"),unchanged:t("Unverändert","Unchanged")};
         add(out,"p",t("Nur V2-Entitäten. Jede Änderung einzeln bestätigen. Prüfe anschließend Automationen und Dashboards.",
           "V2 entities only. Confirm each change separately. Review automations and dashboards afterwards."));
+        for(const row of rows)row.warnings=this.compatibility(row);
+        const count=rows.filter(r=>r.warnings.length).length;
+        add(out,"p",count+t(" Zuordnungen mit Hinweisen. Deaktivierte V1-Entitäten liefern keine Live-Werte zum Vergleich.",
+          " mappings with notes. Disabled V1 entities provide no live values for comparison."));
+        button(out,"traceButton","save",t("Kurzbericht ohne IDs","Summary without IDs"),()=>this.exportChecks({
+          version,build,total:rows.length,review:count,occupied:rows.filter(r=>r.state==="occupied").length,
+          available:rows.filter(r=>r.state==="available").length,restorable:rows.filter(r=>r.can_restore).length
+        },"migration"));
         const filters=part(out,"div","mapFilters");
         const search=add(out,"input");
         search.type="search";
@@ -661,7 +885,7 @@ class AnyPrintHubPanel extends HTMLElement {
         search.setAttribute("aria-label",search.placeholder);
         const results=add(out,"div");
         let filter="all";
-        const matches=(row,key)=>key==="all" || (key==="undo"?row.original:row.state===key);
+        const matches=(row,key)=>key==="all" || (key==="review"?row.warnings.length:key==="undo"?row.original:row.state===key);
         const change=(row,undo)=>{
           const target=undo?row.original:row.target;
           results.replaceChildren();
@@ -696,6 +920,9 @@ class AnyPrintHubPanel extends HTMLElement {
             add(item,"b",names[row.state]);
             add(item,"small",row.source);
             if(row.source!==row.target) add(item,"small","→ "+row.target);
+            for(const warning of row.warnings)part(item,"small","compatNote",warning);
+            const refs=add(item,"div");
+            button(item,"traceButton","info",t("Automationen prüfen","Check automations"),()=>this.references(row,refs));
             if(row.state==="available" && filter!=="undo") button(item,"prefAction","arrow",t("Umbenennen","Rename"),()=>change(row,false));
             if(row.original){
               add(item,"small",t("Vorher ","Previous ")+row.original);
@@ -705,7 +932,7 @@ class AnyPrintHubPanel extends HTMLElement {
           }
           if(!results.childElementCount) add(results,"p",t("Keine passenden Entitäten.","No matching entities."));
         };
-        for(const [key,text] of Object.entries({all:t("Alle","All"),...names,undo:t("Rückweg","Restore")})){
+        for(const [key,text] of Object.entries({all:t("Alle","All"),...names,review:t("Hinweise","Notes"),undo:t("Rückweg","Restore")})){
           const count=rows.filter(row=>matches(row,key)).length;
           const btn=button(filters,"",null,text+" · "+count,()=>{filter=key;render();});
           btn.dataset.filter=key;btn.disabled=!count;
@@ -987,6 +1214,10 @@ const styles=`
   .inbox {padding:16px 20px;width:min(460px,94vw);max-height:80dvh;background:var(--surface);color:var(--ink);
     border:1px solid var(--border);border-radius:18px;overscroll-behavior:contain;}
   .migration input {display:block;width:100%;margin-top:6px;padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--surface);color:inherit;}
+  .extraLayout {margin:10px 0;}
+  .extraLayout summary {padding:14px 0;cursor:pointer;font-weight:600;}
+  .extraLayout label:not(.prefPrinter) {display:flex;align-items:center;gap:12px;min-height:44px;}
+  .extraLayout input[type=checkbox] {width:20px;height:20px;accent-color:var(--primary-color);}
   .prefixChoices:not(:empty) {display:flex;flex-wrap:wrap;gap:6px;margin:10px 0;}
   .prefixChoices small {width:100%;}
   .prefixChoices button {max-width:100%;display:flex;align-items:center;gap:6px;font-size:13px;border-radius:12px;padding:8px 10px;background:var(--well);min-height:42px;text-align:start;}
@@ -1017,7 +1248,8 @@ const styles=`
   .prefGroup {color:var(--muted);font-size:13px;font-weight:600;margin:10px 0 0;padding:14px 0 4px;border-top:1px solid var(--border);}
   .prefRow + .prefGroup {padding-inline:10px;}
   .prefPrinter {display:block;color:var(--muted);font-size:13px;margin:0 0 16px;}
-  .prefPrinter select {display:block;margin-top:5px;width:100%;font-size:15px;color:var(--ink);background:var(--well);text-overflow:ellipsis;}
+  .prefRow + .prefPrinter {margin-top:14px;}
+  .prefPrinter input,.prefPrinter select {box-sizing:border-box;min-width:0;min-height:44px;border:1px solid var(--border);border-radius:11px;padding:8px 10px;display:block;margin-top:5px;width:100%;font-size:15px;color:var(--ink);background:var(--well);text-overflow:ellipsis;}
   .prefField {display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:44px;padding:8px 0;}
   .prefField span {color:var(--muted);}
   .prefField b {text-align:end;}
@@ -1031,6 +1263,14 @@ const styles=`
   .toggleTrack::before {content:"";width:18px;height:18px;border-radius:50%;background:var(--surface);}
   .toggleRow[aria-checked=true] .toggleTrack {background:var(--accent);justify-content:flex-end;}
   .historyBox {padding:10px 12px 12px;background:var(--well);border-radius:14px;margin:12px 0;}
+  .trace {margin-top:16px;border-top:1px solid var(--border);padding-top:12px;}
+  .trace small,.checkLine small,.mapping small {display:block;line-height:1.55;overflow-wrap:anywhere;}
+  .traceButton {display:inline-flex;align-items:center;gap:8px;min-height:44px;background:transparent;color:var(--primary-text-color);font-size:13px;font-weight:600;}
+  .traceButton svg {color:var(--accent);width:18px;}
+  .checkLine {display:flex;align-items:center;gap:14px;padding:12px 0;border-bottom:1px solid var(--border);}
+  .checkLine svg {color:var(--warning-color,#df9b32);width:22px;flex:none;}
+  .checkLine.pass svg {color:var(--accent);}
+  .compatNote {background:var(--well);padding:10px;border-radius:9px;margin:6px 0;}
   .historyLine {display:grid;grid-template-columns:9px auto 1fr;gap:8px;align-items:baseline;font-size:.84rem;margin-top:12px;line-height:1.5;}
   .historyLine::before {content:"";width:8px;height:8px;border-radius:50%;background:var(--muted);}
   .historyLine.ok::before {background:var(--accent);}

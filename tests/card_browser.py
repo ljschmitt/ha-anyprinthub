@@ -494,7 +494,33 @@ def dashboard(browser, origin="https://example.test/"):
     gear = page.get_by_role("button", name="Einstellungen", exact=True)
     gear.click()
     prefs = page.locator("dialog.preferences")
-    assert prefs.locator(".prefRow").count() == 8
+    assert prefs.locator(".prefRow").count() == 10
+    page.evaluate("""() => {
+      source.states["light.example"]={entity_id:"light.example",attributes:{friendly_name:"Example"},state:"on"};
+      panel.addEventListener("hass-more-info",e=>window.testLink=e.detail.entityId);
+    }""")
+    prefs.locator("[data-section=links]").click()
+    prefs.locator("select").nth(2).select_option("light.example")
+    prefs.get_by_text("Im Browser speichern").click()
+    page.locator(".haLinks button").click()
+    assert page.evaluate("testLink==='light.example'")
+    gear.click()
+    prefs.locator("[data-section=layout]").click()
+    prefs.locator(".extraLayout summary").click()
+    prefs.locator(".extraLayout select").first.select_option("stack")
+    prefs.locator(".extraLayout select").last.select_option("F")
+    prefs.get_by_text("Im Browser speichern").click()
+    assert "71,6 °F" in page.locator(".overviewBox .metrics").inner_text()
+    assert page.locator("[data-arrangement=stack]").count()==1
+    gear.click()
+    prefs.locator("[data-section=printers]").click()
+    prefs.locator(".prefPrinter input").fill("Test printer")
+    prefs.locator(".prefPrinter select").last.select_option("sensor.two")
+    prefs.get_by_text("Im Browser speichern").click()
+    assert "Test printer" in page.locator(".overviewBox .identity").inner_text()
+    page.evaluate("""()=>{localStorage.removeItem("anyprinthub.preferences."+source.user.id);
+      panel.go("printer","sensor.two");}""")
+    gear.click()
     assert page.evaluate("!calls.length && !probes")
     back = prefs.get_by_role("button", name="Zurück", exact=True)
     prefs.locator("[data-section=layout]").click()
@@ -534,6 +560,9 @@ def dashboard(browser, origin="https://example.test/"):
       window.settingsCalls=[];
       const original=source.callWS;
       source.callWS=async m=>{
+        if(m.type==="backup/info")return {backups:[{date:new Date().toISOString(),homeassistant_included:true}]};
+        if(m.action==="check_install")return {database:true,known:true,subscribed:true,cloud:"connected"};
+        if(m.type==="search/related")return {automation:["automation.test"]};
         if(m.type==="supervisor/api" && m.method==="get" && m.endpoint==="/addons") {
           settingsCalls.push("app");
           return {addons:[{slug:"local_anyprinthub_camera",version:"0.1.0",state:"started",
@@ -548,6 +577,9 @@ def dashboard(browser, origin="https://example.test/"):
       }
       panel.hass=source;
     }""")
+    prefs.locator("[data-section=check]").click()
+    assert prefs.locator(".checkLine.pass").count()==6
+    back.click()
     prefs.locator("[data-section=camera]").click()
     assert "Verfügbar · 0.2.0" in prefs.inner_text()
     assert prefs.locator("a").get_attribute("href") == "/config/app/local_anyprinthub_camera/info"
@@ -576,7 +608,7 @@ def dashboard(browser, origin="https://example.test/"):
       source.callWS=async m=>{
         if(m.type!=="call_service")return original(m);
         if(m.service!=="migrate_entity_ids"||!m.service_data.dry_run) throw Error();
-        return {response:{entities:[{state:"occupied",source:"sensor.new",target:"sensor.old"},
+        return {response:{entities:[{state:"occupied",source:"sensor.new",target:"sensor.demo_current_status"},
           {state:"available",source:"sensor.second",target:"sensor.free"},
           {state:"unchanged",source:"sensor.third",target:"sensor.third",original:"sensor.previous",can_restore:true}]}};
       };
@@ -584,6 +616,10 @@ def dashboard(browser, origin="https://example.test/"):
     page.locator(".migration input").fill("demo")
     page.locator(".migration .notice").click()
     assert "Belegt" in page.locator(".migration .mapping").first.inner_text()
+    prefs.locator("[data-filter=review]").click()
+    assert "available" in prefs.locator(".compatNote").inner_text()
+    prefs.get_by_text("Automationen prüfen",exact=True).click()
+    assert "automation.test" in prefs.inner_text()
     prefs.locator("[data-filter=undo]").click()
     assert prefs.locator(".mapping").count()==1
     prefs.get_by_text("Wiederherstellen",exact=True).click()
@@ -596,6 +632,11 @@ def dashboard(browser, origin="https://example.test/"):
     prefs.locator("[data-section=filament]").click()
     assert "1.098 g" in prefs.locator(".inventory").inner_text()
     assert "39 von 43" in prefs.locator(".inventory").inner_text()
+    assert prefs.locator(".usageBar").count()==1
+    prefs.locator(".usageChart select").select_option("id")
+    assert prefs.locator(".usageBar").count()==4
+    prefs.locator(".shopping summary").click()
+    assert "Mandarine" in prefs.locator(".shopping").inner_text()
     prefs.get_by_role("button", name="Rollen",exact=True).click()
     assert "Verbraucht ≈ 125 g" in prefs.locator(".rollRow").first.inner_text()
     prefs.locator(".rollSearch").fill("Test brand")
@@ -928,6 +969,26 @@ def main():
         card.locator(".guide summary").click()
         assert "Filamentstau" in card.inner_text() and "1.2 → 1.3" in card.inner_text()
         assert "Installation · 0 %" in card.inner_text()
+        assert not card.locator(".reviewFirmware").count()
+        page.evaluate("""()=>{
+          display("de","online",{work_state:"free",mqtt_ready:true,workbench:{firmware:{
+            printer:{current:"1.2",target:"1.3",needed:true}}}});
+          window.otaCalls=[];
+          card.hass={...card.source,user:{is_admin:true},callWS:async m=>{
+            otaCalls.push(m.action);
+            return m.action==="firmware_review"?{unit:m.unit,current:"1.2",target:"1.3",revision:"mock"}:{accepted:true};
+          }};
+        }""")
+        if not card.locator(".guide").evaluate("e=>e.open"):
+            card.locator(".guide summary").click()
+        card.locator(".reviewFirmware").click()
+        assert modal.locator(".destructive").is_disabled()
+        assert page.evaluate("otaCalls")==["firmware_review"]
+        modal.locator("input").check()
+        modal.locator(".destructive").click()
+        assert "angenommen" in modal.inner_text()
+        assert page.evaluate("otaCalls")==["firmware_review","firmware_install"]
+        page.keyboard.press("Escape")
         page.evaluate("""() => {
           display("de","online",{job_state:"printing",job_time_remaining:37,job_eta_source:"slicer",
             workbench:{assist_available:true,ai_available:true,flush:0,queue:true,assist:{jam:true,refill:false}}});

@@ -58,6 +58,19 @@ Startup only checks the local cache. Revisit options if it is missing or damaged
 
 Open **Print assistant** in the printer view to check reported filament, belt, lost step, AI and completion photo settings. “On” means monitoring is enabled. Faults appear separately. Lights are locked while AI control is reported. Heating phases show measured and target temperatures. Filament changes show the reported unit and channel. Each printer and up to two ACE units show firmware versions and progress, including read-only update entities.
 
+### Firmware updates
+
+Choose **Print assistant → Firmware → Review update** on the printer. Check the printer name, unit and versions. Only an administrator can confirm one installation within 60 seconds. A slicer session, confirmed MQTT subscriptions, an idle printer and inactive dryers are required. If the device or version is unclear, use the vendor app. Firmware installation can restart the selected device. Keep power connected. An accepted request still needs confirmation from the device. Check the actual version before trying again, especially after an interrupted request. HA update entities continue to show status only. The installation flow has been simulated. Physical verification is pending.
+
+### Dashboard preferences and checks
+
+- **Printers**, **Appearance** and **HA devices** save names, order, default printer, layout, reading size, nozzle and bed units, and linked entities per browser and user. The default is used on initial selection. External switches, lights and cameras open the HA entity dialog on request. No automatic switching.
+- **Filament → Usage** groups booked grams by current manufacturer, material, color or spool. The shopping list flags low spools and checks for matching material and RGB in stock. Check the actual product before substitution.
+- **Diagnostics** records up to 15 minutes of selected API timings and MQTT categories in memory. Stop early or refresh to see the latest events. Export includes up to 120 samples without payloads. A reload clears the recording.
+- **Migration → Notes** highlights differences in status values, file list attributes, units and state options. Direct automation and script references are checked on demand. Manually check templates, YAML and missing or disabled entities. The summary contains counts only.
+- **Installation check** inspects the dashboard, local database, model, cloud, MQTT and HA backup metadata. A missing backup or one older than seven days needs review. This does not test restoration or publish a beta.
+
+
 - **Dry** offers a slicer reference per ACE. Mixed materials use the lowest suggested temperature and then the shortest duration for a tie. Unknown loads suppress the suggestion. Check every spool's manufacturer instructions. Starting the dryer requires separate confirmation.
 - **Skip objects** requests file details and the printer's current selection during a print. This requires admin access, a Slicer connection, MQTT and compatible firmware. Previously skipped objects stay selected. Review the names before confirming this permanent change. Check the printer after an uncertain result. The request is never retried automatically.
 - **Save photo** downloads a frame from the open live view. Optionally capture one photo locally when the job reports completion. Keep the stream open and the browser visible. This does not start a camera in the background or use a cloud gallery.
@@ -344,5 +357,5 @@ The package check builds a ZIP in memory and checks the file list and common key
 - Opening the overview or printer view does not check the camera app. Only **Start live view** checks the local app over HTTP. Setup and HTTPS guidance appear if needed. **Check again** never starts a stream. HTTPS skips app discovery.
 - **Settings → Advanced → Migration** suggests prefixes from the HA registry, including disabled V1 entities. Type to filter or enter your own prefix. Choose the correct printer, preview the mapping, then search or filter by availability. Back up first. Each rename requires separate confirmation and only changes a V2 entity with a free target ID. Preview again and choose **Restore** to revert a recorded rename if the original ID is free. The local history database holds the rollback records. Check references in automations, YAML and dashboards.
 - **Connection diagnostics** shows renewal availability, last renewal, light query status and directory checks. Slicer session recovery requires a previously saved access token. Rejected orders are never automatically repeated. Sign in again if access expires.
-- **Print assistant → Firmware** separates printer and ACE versions, progress and readiness hints. Use the printer or vendor app for installation.
+- **Print assistant → Firmware** separates printer and ACE versions, progress and readiness hints. Use **Review update** for eligible devices.
 - The **resin** actions `change_print_on_time`, `change_print_off_time`, `change_print_bottom_time` and `change_print_bottom_layers` require an admin, an active M5s or M7 Pro print, a matching reported value and explicit confirmation. Enter seconds or whole bottom layers. Input limits are local checks. Verify the resin profile in Photon Workshop first. Physical validation is pending.

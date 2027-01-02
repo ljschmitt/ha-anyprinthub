@@ -164,7 +164,7 @@ class FileManager:
         def value(key):
             return getattr(values.get(key), "value", None)
 
-        if (rt._closed or profile.model.observation_only or rt.cloud_status != "connected" or not rt._routes.get(pid, {}).get("key")
+        if (rt._closed or rt.firmware.locked(pid) or profile.model.observation_only or rt.cloud_status != "connected" or not rt._routes.get(pid, {}).get("key")
                 or not profile.model.label or profile.model.conflict
                 or rt.api.profile not in ("android", "slicer") or value("printer_online") != "on"):
             return False

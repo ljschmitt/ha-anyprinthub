@@ -1304,6 +1304,70 @@ async def test_preferences_gate_state_and_readback(hass, app, hass_ws_client, en
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 
+@pytest.mark.parametrize("unit", ["printer", "ace0", "ace1"])
+async def test_maintenance_review_and_once_only(hass, app, hass_ws_client, unit):
+    entry = fixture_entry(hass)
+    pid, other = entry.data["printers"]
+    row = dict(device_status=1, key="fixture", machine_type=20030, is_printing=1)
+    version = dict(firmware_version="1.0", target_version="1.1", need_update=1)
+    info = dict(version=version, multi_color_box_version=[dict(version, box_id=i) for i in (0, 1)],
+                multi_color_box=[dict(id=i, model="ACE Pro", drying_status={"status": 0}) for i in (0, 1)])
+    with (
+        patch.object(Cloud, "identify", new_callable=AsyncMock),
+        patch.object(Cloud, "printers", return_value={pid: row, other: dict(row, device_status=2, key="other")}),
+        patch.object(Cloud, "info", return_value=info),
+        patch.object(Cloud, "hardware", return_value={}),
+        patch.object(Cloud, "projects", return_value={}),
+        patch.object(Cloud, "project_page", return_value=[]),
+        patch.object(Cloud, "install_firmware", new_callable=AsyncMock) as send,
+        patch.object(runtime, "Broker") as broker,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        rt = entry.runtime_data
+        rt.broker = broker.return_value
+        rt.broker.routes = {("20030", "fixture"): pid}
+        rt._mqtt_event("ready")
+        status = er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_{pid}_printer_status")
+        client = await hass_ws_client(hass)
+        seq = 0
+
+        async def ws(action, success=True, **extra):
+            nonlocal seq
+            seq += 1
+            await client.send_json({"id": seq, "type": "anyprinthub/assistant", "action": action,
+                                    "entity_id": status, **extra})
+            result = await client.receive_json()
+            assert result["success"] is success, result
+            return result.get("result")
+
+        assert (await ws("check_install"))["subscribed"]
+        await ws("record")
+        rt._api_sample(pid, "detail", "ok", 13)
+        rt._mqtt_event("message", pid, kind="private-topic")
+        recording = (await ws("stop_record"))["recording"]
+        assert not recording["active"] and "private-topic" not in str(recording)
+        assert [x["kind"] for x in recording["samples"]] == ["detail", "other"]
+        first = await ws("firmware_review", unit=unit)
+        confirm = dict(confirmed=True, unit=unit, revision=first["revision"])
+        await ws("firmware_install", False, unit=unit, revision=first["revision"])
+        row["is_printing"] = 2
+        await ws("firmware_install", False, **confirm)
+        row["is_printing"] = 1
+        await ws("firmware_install", False, **confirm)
+        confirm["revision"] = (await ws("firmware_review", unit=unit))["revision"]
+        info["multi_color_box"][1]["drying_status"]["status"] = 1
+        await ws("firmware_install", False, **confirm)
+        info["multi_color_box"][1]["drying_status"]["status"] = 0
+        confirm["revision"] = (await ws("firmware_review", unit=unit))["revision"]
+        send.assert_not_awaited()
+        assert (await ws("firmware_install", **confirm))["accepted"]
+        await ws("firmware_install", False, **confirm)
+        send.assert_awaited_once_with(pid, unit, "1.0", "1.1")
+        assert rt.firmware.locked(pid) and not rt.files.ready(pid)
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_assistant_entities_export_and_single_use_part_selection(hass, app, hass_ws_client):
     entry = fixture_entry(hass)
     pid, other = entry.data["printers"]

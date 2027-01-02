@@ -263,7 +263,7 @@ class Preferences:
 
     async def request(self, pid, authorized, msg):
         rt, group = self.rt, msg["group"]
-        require(not rt._lock.locked())
+        require(not rt._lock.locked() and not rt.firmware.locked(pid))
         async with rt._lock:
             before = self.context(pid, group, authorized)
 
