@@ -10,12 +10,13 @@ case "$(dpkg --print-architecture)" in
     digest=fcced3d933145f97cf3d94ecbfe9a7569b8bb34622c32b4cf01450271fdd5af1 ;;
   *) exit 1 ;;
 esac
-curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 "https://download.agora.io/sdk/release/$archive" -o sdk.zip
+curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 12 --max-time 120 --max-filesize 50000000 "https://download.agora.io/sdk/release/$archive" -o sdk.zip
 echo "$digest  sdk.zip" | sha256sum -c -
 unzip -q sdk.zip
-mkdir /native
+dest=${1:-/native}
+mkdir "$dest"
 cd agora_sdk
-cp libagora_rtc_sdk.so libagora-fdkaac.so libaosl.so /native/
+cp libagora_rtc_sdk.so libagora-fdkaac.so libaosl.so "$dest/"
 if [ "$(dpkg --print-architecture)" = amd64 ]; then
-    cp libagora-ffmpeg.so libagora-soundtouch.so /native/
+    cp libagora-ffmpeg.so libagora-soundtouch.so "$dest/"
 fi

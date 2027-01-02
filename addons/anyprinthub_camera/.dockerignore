@@ -2,3 +2,4 @@
 !worker.cpp
 !gateway.py
 !fetch-sdk.sh
+!bootstrap.py

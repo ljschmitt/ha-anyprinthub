@@ -1,0 +1,79 @@
+name: Camera images
+on:
+  push:
+    branches: [feature/anyprinthub-v2-migration]
+    paths:
+      - addons/anyprinthub_camera/IMAGE_VERSION
+      - .github/workflows/camera-images.yml
+permissions:
+  contents: read
+  packages: write
+env:
+  IMAGE: ghcr.io/ljschmitt/anyprinthub-camera
+jobs:
+  camera:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build and verify native image
+        working-directory: addons/anyprinthub_camera
+        run: |
+          set -euo pipefail
+          docker build --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" -t camera:test .
+          test "$(docker inspect --format '{{.Architecture}}' camera:test)" = "${{ matrix.arch }}"
+          docker run --rm --network none --entrypoint sh camera:test -ec '
+            test "$(ls -A /opt/camera | sort | tr "\n" " ")" = "bootstrap.py fetch-sdk.sh gateway.py receiver sdk.sha256 "
+            test -z "$(find / -xdev \( -name "libagora*" -o -name "libaosl*" -o -name sdk.zip -o -name .storage -o -name "*.sqlite3" \) -print)"
+          '
+          docker run --rm -v sdk-cache:/data camera:test --check
+          docker run --rm --network none --read-only -v sdk-cache:/data camera:test --check
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=640x360:rate=15 -t 2 -an \
+            -c:v libx264 -profile:v baseline -g 15 -sc_threshold 0 -f h264 "$RUNNER_TEMP/test.h264"
+          docker run --rm --network none --read-only --entrypoint sh -v sdk-cache:/data \
+            -v "$PWD/check_container.py:/check.py:ro" -v "$RUNNER_TEMP/test.h264:/test.h264:ro" camera:test -ec '
+            export LD_LIBRARY_PATH=$(ls -d /data/anyprinthub-sdk/*)
+            exec setpriv --reuid=65534 --regid=65534 --clear-groups /usr/bin/python3 -IB /check.py
+          ' > "$RUNNER_TEMP/test.mp4"
+      - name: Push checked image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          tag="$IMAGE:sha-$GITHUB_SHA-${{ matrix.arch }}"
+          docker tag camera:test "$tag"
+          docker push "$tag"
+  manifest:
+    needs: camera
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Publish multi-platform tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(cat addons/anyprinthub_camera/IMAGE_VERSION)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if docker buildx imagetools inspect "$IMAGE:$version" >/dev/null 2>&1; then
+            echo "Version already exists. Increment IMAGE_VERSION."
+            exit 1
+          fi
+          docker buildx imagetools create -t "$IMAGE:$version" "$IMAGE:sha-$GITHUB_SHA-amd64" "$IMAGE:sha-$GITHUB_SHA-arm64"
+          docker buildx imagetools inspect "$IMAGE:$version"
